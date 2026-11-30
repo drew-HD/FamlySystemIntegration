@@ -2,6 +2,7 @@
 
 | Task | Branch | Status |
 |---|---|---|
+| Fix data issues on operations deals with a Famly child: step 1, see why 74 plans are flagged (56 fees only; sampled deals all funded, some discounted). `onboard-audit --detail-out` (fees, funding, discount, previewed estimate, plan spans, sessions, child dates + name; reports/ only) | audit-detail | Built, fakes only, full suite green. Next: Drew merges, then one read-only prod run with --preview-estimate; then go through groups (dates, group, bill payer, reference, names) with a per-deal staff fix list. |
 | Deposits part 2: worker, webhook, Slack approval, 50/25/25 schedule, backfill | deposit-worker | Merged (2aa546d) and pulled in prod 2026-11-27; no deal allow-list (DEPOSIT_MODE only). Next: Drew restarts famly-intake; then HubSpot workflow webhook `deposit_enqueue`; cron `deposit-worker` every 10 min; DEPOSIT_MODE dry first; backfill dry run. |
 | Deposits into Famly: webhook after plans exist, Slack approve, deposit(s) + invoice, 50/25/25 schedule with later invoices by cron; backfill of historical deposits (paid, no invoices) | deposits | Merged (a4ab68d), pulled in prod. Probe passed live 2026-11-27 on the City test child (adds, decimals kept, paid = PAYED_EXTERNALLY); probe deposits deleted by Drew. Invoice Persist step not run. |
 | Onboarding summary check read Famly's UTC start timestamp as the day before (false summary_start_mismatch on summer starts, deal 68474985385) | summary-local-dates | Merged and pulled in prod 2026-11-27. Restart famly-onboard-worker. |

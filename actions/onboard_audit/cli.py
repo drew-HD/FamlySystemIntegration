@@ -29,6 +29,9 @@ def add_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--include-left", action="store_true",
                         help="Also read and compare the plans of child-only stages (Left Nursery); "
                              "skipped by default")
+    parser.add_argument("--detail-out", metavar="PATH",
+                        help="Also write a detail CSV (fees, funding, discount, plan dates, sessions and the "
+                             "Famly child name) behind each row's codes. Holds names: write it under reports/")
 
 
 def handle(args: argparse.Namespace):
@@ -37,8 +40,8 @@ def handle(args: argparse.Namespace):
 
     from actions.onboard import batch
 
-    if args.codes and not args.out:
-        print("--codes restricts the CSV: give --out too", file=sys.stderr)
+    if args.codes and not (args.out or getattr(args, "detail_out", None)):
+        print("--codes restricts the CSV: give --out or --detail-out too", file=sys.stderr)
         raise SystemExit(3)
     if args.stage and not args.operations:
         print("--stage only applies with --operations", file=sys.stderr)
@@ -67,8 +70,12 @@ def handle(args: argparse.Namespace):
         estimator = estimate_runner.estimator(previewer)
     summary, rows = runner.run(hubspot, gql, rest, deal_ids=deal_ids, operations=bool(args.operations),
                                stage_names=args.stage, include_left=bool(args.include_left), scope=scope,
-                               estimator=estimator, previewer=previewer)
+                               estimator=estimator, previewer=previewer,
+                               detail=bool(getattr(args, "detail_out", None)))
     if args.out:
         written = runner.write_csv(args.out, rows, only_codes=(args.codes or "").split(","))
         summary["csv"] = {"rows": written}
+    if getattr(args, "detail_out", None):
+        written = runner.write_detail_csv(args.detail_out, rows, only_codes=(args.codes or "").split(","))
+        summary["detailCsv"] = {"rows": written}
     return summary
