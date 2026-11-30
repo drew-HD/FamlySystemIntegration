@@ -89,7 +89,10 @@ def enable(client, ids, batch_size: int = BATCH_SIZE) -> Result:
     result.invalid = [i for i in seen if not _valid_id(i)]
     for start in range(0, len(good), batch_size):
         batch = good[start:start + batch_size]
-        ok, error = send_batch(client, batch)
+        try:
+            ok, error = send_batch(client, batch)
+        except Exception as exc:  # noqa: BLE001 - one batch never stops the run or loses the report
+            ok, error = False, type(exc).__name__
         if ok:
             result.on += batch
         else:
