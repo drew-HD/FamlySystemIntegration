@@ -662,6 +662,10 @@ class DetailTests(AuditCase):
         self.assertEqual(d["expectedSessions"], "Mon morning;Tue full_day")
         self.assertEqual((d["childName"], d["famlyChildStart"], d["famlyChildEnd"]),
                          ("Zara Quillfeather", "2026-01-15", "2028-08-31"))
+        self.assertEqual(d["dealEnd"], "")                                 # 4th-birthday default left out (DOB)
+        self.hub.deals[DEAL]["end_date"] = "2027-07-31"
+        _s, rows = self.audit(detail=True)
+        self.assertEqual(rows[0].detail["dealEnd"], "2027-07-31")
 
     def test_codes_and_requests_are_the_same_with_or_without_detail(self):
         self.funded()

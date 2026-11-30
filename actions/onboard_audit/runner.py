@@ -675,12 +675,11 @@ def compare_plan(plans: list, deal: dict, institution: str | None, today=None, e
                 differs.append("plan_sessions_differ")
 
     fees = _number(deal.get("billable_fees"))
-    list_estimate = _number(chosen.current_monthly_estimate(today))
-    previewed = None
-    estimate = list_estimate
+    list_estimate = previewed = estimate = None
     if fees is None:
         missing.append("plan_input_fees_missing")
     else:
+        list_estimate = estimate = _number(chosen.current_monthly_estimate(today))
         if estimator is not None:
             from actions.plan_estimate.runner import active_plan
             live = active_plan(plans, today)
@@ -697,8 +696,14 @@ def compare_plan(plans: list, deal: dict, institution: str | None, today=None, e
             buckets.append(fee_bucket(estimate, fees))
 
     if detail is not None:
-        detail.update(_plan_detail(plans, chosen, deal, today, expected_from, expected_to, wanted, actual,
-                                   fees, list_estimate, previewed, estimate))
+        if list_estimate is None and fees is None:
+            list_estimate = _number(chosen.current_monthly_estimate(today))
+        try:
+            detail.update(_plan_detail(plans, chosen, deal, today, expected_from, expected_to, wanted, actual,
+                                       fees, list_estimate, previewed, estimate))
+        except Exception as exc:  # noqa: BLE001 - the detail must never change the codes
+            logger.warning("onboard-audit: plan detail failed (%s)", type(exc).__name__)
+            detail["planDetailError"] = type(exc).__name__
 
     if differs:
         return ["plan_differs", *differs, *missing, *buckets]
@@ -945,7 +950,12 @@ def _child_detail(deal: dict, child: FamlyChild) -> dict:
         site_id = None
     mine = [r for r in child.relations if r[0] == site_id] if site_id else []
     want = expected_for(deal, None)
-    return {"childName": child.full_name, "dealStart": want["start"] or "", "dealEnd": want["end"] or "",
+    try:
+        _end, defaulted = derive.resolve_end_date(deal)
+    except ValueError:
+        defaulted = True
+    deal_end = "" if defaulted else (want["end"] or "")     # the 4th-birthday default would reveal the DOB
+    return {"childName": child.full_name, "dealStart": want["start"] or "", "dealEnd": deal_end,
             "famlyChildStart": mine[0][1] if mine else "", "famlyChildEnd": mine[0][2] if mine else ""}
 
 
