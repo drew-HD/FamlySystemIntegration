@@ -17,6 +17,7 @@ from dataclasses import asdict, is_dataclass
 from actions.contact_lookup import cli as contact_lookup
 from actions.create_timeline import chain_cancel, chain_resume, chain_status, chain_sweep
 from actions.delete_plans import delete_digest, delete_resume
+from actions.hubspot_check import cli as hubspot_nightly_check
 from actions.hubspot_plan_status import cli as hubspot_set_plan_status
 from actions.hubspot_plan_uploaded import cli as hubspot_set_plan_uploaded
 from actions.onboard import cli_enqueue as onboard_enqueue
@@ -112,6 +113,7 @@ ACTIONS = [
     registry_backfill,
     registry_lookup,
     registry_refresh,
+    hubspot_nightly_check,
     registry_stats,
     testchild_seed,
     plan_check,
