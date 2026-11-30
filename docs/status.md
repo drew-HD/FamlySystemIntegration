@@ -10,7 +10,7 @@ Add new entries as one or two lines. When this file passes 8 KB, move the oldest
 - Reference refresh cron: `reference-refresh`, daily 03:10 London, needs REFERENCE_DIR, validates and backs up before replacing the five generated reference files.
 - Test suite guard: tests blank credentials and refuse real network calls (`tests/__init__.py`, `tests/network_guard.py`).
 - Prod .env (2026-11-18): COMMIT_ENABLED true, allow-list `*`, QUEUE_MODE auto, ONBOARD_MODE live, BILL_PAYER on, LEGACY_WRITE off. Queue 303 done, 0 held.
-- `onboard-audit --preview-estimate` (live 2026-11-18): fees vs Famly's previewed estimate of the active plan (only PUT, preview-only, `actions/plan_estimate`); cron stays GET-only. Plan dates compare the span of all plans (funding/advanced fees split plans): plan_from_differs / plan_to_differs / plan_gap_between_plans.
+- `onboard-audit` fees: compared on the GET estimate of the plan in force today (what Famly's screen shows; branch audit-fee-source). `--preview-estimate` (only PUT, preview-only) is information only: it came out £136-152 high on funded plans (2026-11-30). Plan dates compare the span of all plans (funding/advanced fees split plans): plan_from_differs / plan_to_differs / plan_gap_between_plans.
 
 - Ad hoc (on main unless noted): read-only `adhoc-audit`, `adhoc-dry-run`, `adhoc-probe-read`; test-children-only `create-test-children` / `adhoc-probe-write`; worker steps 1-2 (jobs table, dry mode, Slack gate; ADHOC_MODE default off, prod dry). Step 3a (live writes for an EXISTING child: book, tag, end date) on branch adhoc-writes, fakes only, NOT run live; new-child creation (3b) and the intake webhook are not built. Design: docs/adhoc_design.md.
 

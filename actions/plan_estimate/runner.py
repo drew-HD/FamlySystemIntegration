@@ -1,9 +1,11 @@
 """The real monthly estimate of the plan in force today.
 
-WHY: the plan list (`GET /v2/plans/?childId=...`) carries a `monthlyEstimate` that leaves out
-the automatic charges and re-priced funding. Famly's own screen gets the true figure by re-running the
-plan as a PREVIEW (`PUT /v2/plans/{id}?preview=true&version=3`), whose response `plan.monthlyEstimate`
-is what the user sees. This module does that call for audits.
+CAUTION (2026-11-30): the preview is NOT what Famly's screen shows. The child's Bookings screen shows the
+plan list's (`GET /v2/plans/?version=3&childId=...&flexiblePackages=true`) `monthlyEstimate`, and that
+matched HubSpot on the checked deals while this preview came out £136 to £152 higher on funded plans
+(the body built here differs from the screen's). So the audit compares the GET figure and shows the
+previewed one as an information column only. This module sends
+`PUT /v2/plans/{id}?preview=true&version=3` and reads `plan.monthlyEstimate` from the response.
 
 THE ONLY PUT IN THIS CODEBASE. It can only ever preview:
   * `PreviewOnlyRest` is the one place that sends it. Its single method `preview_put` builds the query
@@ -77,6 +79,18 @@ def active_plan(plans: list, today=None):
         if start is not None and start <= day and (end is None or day < end):
             covering.append((start, plan))
     return max(covering, key=lambda pair: pair[0])[1] if covering else None
+
+
+def fee_plan(plans: list, today=None):
+    """The plan whose fees the audit compares: the plan in force today, else the earliest plan that
+    starts after today (a child not started yet), else None (every plan is in the past)."""
+    live = active_plan(plans, today)
+    if live is not None:
+        return live
+    day = _today(today)
+    future = [(start, plan) for plan in plans
+              if (start := _as_date(plan.from_)) is not None and start > day]
+    return min(future, key=lambda pair: pair[0])[1] if future else None
 
 
 def _need(node: dict, key: str, where: str) -> Any:

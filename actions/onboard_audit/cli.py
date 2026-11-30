@@ -24,8 +24,9 @@ def add_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--codes", metavar="CODE1,CODE2",
                         help="--out: only the rows that have ANY of these codes (a base code or a sub-code)")
     parser.add_argument("--preview-estimate", action="store_true",
-                        help="Compare fees with Famly's PREVIEWED estimate of the plan in force today "
-                             "(one extra PUT ...?preview=true per child; never persists). Default off")
+                        help="Also show Famly's PREVIEWED estimate of the plan in force today, as information "
+                             "only (does not match Famly's screen; fees are compared on the GET estimate). "
+                             "One extra PUT ...?preview=true per child; never persists. Default off")
     parser.add_argument("--include-left", action="store_true",
                         help="Also read and compare the plans of child-only stages (Left Nursery); "
                              "skipped by default")

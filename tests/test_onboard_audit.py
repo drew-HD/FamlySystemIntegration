@@ -677,12 +677,38 @@ class DetailTests(AuditCase):
         self.assertEqual(plain_calls, (self.gql.calls, self.rest.paths))
         self.assertEqual(plain[0].detail, {})                              # the cron path fills nothing
 
-    def test_previewed_estimate_is_used_for_the_gap_when_given(self):
+    def test_previewed_estimate_is_information_only(self):
         self.funded()
+        _s, plain = self.audit(detail=True)
         _s, rows = self.audit(detail=True, estimator=lambda plan, today: 1010.0)
         d = rows[0].detail
         self.assertEqual((d["famlyListEstimate"], d["famlyPreviewedEstimate"], d["feeGap"]),
-                         ("1400.00", "1010.00", "10.00"))
+                         ("1400.00", "1010.00", "400.00"))
+        self.assertIn("plan_fees_differ", rows[0].codes)                   # the GET figure decides
+        self.assertEqual([c for c in rows[0].codes if c != "plan_estimate_previewed"], plain[0].codes)
+
+    def test_fees_compare_the_plan_in_force_today_not_the_latest(self):
+        self.rest.plans = {"c1": [
+            good_plan(id="now", to="2099-01-01", monthlyEstimate=1000),
+            good_plan(id="later", **{"from": "2099-01-01"}, monthlyEstimate=2500)]}
+        _s, rows = self.audit(detail=True)
+        self.assertNotIn("plan_fees_differ", rows[0].codes)
+        self.assertEqual(rows[0].detail["feePlanSpan"], "2026-01-15..2099-01-01")
+        self.assertEqual(rows[0].detail["famlyListEstimate"], "1000.00")
+
+    def test_a_child_not_started_yet_compares_the_next_plan(self):
+        self.hub.deals[DEAL]["actual_start_date_1"] = "2098-01-01"
+        self.rest.plans = {"c1": [
+            good_plan(id="next", **{"from": "2098-01-01"}, to="2099-01-01", monthlyEstimate=1000),
+            good_plan(id="after", **{"from": "2099-01-01"}, monthlyEstimate=2500)]}
+        _s, rows = self.audit(detail=True)
+        self.assertNotIn("plan_fees_differ", rows[0].codes)
+        self.assertEqual(rows[0].detail["feePlanSpan"], "2098-01-01..2099-01-01")
+
+    def test_only_past_plans_fall_back_to_the_chosen_plan(self):
+        self.rest.plans = {"c1": [good_plan(id="old", to="2026-02-01", monthlyEstimate=1000)]}
+        _s, rows = self.audit(detail=True)
+        self.assertEqual(rows[0].detail["feePlanSpan"], "2026-01-15..2026-02-01")
         self.assertNotIn("plan_fees_differ", rows[0].codes)
 
     def test_several_plans_are_listed_in_order_and_sessions_that_differ_show(self):
