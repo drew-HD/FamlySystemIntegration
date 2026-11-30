@@ -7,7 +7,10 @@ does it have the plans HubSpot implies? READ-ONLY, end to end.
   * Famly REST: only `get` is exposed (`ReadOnlyRest`).
 
 The output is ids and codes only. Names, dates of birth, emails and every other value are
-compared in memory and never returned, printed, logged or written to the CSV.
+compared in memory and never returned, printed, logged or written to the codes CSV. The one
+exception is the opt-in detail CSV (`--detail-out`, reports/ only, gitignored): per deal the fee,
+funding, discount, plan date and session VALUES behind the plan codes, plus the Famly child name so a
+person can find the child. No contact details or dates of birth in it; nothing new in logs or stdout.
 
 WHAT IS COMPARED (codes):
   child     child_name_differs, child_name_not_comparable, child_dob_differs, child_group_differs,
@@ -64,6 +67,19 @@ FOUND_DEAL_REFERENCE, FOUND_FAMLY_CHILDID, FOUND_URN, NOT_FOUND = (
     "deal_reference", "famly_childid", "urn", "not_found")
 CHILD_MISSING = "child_missing"
 CHILD_AMBIGUOUS = "child_ambiguous"
+# Extra deal properties read by the operations search ONLY for the detail CSV (fee figures behind
+# plan_fees_differ). Kept here so the shared core.hubspot.DEAL_PROPERTIES does not change.
+AUDIT_FEE_PROPERTIES = ("weighted_revenue", "funding_amount", "total_discount____",
+                        "type_of_early_years_funding")
+DETAIL_COLUMNS = (
+    "dealId", "siteCode", "stage", "childId", "childName", "codes",
+    "billableFees", "discountedFees", "discountPct", "fundingAmount", "fundingType",
+    "famlyListEstimate", "famlyPreviewedEstimate", "feeGap", "feeGapPct",
+    "famlyFundingMethod", "famlyFundingHours", "famlyFundingAmount", "famlyDiscounts",
+    "planCount", "planSpans", "expectedFrom", "expectedTo",
+    "expectedSessions", "bookedSessions",
+    "dealStart", "dealEnd", "famlyChildStart", "famlyChildEnd",
+)
 
 
 class NotReadOnly(RuntimeError):
@@ -585,7 +601,8 @@ def _date_codes(plans: list, expected_from: str, expected_to: str | None) -> lis
     return codes
 
 
-def compare_plan(plans: list, deal: dict, institution: str | None, today=None, estimator=None) -> list[str]:
+def compare_plan(plans: list, deal: dict, institution: str | None, today=None, estimator=None,
+                 detail: dict | None = None) -> list[str]:
     """Compare the child's existing plan with what the DEAL implies, as codes. No request is
     made and nothing is previewed: the expected plan is read straight from the deal.
 
@@ -605,7 +622,10 @@ def compare_plan(plans: list, deal: dict, institution: str | None, today=None, e
     Codes: plan_matches | plan_differs + plan_dates_differ (+ plan_from_differs / plan_to_differs /
     plan_gap_between_plans) / plan_sessions_differ /
     plan_fees_differ | plan_not_derivable + plan_input_dates_missing / plan_input_sessions_missing /
-    plan_input_fees_missing / plan_session_catalogue_gap."""
+    plan_input_fees_missing / plan_session_catalogue_gap.
+
+    `detail` (a dict, --detail-out only): filled with the values behind the codes (see DETAIL_COLUMNS);
+    the codes are the same with or without it."""
     from actions.plan_write import hubspot_flatten
     from integrations import session_catalogue as catalogue
 
@@ -623,6 +643,7 @@ def compare_plan(plans: list, deal: dict, institution: str | None, today=None, e
     missing: list[str] = []
     buckets: list[str] = []
 
+    expected_to = None
     if expected_from is None:
         missing.append("plan_input_dates_missing")
     else:
@@ -632,6 +653,7 @@ def compare_plan(plans: list, deal: dict, institution: str | None, today=None, e
             differs += ["plan_dates_differ", *date_codes]
 
     wanted = set()
+    actual: set = set()
     unreadable = False
     for key, enum in _DAY_KEYS:
         slot = catalogue.normalise_slot(deal.get(key))
@@ -653,16 +675,18 @@ def compare_plan(plans: list, deal: dict, institution: str | None, today=None, e
                 differs.append("plan_sessions_differ")
 
     fees = _number(deal.get("billable_fees"))
+    list_estimate = _number(chosen.current_monthly_estimate(today))
+    previewed = None
+    estimate = list_estimate
     if fees is None:
         missing.append("plan_input_fees_missing")
     else:
-        estimate = _number(chosen.current_monthly_estimate(today))
         if estimator is not None:
             from actions.plan_estimate.runner import active_plan
             live = active_plan(plans, today)
             if live is not None:
                 try:
-                    estimate = _number(estimator(live, today))
+                    estimate = previewed = _number(estimator(live, today))
                     buckets.append("plan_estimate_previewed")
                 except Exception as exc:  # noqa: BLE001 - one preview must not stop the audit
                     logger.warning("onboard-audit: plan preview failed (%s)", type(exc).__name__)
@@ -672,6 +696,10 @@ def compare_plan(plans: list, deal: dict, institution: str | None, today=None, e
         if estimate is not None:
             buckets.append(fee_bucket(estimate, fees))
 
+    if detail is not None:
+        detail.update(_plan_detail(plans, chosen, deal, today, expected_from, expected_to, wanted, actual,
+                                   fees, list_estimate, previewed, estimate))
+
     if differs:
         return ["plan_differs", *differs, *missing, *buckets]
     if missing:
@@ -679,8 +707,55 @@ def compare_plan(plans: list, deal: dict, institution: str | None, today=None, e
     return ["plan_matches", *buckets]
 
 
+def _fmt(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, float):
+        return f"{value:.2f}"
+    return str(value)
+
+
+def _sessions(pairs: set) -> str:
+    order = [enum for _key, enum in _DAY_KEYS]
+    return ";".join(f"{day[:3].title()} {slot}" for day, slot in
+                    sorted(pairs, key=lambda p: (order.index(p[0]) if p[0] in order else 9, p[1])))
+
+
+def _plan_detail(plans, chosen, deal, today, expected_from, expected_to, wanted, actual,
+                 fees, list_estimate, previewed, estimate) -> dict:
+    """The values behind the plan codes, as strings for the detail CSV."""
+    from actions.plan_estimate.runner import active_plan
+    live = active_plan(plans, today) or chosen
+    funding = live.current_public_funding(today) if hasattr(live, "current_public_funding") else None
+    settings = getattr(live, "public_funding_settings", None)
+    discount = _number(deal.get("total_discount____"))
+    gap = (estimate - fees) if estimate is not None and fees is not None else None
+    ordered = sorted(plans, key=lambda p: str(p.from_ or ""))
+    return {
+        "billableFees": _fmt(fees),
+        "discountedFees": _fmt(_number(deal.get("weighted_revenue"))),
+        "discountPct": _fmt(discount * 100 if discount is not None else None),
+        "fundingAmount": _fmt(_number(deal.get("funding_amount"))),
+        "fundingType": str(deal.get("type_of_early_years_funding") or ""),
+        "famlyListEstimate": _fmt(list_estimate),
+        "famlyPreviewedEstimate": _fmt(previewed),
+        "feeGap": _fmt(gap),
+        "feeGapPct": _fmt(gap / max(abs(fees), 1.0) * 100 if gap is not None else None),
+        "famlyFundingMethod": _fmt(getattr(settings, "method", None)),
+        "famlyFundingHours": _fmt(getattr(settings, "hours", None)),
+        "famlyFundingAmount": _fmt(_number(getattr(funding, "amount", None))),
+        "famlyDiscounts": str(len(getattr(live, "discounts", None) or [])),
+        "planCount": str(len(plans)),
+        "planSpans": ";".join(f"{str(p.from_ or '')[:10]}..{str(p.to or '')[:10] or 'open'}" for p in ordered),
+        "expectedFrom": expected_from or "",
+        "expectedTo": expected_to or ("open" if expected_from else ""),
+        "expectedSessions": _sessions(wanted),
+        "bookedSessions": _sessions(actual),
+    }
+
+
 def plan_codes(result, deal: dict | None = None, institution: str | None = None, today=None,
-               estimator=None) -> list[str]:
+               estimator=None, detail: dict | None = None) -> list[str]:
     """From the child's EXISTING plans: none at all, plans that overlap or repeat each other
     (Famly's plan `to` is exclusive; an open end counts as far in the future), and, given the
     deal, the comparison with what the deal implies (`compare_plan`)."""
@@ -694,7 +769,7 @@ def plan_codes(result, deal: dict | None = None, institution: str | None = None,
             codes.append("plan_overlap_or_duplicate")
             break
     if deal is not None:
-        codes += compare_plan(plans, deal, institution, today, estimator)
+        codes += compare_plan(plans, deal, institution, today, estimator, detail)
     return codes
 
 
@@ -709,6 +784,7 @@ class Row:
     child_id: str | None = None
     found_via: str = NOT_FOUND
     codes: list[str] = field(default_factory=list)
+    detail: dict = field(default_factory=dict, repr=False)     # only with run(detail=True); see DETAIL_COLUMNS
 
 
 def operations_deals(hubspot, stages: dict[str, tuple[str, str]], stage_names: list[str] | None) -> list[dict]:
@@ -719,15 +795,17 @@ def operations_deals(hubspot, stages: dict[str, tuple[str, str]], stage_names: l
            if derive.norm_stage(pipeline) == OPERATIONS and (not wanted or derive.norm_stage(stage) in wanted)]
     if not ids:
         return []
+    props = list(hubspot_cfg.DEAL_PROPERTIES) + [p for p in AUDIT_FEE_PROPERTIES
+                                                 if p not in hubspot_cfg.DEAL_PROPERTIES]
     rows = hubspot.search_deals(
-        [{"propertyName": "dealstage", "operator": "IN", "values": ids}], list(hubspot_cfg.DEAL_PROPERTIES))
+        [{"propertyName": "dealstage", "operator": "IN", "values": ids}], props)
     return rows
 
 
 def run(hubspot, gql, rest, *, deal_ids: list[str] | None = None, operations: bool = False,
         stage_names: list[str] | None = None, site_ids: list[str] | None = None,
         include_left: bool = False, deals: list[dict] | None = None, scope=None,
-        estimator=None, previewer=None) -> tuple[dict, list[Row]]:
+        estimator=None, previewer=None, detail: bool = False) -> tuple[dict, list[Row]]:
     """The audit. Exactly one of `deal_ids` / `operations` / `deals`. Returns (summary, rows).
 
     `deals`: deal dicts the caller already read (the operations search rows), audited as given with no
@@ -741,7 +819,9 @@ def run(hubspot, gql, rest, *, deal_ids: list[str] | None = None, operations: bo
 
     `estimator` / `previewer` (both or neither; --preview-estimate): fee comparison uses Famly's previewed
     estimate for the plan in force today (see compare_plan). Off by default, and onboard-quality-check
-    never passes them, so the weekly cron stays GET-only."""
+    never passes them, so the weekly cron stays GET-only.
+
+    `detail` (--detail-out): fill each Row.detail with the values behind the codes (no extra request)."""
     from actions.read_child_plans import runner as plans_runner
 
     stages = hubspot.stage_names()
@@ -793,6 +873,8 @@ def run(hubspot, gql, rest, *, deal_ids: list[str] | None = None, operations: bo
         row.child_id = child_ids[0]
         child = index.children[row.child_id]
         row.codes += child_codes(deal, deal_id, stage, child)
+        if detail:
+            row.detail.update(_child_detail(deal, child))
 
         if not derive.is_child_only_stage(stage):
             try:
@@ -820,7 +902,7 @@ def run(hubspot, gql, rest, *, deal_ids: list[str] | None = None, operations: bo
             continue
         try:
             row.codes += plan_codes(plans_runner.run(child.id, client=rest), deal, row.site_code,
-                                   estimator=estimator)
+                                   estimator=estimator, detail=row.detail if detail else None)
         except Exception as exc:  # noqa: BLE001 - one child's plan read must not stop the audit
             logger.warning("onboard-audit: plan read failed (%s)", type(exc).__name__)
             row.codes.append("plans_not_readable")
@@ -855,12 +937,42 @@ def summarise(rows: list[Row], hubspot, gql, rest) -> dict:
     }
 
 
+def _child_detail(deal: dict, child: FamlyChild) -> dict:
+    """Deal vs Famly child dates and the Famly child name (detail CSV only)."""
+    try:
+        site_id = derive.site_for_location(deal.get("location_of_interest"))[1]
+    except derive.Hold:
+        site_id = None
+    mine = [r for r in child.relations if r[0] == site_id] if site_id else []
+    want = expected_for(deal, None)
+    return {"childName": child.full_name, "dealStart": want["start"] or "", "dealEnd": want["end"] or "",
+            "famlyChildStart": mine[0][1] if mine else "", "famlyChildEnd": mine[0][2] if mine else ""}
+
+
+def _filter(rows: list[Row], only_codes) -> list[Row]:
+    wanted = {c.strip() for c in only_codes or [] if c and c.strip()}
+    return [r for r in rows if not wanted or wanted & set(r.codes)]
+
+
+def write_detail_csv(path: str, rows: list[Row], only_codes=None) -> int:
+    """The detail CSV (DETAIL_COLUMNS): rows that found one child, values behind the plan codes.
+    Holds a child name: write it under reports/ only. Returns the number of rows written."""
+    rows = [r for r in _filter(rows, only_codes) if r.child_id]
+    with open(path, "w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=list(DETAIL_COLUMNS), extrasaction="ignore")
+        writer.writeheader()
+        for r in rows:
+            writer.writerow({**{c: "" for c in DETAIL_COLUMNS}, **r.detail, "dealId": r.deal_id,
+                             "siteCode": r.site_code or "", "stage": r.stage or "", "childId": r.child_id,
+                             "codes": ";".join(dict.fromkeys(r.codes))})
+    return len(rows)
+
+
 def write_csv(path: str, rows: list[Row], only_codes=None) -> int:
     """dealId, siteCode, stage, childId, found_via, codes (`;`-joined). Ids and codes only.
     `only_codes`: keep only rows that carry ANY of these codes (a base code or a sub-code).
     Returns the number of rows written."""
-    wanted = {c.strip() for c in only_codes or [] if c and c.strip()}
-    rows = [r for r in rows if not wanted or wanted & set(r.codes)]
+    rows = _filter(rows, only_codes)
     with open(path, "w", newline="", encoding="utf-8") as handle:
         writer = csv.writer(handle)
         writer.writerow(["dealId", "siteCode", "stage", "childId", "found_via", "codes"])

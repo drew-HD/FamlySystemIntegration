@@ -633,3 +633,88 @@ class WeekdayNoneTests(AuditCase):
             {"institution": "HDWEST", "monday": "none", "tuesday": "morning"})
         self.assertEqual(bookings, [])
         self.assertTrue(any("none" in e and "not a valid slot" in e for e in errors), errors)
+
+
+class DetailTests(AuditCase):
+    """--detail-out: the values behind the plan codes, without changing the codes or the requests."""
+
+    def funded(self):
+        self.hub.deals[DEAL].update(weighted_revenue="900", funding_amount="383.8", total_discount____="0.1",
+                                    type_of_early_years_funding="3-5 yr old funding (15 hours)")
+        self.rest.plans = {"c1": [good_plan(
+            monthlyEstimate=1400, discounts=[{"id": "d1"}], publicFunding={"amount": 383.8},
+            publicFundingSettings={"method": "STRETCHED", "hours": 15})]}
+
+    def test_detail_holds_fees_funding_discount_dates_and_sessions(self):
+        self.funded()
+        _s, rows = self.audit(detail=True)
+        d = rows[0].detail
+        self.assertEqual((d["billableFees"], d["discountedFees"], d["discountPct"], d["fundingAmount"]),
+                         ("1000.00", "900.00", "10.00", "383.80"))
+        self.assertEqual(d["fundingType"], "3-5 yr old funding (15 hours)")
+        self.assertEqual((d["famlyListEstimate"], d["famlyPreviewedEstimate"], d["feeGap"], d["feeGapPct"]),
+                         ("1400.00", "", "400.00", "40.00"))
+        self.assertEqual((d["famlyFundingMethod"], d["famlyFundingHours"], d["famlyFundingAmount"],
+                          d["famlyDiscounts"]), ("STRETCHED", "15", "383.80", "1"))
+        self.assertEqual((d["planCount"], d["planSpans"], d["expectedFrom"], d["expectedTo"]),
+                         ("1", "2026-01-15..open", "2026-01-15", "open"))
+        self.assertEqual(d["expectedSessions"], d["bookedSessions"])
+        self.assertEqual(d["expectedSessions"], "Mon morning;Tue full_day")
+        self.assertEqual((d["childName"], d["famlyChildStart"], d["famlyChildEnd"]),
+                         ("Zara Quillfeather", "2026-01-15", "2028-08-31"))
+
+    def test_codes_and_requests_are_the_same_with_or_without_detail(self):
+        self.funded()
+        _s, plain = self.audit()
+        plain_calls = (list(self.gql.calls), list(self.rest.paths))
+        self.gql.calls.clear(), self.rest.paths.clear()
+        _s, detailed = self.audit(detail=True)
+        self.assertEqual(plain[0].codes, detailed[0].codes)
+        self.assertEqual(plain_calls, (self.gql.calls, self.rest.paths))
+        self.assertEqual(plain[0].detail, {})                              # the cron path fills nothing
+
+    def test_previewed_estimate_is_used_for_the_gap_when_given(self):
+        self.funded()
+        _s, rows = self.audit(detail=True, estimator=lambda plan, today: 1010.0)
+        d = rows[0].detail
+        self.assertEqual((d["famlyListEstimate"], d["famlyPreviewedEstimate"], d["feeGap"]),
+                         ("1400.00", "1010.00", "10.00"))
+        self.assertNotIn("plan_fees_differ", rows[0].codes)
+
+    def test_several_plans_are_listed_in_order_and_sessions_that_differ_show(self):
+        self.rest.plans = {"c1": [
+            good_plan(id="b", **{"from": "2026-06-01"},
+                      planParts=[{"sessionBookings": [{"sessionId": "s-a", "day": "MONDAY"}]}]),
+            good_plan(id="a", to="2026-06-01")]}
+        _s, rows = self.audit(detail=True)
+        d = rows[0].detail
+        self.assertEqual(d["planSpans"], "2026-01-15..2026-06-01;2026-06-01..open")
+        self.assertEqual(d["planCount"], "2")
+
+    def test_detail_csv_columns_rows_and_codes_filter(self):
+        from tests.test_onboard_dry_run import make_deal
+        self.funded()
+        self.hub.deals[SECOND] = make_deal(dealstage="s-left", child_urn="URN-2")   # no child found
+        self.hub.assoc[("deals", SECOND, "contacts")] = []
+        _s, rows = self.audit(deal_ids=[DEAL, SECOND], detail=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = str(Path(tmp, "d.csv"))
+            self.assertEqual(runner.write_detail_csv(path, rows), 1)              # only rows with a child
+            with open(path, encoding="utf-8") as handle:
+                body = list(csv.DictReader(handle))
+            self.assertEqual(list(body[0].keys()), list(runner.DETAIL_COLUMNS))
+            self.assertEqual((body[0]["dealId"], body[0]["childId"], body[0]["billableFees"]),
+                             (DEAL, "c1", "1000.00"))
+            self.assertIn("plan_fees_differ", body[0]["codes"])
+            self.assertEqual(runner.write_detail_csv(path, rows, only_codes=["plan_matches"]), 0)
+            blob = Path(path).read_text(encoding="utf-8") + json.dumps(rows[0].detail)
+        for value in ("example.org", "2024-01-15", "@"):                         # no contact details, no DOB
+            self.assertNotIn(value, blob)
+
+    def test_operations_search_asks_for_the_fee_properties(self):
+        seen = []
+        original = self.hub.search_deals
+        self.hub.search_deals = lambda filters, properties, **k: seen.append(properties) or original(filters, properties)
+        self.audit(deal_ids=None, operations=True, detail=True)
+        for prop in runner.AUDIT_FEE_PROPERTIES:
+            self.assertIn(prop, seen[0])
