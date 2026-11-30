@@ -76,7 +76,7 @@ DETAIL_COLUMNS = (
     "billableFees", "discountedFees", "discountPct", "fundingAmount", "fundingType",
     "famlyListEstimate", "famlyPreviewedEstimate", "feeGap", "feeGapPct",
     "famlyFundingMethod", "famlyFundingHours", "famlyFundingAmount", "famlyDiscounts",
-    "planCount", "planSpans", "expectedFrom", "expectedTo",
+    "feePlanSpan", "planCount", "planSpans", "expectedFrom", "expectedTo",
     "expectedSessions", "bookedSessions",
     "dealStart", "dealEnd", "famlyChildStart", "famlyChildEnd",
 )
@@ -613,11 +613,11 @@ def compare_plan(plans: list, deal: dict, institution: str | None, today=None, e
       sessions  the SET of (weekday, slot) from the deal's monday..friday properties, against the
                 plan's session bookings (a booking's slot is found from its session id in the
                 local session catalogue);
-      fees      the plan's current monthly estimate within FEE_TOLERANCE of `billable_fees`. The list
-                call's estimate leaves out automatic charges; with `estimator` (plan, today -> float,
-                see actions/plan_estimate) the plan IN FORCE TODAY is previewed and its real estimate
-                is used instead (plan_estimate_previewed), falling back to the list figure with
-                plan_preview_failed when the preview cannot be built or is refused.
+      fees      the GET monthly estimate (what Famly's screen shows) of the plan IN FORCE TODAY, else
+                the next plan to start, else the chosen plan, within FEE_TOLERANCE of `billable_fees`.
+                With `estimator` (see actions/plan_estimate) the plan in force today is also previewed
+                (plan_estimate_previewed / plan_preview_failed), as information only: the preview does
+                not match Famly's screen, so it never changes the fee codes.
 
     Codes: plan_matches | plan_differs + plan_dates_differ (+ plan_from_differs / plan_to_differs /
     plan_gap_between_plans) / plan_sessions_differ /
@@ -674,18 +674,20 @@ def compare_plan(plans: list, deal: dict, institution: str | None, today=None, e
             if actual != wanted:
                 differs.append("plan_sessions_differ")
 
+    from actions.plan_estimate.runner import active_plan, fee_plan as find_fee_plan
+    priced = find_fee_plan(plans, today) or chosen
     fees = _number(deal.get("billable_fees"))
     list_estimate = previewed = estimate = None
     if fees is None:
         missing.append("plan_input_fees_missing")
     else:
-        list_estimate = estimate = _number(chosen.current_monthly_estimate(today))
+        list_estimate = estimate = _number(priced.current_monthly_estimate(today))
         if estimator is not None:
-            from actions.plan_estimate.runner import active_plan
+            # information only: the preview does not match Famly's screen (see actions/plan_estimate)
             live = active_plan(plans, today)
             if live is not None:
                 try:
-                    estimate = previewed = _number(estimator(live, today))
+                    previewed = _number(estimator(live, today))
                     buckets.append("plan_estimate_previewed")
                 except Exception as exc:  # noqa: BLE001 - one preview must not stop the audit
                     logger.warning("onboard-audit: plan preview failed (%s)", type(exc).__name__)
@@ -697,9 +699,9 @@ def compare_plan(plans: list, deal: dict, institution: str | None, today=None, e
 
     if detail is not None:
         if list_estimate is None and fees is None:
-            list_estimate = _number(chosen.current_monthly_estimate(today))
+            list_estimate = _number(priced.current_monthly_estimate(today))
         try:
-            detail.update(_plan_detail(plans, chosen, deal, today, expected_from, expected_to, wanted, actual,
+            detail.update(_plan_detail(plans, priced, deal, today, expected_from, expected_to, wanted, actual,
                                        fees, list_estimate, previewed, estimate))
         except Exception as exc:  # noqa: BLE001 - the detail must never change the codes
             logger.warning("onboard-audit: plan detail failed (%s)", type(exc).__name__)
@@ -726,11 +728,10 @@ def _sessions(pairs: set) -> str:
                     sorted(pairs, key=lambda p: (order.index(p[0]) if p[0] in order else 9, p[1])))
 
 
-def _plan_detail(plans, chosen, deal, today, expected_from, expected_to, wanted, actual,
+def _plan_detail(plans, priced, deal, today, expected_from, expected_to, wanted, actual,
                  fees, list_estimate, previewed, estimate) -> dict:
     """The values behind the plan codes, as strings for the detail CSV."""
-    from actions.plan_estimate.runner import active_plan
-    live = active_plan(plans, today) or chosen
+    live = priced
     funding = live.current_public_funding(today) if hasattr(live, "current_public_funding") else None
     settings = getattr(live, "public_funding_settings", None)
     discount = _number(deal.get("total_discount____"))
@@ -751,6 +752,7 @@ def _plan_detail(plans, chosen, deal, today, expected_from, expected_to, wanted,
         "famlyFundingAmount": _fmt(_number(getattr(funding, "amount", None))),
         "famlyDiscounts": str(len(getattr(live, "discounts", None) or [])),
         "planCount": str(len(plans)),
+        "feePlanSpan": f"{str(live.from_ or '')[:10]}..{str(live.to or '')[:10] or 'open'}",
         "planSpans": ";".join(f"{str(p.from_ or '')[:10]}..{str(p.to or '')[:10] or 'open'}" for p in ordered),
         "expectedFrom": expected_from or "",
         "expectedTo": expected_to or ("open" if expected_from else ""),
@@ -822,9 +824,9 @@ def run(hubspot, gql, rest, *, deal_ids: list[str] | None = None, operations: bo
     `scope` (a `scope.Scope`, `--operations` only): drop the deals the shared operations scope excludes
     (see scope.py); the counts included and excluded by reason are in `summary["scope"]`. None = every deal.
 
-    `estimator` / `previewer` (both or neither; --preview-estimate): fee comparison uses Famly's previewed
-    estimate for the plan in force today (see compare_plan). Off by default, and onboard-quality-check
-    never passes them, so the weekly cron stays GET-only.
+    `estimator` / `previewer` (both or neither; --preview-estimate): Famly's previewed estimate of the plan
+    in force today, as an information column only (it does not match Famly's screen; see
+    actions/plan_estimate). Fees are always compared on the GET estimate. Off by default.
 
     `detail` (--detail-out): fill each Row.detail with the values behind the codes (no extra request)."""
     from actions.read_child_plans import runner as plans_runner
@@ -937,8 +939,8 @@ def summarise(rows: list[Row], hubspot, gql, rest) -> dict:
         "requests": {"hubspot": getattr(hubspot, "calls", None), "famlyGraphql": getattr(gql, "calls", None),
                      "famlyRest": getattr(rest, "calls", None)},
         "planComparison": "dates, sessions (monday..friday) and fees (billable_fees, within "
-                          f"{int(FEE_TOLERANCE * 100)}% of the current monthly estimate); no write; the estimate is previewed "
-                          "only with --preview-estimate",
+                          f"{int(FEE_TOLERANCE * 100)}% of the GET monthly estimate of the plan in force today, else "
+                          "the next plan); no write; --preview-estimate adds the previewed figure as information only",
     }
 
 

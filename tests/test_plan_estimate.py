@@ -138,7 +138,7 @@ class PreviewOnlyGuardTests(unittest.TestCase):
         self.assertFalse(hasattr(audit.ReadOnlyRest(mock.Mock()), "request"))
 
 
-class AuditUsesThePreviewTests(AuditCase):
+class AuditPreviewIsInformationTests(AuditCase):
     def plan_codes(self, estimator=None, estimate=800):
         self.rest.plans = {"c1": [good_plan(monthlyEstimate=estimate)]}
         return self.codes(estimator=estimator)
@@ -148,12 +148,12 @@ class AuditUsesThePreviewTests(AuditCase):
         self.assertIn("plan_fees_differ", codes)
         self.assertFalse({"plan_estimate_previewed", "plan_preview_failed"} & set(codes))
 
-    def test_the_previewed_estimate_replaces_the_list_estimate_for_the_plan_in_force(self):
+    def test_the_preview_is_information_only_and_the_list_estimate_decides(self):
         seen = []
         codes = self.plan_codes(lambda plan, today=None: seen.append(plan.id) or 1000.4, estimate=800)
-        self.assertNotIn("plan_fees_differ", codes)
+        self.assertIn("plan_fees_differ", codes)                     # the GET figure, as Famly's screen shows
         self.assertIn("plan_estimate_previewed", codes)
-        self.assertIn("plan_fee_within_1_pound", codes)
+        self.assertIn("plan_fee_over_10_percent", codes)
         self.assertEqual(seen, ["pl1"])
 
     def test_a_refused_preview_falls_back_to_the_list_estimate_and_says_so(self):
