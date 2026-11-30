@@ -32,6 +32,7 @@ from actions.adhoc_probe import cli as adhoc_probe
 from actions.adhoc_plan import cli as adhoc_dry_run
 from actions.adhoc_probe import cli_write as adhoc_probe_write
 from actions.billing_setup import cli as billing_setup_backfill
+from actions.plan_update import cli as plan_update
 from actions.deposit import cli_probe as deposit_probe
 from actions.deposit.cli import Backfill as deposit_backfill
 from actions.deposit.cli import Enqueue as deposit_enqueue
@@ -81,6 +82,7 @@ ACTIONS = [
     staff_credentials,
     read_child_plans,
     plan_write,
+    plan_update,
     pull_sessions,
     pull_groups,
     pull_products,
