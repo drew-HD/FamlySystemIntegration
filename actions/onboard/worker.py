@@ -76,6 +76,7 @@ from actions.onboard import (
 )
 from actions.onboard import approval as approval_mod
 from actions.onboard import bill_payer_writes
+from actions.billing_setup import runner as billing_setup
 from actions.onboard_dry_run import bill_payers as bill_payer_scan
 from actions.onboard_dry_run import derive
 from actions.onboard_dry_run import urn as urn_fmt
@@ -135,6 +136,7 @@ class Deps:
     # None: no registry check and no join (the plan and the job are exactly as before).
     registry: Any = None
     join_writer: Any = None
+    internal: Any = None         # internal-API GraphQL client: the automatic invoicing update only
 
     def famly(self) -> FamlyReads:
         """A FRESH set of live reads. Never reuse one across the plan and a
@@ -151,13 +153,15 @@ def default_deps() -> Deps:
     from core.rest_client import RestClient
 
     rest = RestClient()
+    internal = GraphQLClient()
     return Deps(
+        internal=internal,
         hubspot=HubSpotDealWriter(),
         public=_public_client(),
         rest=rest,
         notifier=notifier_mod.SlackNotifier(),
         registry=registry_lookup,
-        join_writer=JoinWriter(GraphQLClient(), rest, config.join_leaving_reason_id()),
+        join_writer=JoinWriter(internal, rest, config.join_leaving_reason_id()),
     )
 
 
@@ -443,6 +447,13 @@ def _write_phase(job, deps, plan, context, digest) -> dict:
     link_entries, link_flags, link_added = _recipient_stage(job, deps, plan, context, bill_payer)
     if link_entries:
         store.update(job.id, outcomes=outcomes_stored + [f"billpayer:{bill_payer.code}"] + link_entries)
+    # Automatic invoicing on the payer (BILL_PAYER_AUTO_INVOICING=on): a flag only, never a stop.
+    autoinvoice = billing_setup.after_stage(deps.internal, bill_payer, bill_payer_scan.SUCCESS_CODES)
+    if autoinvoice:
+        store.update(job.id, outcomes=outcomes_stored + [f"billpayer:{bill_payer.code}"] + link_entries
+                     + [f"autoinvoice:{autoinvoice}"])
+        if autoinvoice == billing_setup.UNCONFIRMED:
+            link_flags = link_flags + [autoinvoice]
     bill_payer_failed = bill_payer is not None and bill_payer.code not in bill_payer_scan.SUCCESS_CODES
     bill_payer_codes = [] if bill_payer is None else [bill_payer.code, *bill_payer.extra]
     bill_payer_footer = [f"differs:{','.join(bill_payer.differs)}"] if bill_payer and bill_payer.differs else []
