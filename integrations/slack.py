@@ -89,6 +89,11 @@ ACTION_DEPOSIT_APPROVE = "deposit_approve"
 ACTION_DEPOSIT_REJECT = "deposit_reject"
 DEPOSIT_ACTIONS = (ACTION_DEPOSIT_APPROVE, ACTION_DEPOSIT_REJECT)
 
+# The change of hours pipeline's buttons (actions/change_of_hours/approval.py). Value `<job_id>:<nonce>`.
+ACTION_COH_APPROVE = "coh_approve"
+ACTION_COH_REJECT = "coh_reject"
+COH_ACTIONS = (ACTION_COH_APPROVE, ACTION_COH_REJECT)
+
 # Interaction types Slack posts to the same endpoint.
 TYPE_BLOCK_ACTIONS = "block_actions"
 TYPE_VIEW_SUBMISSION = "view_submission"
@@ -948,6 +953,13 @@ def post_deposit_gate(text: str, value: str) -> str | None:
     return _post_onboard_blocks(text, _adhoc_blocks(text, [
         _button("Approve", ACTION_DEPOSIT_APPROVE, value, "primary"),
         _button("Reject", ACTION_DEPOSIT_REJECT, value, "danger")]), "deposit approval request")
+
+
+def post_change_of_hours_gate(text: str, value: str) -> str | None:
+    """The change of hours approval request: Approve / Reject. Returns a message ref or None. Never raises."""
+    return _post_onboard_blocks(text, _adhoc_blocks(text, [
+        _button("Approve", ACTION_COH_APPROVE, value, "primary"),
+        _button("Reject", ACTION_COH_REJECT, value, "danger")]), "change of hours approval request")
 
 
 def post_onboard_gate(text: str, value: str) -> str | None:

@@ -238,6 +238,12 @@ class HubSpotClient:
                          {"properties": ",".join(DEPOSIT_DEAL_PROPERTIES)})
         return dict(body.get("properties") or {})
 
+    def get_change_of_hours_deal(self, deal_id: str) -> dict:
+        """READ-ONLY: the change of hours properties and famly_childid (ids, a date and day slots), flat."""
+        from actions.change_of_hours.runner import DEAL_PROPERTIES as names
+        body = self._get(f"/crm/v3/objects/deals/{deal_id}", {"properties": ",".join(names)})
+        return dict(body.get("properties") or {})
+
     def read_plan_uploaded(self, deal_id: str) -> str | None:
         """The deal's current `famly_plan_uploaded` value (read-only; None when empty). Raises
         HubSpotError (status 404) if there is no such deal."""

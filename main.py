@@ -32,6 +32,9 @@ from actions.adhoc_plan import cli as adhoc_dry_run
 from actions.adhoc_probe import cli_write as adhoc_probe_write
 from actions.billing_setup import cli as billing_setup_backfill
 from actions.plan_update import cli as plan_update
+from actions.change_of_hours.cli import Enqueue as coh_enqueue
+from actions.change_of_hours.cli import Status as coh_status
+from actions.change_of_hours.cli import Worker as coh_worker
 from actions.deposit import cli_probe as deposit_probe
 from actions.deposit.cli import Backfill as deposit_backfill
 from actions.deposit.cli import Enqueue as deposit_enqueue
@@ -82,6 +85,9 @@ ACTIONS = [
     read_child_plans,
     plan_write,
     plan_update,
+    coh_enqueue,
+    coh_worker,
+    coh_status,
     pull_sessions,
     pull_groups,
     pull_products,

@@ -31,6 +31,8 @@ from actions.plan_write import approval as plan_write_approval
 from integrations import slack as _slack
 from actions.plan_write import web as plan_write_web
 from actions.plan_update import web as plan_update_web
+from actions.change_of_hours import approval as coh_approval
+from actions.change_of_hours import web as coh_web
 from actions.queue_timeline import web as queue_timeline_web
 from actions.urn_lookup import web as urn_lookup_web  # TEMPORARY -- see its module docstring
 
@@ -47,6 +49,7 @@ ACTIONS = {
     onboard_web.ACTION_NAME: onboard_web.handle,  # enqueue only: no Famly or HubSpot call
     adhoc_web.ACTION_NAME: adhoc_web.handle,  # enqueue only: no Famly or HubSpot call
     deposit_web.ACTION_NAME: deposit_web.handle,  # enqueue only: no Famly or HubSpot call
+    coh_web.ACTION_NAME: coh_web.handle,  # enqueue only; CHANGE_OF_HOURS_MODE default off
     delete_plans_web.ACTION_NAME: delete_plans_web.handle,  # TEMPORARY, DESTRUCTIVE clean-up utility
 }
 
@@ -79,6 +82,9 @@ def handle_slack_click(
     # Deposit approvals carry a deposit job.
     if action_id in _slack.DEPOSIT_ACTIONS:
         return deposit_approval.handle_click(action_id, preview_id, user)
+    # Change of hours approvals carry a change of hours job.
+    if action_id in _slack.COH_ACTIONS:
+        return coh_approval.handle_click(action_id, preview_id, user)
     return SLACK_CLICK_HANDLER(
         action_id, preview_id, user, trigger_id, response_url=response_url
     )
