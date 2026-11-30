@@ -30,6 +30,7 @@ from dataclasses import dataclass
 from typing import Any, Callable
 
 from actions.adhoc_plan import planner
+from actions.billing_setup import runner as billing_setup
 
 from . import config, messages, new_child, store, writes, deal_writeback
 
@@ -64,6 +65,7 @@ class Deps:
     deal_writer: Any = None       # actions.adhoc.deal_writeback.DealWriter: the URN and child id onto the HubSpot deal
     registry: Any = None          # actions.registry.lookup (live mode): registry rows after a confirmed write
     child_details: Callable[[str], dict | None] = lambda child_id: None   # Famly name/DOB/URN, memory only
+    internal: Any = None          # internal-API GraphQL client: the automatic invoicing update only (live mode)
     sleep: Callable[[float], None] = time.sleep
 
     def __post_init__(self):
@@ -76,13 +78,14 @@ def default_deps() -> Deps:
 
     from .notifier import SlackNotifier
     readers = Readers()
-    famly_writer, public, factory, context, deal_writer = None, None, None, None, None
+    famly_writer, public, factory, context, deal_writer, internal = None, None, None, None, None, None
     if config.mode() == config.MODE_LIVE:                  # the write clients exist only in live mode
         from actions.onboard_dry_run.famly_reads import FamlyReads
         from actions.urn_lookup import runner as urn_runner
         from core.client import GraphQLClient
         from core.rest_client import RestClient
-        famly_writer = writes.FamlyWriter(GraphQLClient(), RestClient())
+        internal = GraphQLClient()
+        famly_writer = writes.FamlyWriter(internal, RestClient())
         public = urn_runner._public_client()
         factory = lambda: FamlyReads(public)  # noqa: E731
         context = readers.deal_and_contacts
@@ -93,7 +96,7 @@ def default_deps() -> Deps:
         registry = None
     return Deps(plan_deal=readers.plan_deal, child_name=readers.child_name, notifier=SlackNotifier(),
                 writes=famly_writer, public=public, famly_factory=factory, deal_context=context,
-                deal_writer=deal_writer, registry=registry, child_details=readers.child_details)
+                deal_writer=deal_writer, registry=registry, child_details=readers.child_details, internal=internal)
 
 
 def recover() -> int:
@@ -470,6 +473,13 @@ def _contacts_and_payer(job, deps, plan, contacts, child_id: str, famly, outcome
             store.update(job.id, outcomes=outcomes)
             if link_problem:
                 problems.append(link_code)
+        # Automatic invoicing on the payer (BILL_PAYER_AUTO_INVOICING=on): a problem code only, never a stop.
+        autoinvoice = billing_setup.after_stage(deps.internal, payer, new_child.payer_scan.SUCCESS_CODES)
+        if autoinvoice:
+            outcomes.append(f"autoinvoice:{autoinvoice}")
+            store.update(job.id, outcomes=outcomes)
+            if autoinvoice == billing_setup.UNCONFIRMED:
+                problems.append(autoinvoice)
 
 
 def _resume_contacts(job, deps, plan, outcomes: list, problems: list, child_id: str) -> bool:

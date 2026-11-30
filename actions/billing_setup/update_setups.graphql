@@ -1,0 +1,21 @@
+# The request Famly's own app sends from a bill payer's billing setup (captured 2026-11-30, internal API).
+# The ONLY write in this action. It sets the schedule and the send flag; nothing else.
+mutation UpdateBillingSetups($billPayerIds: [BillPayerId!]!, $invoicingOccurrence: AutomaticInvoicingOccurrence!, $sendInvoicesAutomatically: Boolean!) {
+  finance {
+    invoices {
+      automaticInvoicing {
+        updateBillPayerSetups(
+          billPayerIds: $billPayerIds
+          schedule: $invoicingOccurrence
+          sendInvoicesAutomatically: $sendInvoicesAutomatically
+        ) {
+          success
+          __typename
+        }
+        __typename
+      }
+      __typename
+    }
+    __typename
+  }
+}
