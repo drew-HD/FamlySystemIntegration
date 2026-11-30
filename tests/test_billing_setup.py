@@ -1,6 +1,8 @@
 """Automatic invoicing (billing setup): the guard, batching, send-once, the backfill and the worker hook."""
 
 import argparse
+import contextlib
+import io
 import os
 import tempfile
 import unittest
@@ -86,6 +88,11 @@ class RunnerTests(unittest.TestCase):
 
 
 class BackfillTests(unittest.TestCase):
+    def setUp(self):
+        quiet = contextlib.redirect_stdout(io.StringIO())
+        quiet.__enter__()
+        self.addCleanup(quiet.__exit__, None, None, None)
+
     def args(self, **kw):
         base = {"confirm": False, "ids": None, "sites": None, "out": None}
         base.update(kw)
