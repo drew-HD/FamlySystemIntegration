@@ -396,6 +396,10 @@ WRITABLE_DEAL_PROPERTIES = frozenset(
 # the `hubspot-set-plan-uploaded` command calls, may write it.
 PLAN_UPLOADED_PROPERTY = "famly_plan_uploaded"
 
+# Moved to the child's start date by hubspot-nightly-check only (HubSpotDealWriter.write_funding_start); NOT in
+# WRITABLE_DEAL_PROPERTIES.
+FUNDING_START_PROPERTY = "funding_start_date"
+
 # The plan status the deal's workflows wait on (replaces famly_plan_uploaded): a dropdown with exactly these
 # internal values and a short text note that holds a CODE only. Like the old flag they are NOT in
 # WRITABLE_DEAL_PROPERTIES: only the two dedicated writers below may write them, one PATCH each.
@@ -460,6 +464,27 @@ class HubSpotDealWriter(HubSpotClient):
             "PATCH",
             f"/crm/v3/objects/deals/{deal_id}",
             json_body={"properties": {PLAN_UPLOADED_PROPERTY: value}},
+            attempts=1,
+        )
+
+    def write_funding_start(self, deal_id: str, value: str) -> None:
+        """PATCH `funding_start_date` to an ISO date (YYYY-MM-DD): ONE request, never retried here.
+        Called only by `hubspot-nightly-check`, to move funding that starts before the child's start date to the
+        start date (Drew, 2026-12-01). Not in WRITABLE_DEAL_PROPERTIES: no other writer may send it.
+
+        Raises:
+            ValueError: the value is not an ISO date (nothing sent).
+            HubSpotError: the request failed.
+        """
+        from datetime import date as _date
+
+        if not isinstance(value, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+            raise ValueError("funding_start_date must be an ISO date")
+        _date.fromisoformat(value)
+        self._call(
+            "PATCH",
+            f"/crm/v3/objects/deals/{deal_id}",
+            json_body={"properties": {FUNDING_START_PROPERTY: value}},
             attempts=1,
         )
 

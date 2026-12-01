@@ -1,6 +1,14 @@
-"""hubspot-nightly-check: a READ-ONLY nightly check of the HubSpot deal properties a Famly plan is priced from, on
-open Operations deals. Nothing is written to HubSpot or Famly (the HubSpot client is the audit's ReadOnlyHubSpot:
-GET and the deal search only); the only writes are the state file (var/, gitignored) and a CSV in reports/.
+"""hubspot-nightly-check: a nightly check of the HubSpot deal properties a Famly plan is priced from, on
+open Operations deals. Reads go through the audit's ReadOnlyHubSpot (GET and the deal search only); the one HubSpot
+write is described below; nothing is written to Famly. Files: the state file (var/, gitignored) and a CSV in reports/.
+
+Scope: only deals WITH an entitlement (15 or 30 Hour Funding) AND a Funding Start Date. Any other deal is not
+funded and is skipped (Drew, 2026-12-01: hours are set automatically from the entitlement; no entitlement or no
+dates means the dates and amounts do not matter).
+
+The ONE write: funding that starts before the child's start date is moved to the start date in HubSpot
+(`HubSpotDealWriter.write_funding_start`, one PATCH of funding_start_date only, never retried; live only, the dry
+run lists what it would fix). Our own fix is not reported later as a funding date changed since the plan.
 
 Checks (one issue per deal and code):
   * funding dates (Funding Start / End Date) that changed after the Famly plan was made (the latest time
@@ -8,9 +16,8 @@ Checks (one issue per deal and code):
   * date misalignment: funding start before the child's start date, funding end before funding start, funding
     start after the leave date;
   * the child's start date (actual_start_date_1) changed after the Famly plan was made (same history rule);
-  * fee inputs that cannot be right: funding amount with no funding dates or no funded hours, funded hours above
-    the entitlement (15 h = 47.5 a month, 30 h = 95). The funding amount per funded hour is NOT checked: some
-    children split their funded hours with another nursery on purpose (Drew, 2026-12-01).
+  * no hours, amount or rate checks: hours follow the entitlement, and some children split their funded hours
+    with another nursery on purpose (Drew, 2026-12-01).
 
 Slack (modelled on registry-refresh): the FULL list of open issues every night, one heading per issue with what is
 wrong and how to fix it, one bullet per deal (child name and deal link), new ones marked. Child names go to Slack
@@ -40,24 +47,17 @@ MAX_MESSAGE_CHARS = 3500
 NEW_MARK = " 🆕"
 RECHECK = "Fixed ones drop off this list after the next nightly check."
 
-# Funded hours a month per entitlement (term time: hours x 38 weeks / 12).
-ENTITLEMENT_HOURS = {"15 hours": 47.5, "30 hours": 95.0}
-HOURS_TOLERANCE = 0.5
-
 PLAN_CREATED = "plan_created"
 FUNDING_DATES = ("funding_start_date", "funding_end_date")
 HISTORY_PROPERTIES = ("famly_plan_status", "funding_start_date", "funding_end_date", "actual_start_date_1")
 PROPERTIES = ("dealstage", "child_first_name", "child_last_name", "actual_start_date_1", "end_date",
-              "funding_start_date", "funding_end_date", "funding_amount", "funded_hours_per_month",
+              "funding_start_date", "funding_end_date",
               "n15_or_30_hour_funding", "famly_plan_status")
 
 DATES_CHANGED = "funding_dates_changed_since_plan"
-START_BEFORE = "funding_start_before_start"
 END_BEFORE_START = "funding_end_before_funding_start"
 START_AFTER_LEAVE = "funding_start_after_leave"
-DATES_MISSING = "funding_dates_missing"
-NO_HOURS = "funding_without_hours"
-OVER_ENTITLEMENT = "funded_hours_over_entitlement"
+FIX_FAILED = "funding_start_fix_failed"
 START_CHANGED = "start_date_changed_since_plan"
 UNREADABLE = "deal_value_unreadable"
 
@@ -67,26 +67,15 @@ ISSUES = {
         "Funding dates changed after the Famly plan was made",
         "Check the new Funding Start / End Date on the deal are right. If they are, the child's Famly plans still "
         "use the old dates: ask an admin to update the plans from the new date."),
-    START_BEFORE: (
-        "Funding starts before the child's start date",
-        "Correct the Funding Start Date (or the start date) on the deal. Funding cannot start before the child."),
+    FIX_FAILED: (
+        "Funding starts before the child's start date and could not be moved",
+        "Set the Funding Start Date on the deal to the child's start date."),
     END_BEFORE_START: (
         "Funding ends before it starts",
         "Correct the Funding Start Date or Funding End Date on the deal."),
     START_AFTER_LEAVE: (
         "Funding starts after the child's leave date",
         "Check the Funding Start Date and the leave date on the deal; clear the funding if the child leaves first."),
-    DATES_MISSING: (
-        "Funding amount set but no funding dates",
-        "Add the Funding Start Date and Funding End Date on the deal, or clear the funding if the child is not "
-        "funded."),
-    NO_HOURS: (
-        "Funding amount set but no funded hours",
-        "Set Funded Hours per Month on the deal (47.5 for 15 hours, 95 for 30 hours) so the funding amount is "
-        "recalculated, or clear the funding amount."),
-    OVER_ENTITLEMENT: (
-        "Funded hours are more than the funding entitlement",
-        "Check Funded Hours per Month against 15 or 30 Hour Funding (at most 47.5 or 95 a month)."),
     START_CHANGED: (
         "Start date changed after the Famly plan was made",
         "Check the new start date on the deal is right. If it is, the child's Famly plans and start date still use "
@@ -120,13 +109,6 @@ def save_state(path: Path, issues: set, today: date) -> None:
                                indent=1), encoding="utf-8")
 
 
-def _number(value) -> float | None:
-    """A HubSpot number, None when empty. Raises ValueError for text that is not a number."""
-    if value is None or str(value).strip() == "":
-        return None
-    return float(str(value).strip())
-
-
 def _ts(value) -> datetime:
     text = str(value)
     if text.isdigit():
@@ -152,11 +134,23 @@ def _value_at(entries, when):
     return ""
 
 
-def _changed_since(history: dict, prop: str, plan_at) -> bool:
+def _changed_since(history: dict, prop: str, plan_at, start=None) -> bool:
+    """The property's value now differs from its value when the plan was made. For funding_start_date, a move
+    from an earlier date to the child's start date (`start`, our own fix) is not a change that matters."""
     entries = history.get(prop, [])
     if not entries or entries[0][0] <= plan_at:
         return False
-    return _same_date(entries[0][1], _value_at(entries, plan_at)) is False
+    now, then = entries[0][1], _value_at(entries, plan_at)
+    if _same_date(now, then) is not False:
+        return False
+    if prop == "funding_start_date" and start is not None:
+        try:
+            now_d, then_d = derive.parse_hubspot_date(now), derive.parse_hubspot_date(then)
+        except ValueError:
+            return True
+        if now_d == start and then_d is not None and then_d < start:
+            return False
+    return True
 
 
 def history_codes(deal: dict, history: dict) -> list[str]:
@@ -167,8 +161,12 @@ def history_codes(deal: dict, history: dict) -> list[str]:
     if not made:
         return []
     plan_at = max(made)
+    try:
+        start = derive.parse_hubspot_date(deal.get("actual_start_date_1"))
+    except ValueError:
+        start = None
     codes = []
-    if any(_changed_since(history, prop, plan_at) for prop in FUNDING_DATES):
+    if is_funded(deal) and any(_changed_since(history, prop, plan_at, start) for prop in FUNDING_DATES):
         codes.append(DATES_CHANGED)
     if _changed_since(history, "actual_start_date_1", plan_at):
         codes.append(START_CHANGED)
@@ -182,33 +180,31 @@ def _same_date(a: str, b: str):
         return a == b
 
 
-def value_codes(deal: dict) -> tuple[list[str], str]:
-    """The checks on the deal's current values: (codes, detail for the Slack bullet; figures only)."""
+def is_funded(deal: dict) -> bool:
+    """In scope: an entitlement (15 or 30 Hour Funding) AND a Funding Start Date. Anything else is not funded."""
+    return bool(str(deal.get("n15_or_30_hour_funding") or "").strip()
+                and str(deal.get("funding_start_date") or "").strip())
+
+
+def value_codes(deal: dict) -> tuple[list[str], str | None]:
+    """The checks on a funded deal's current values: (codes, the start date to move the funding start to, or
+    None). Funding that starts before the child is not an issue: it is fixed (see run)."""
     try:
         start = derive.parse_hubspot_date(deal.get("actual_start_date_1"))
         leave = derive.parse_hubspot_date(deal.get("end_date"))
         f_start = derive.parse_hubspot_date(deal.get("funding_start_date"))
         f_end = derive.parse_hubspot_date(deal.get("funding_end_date"))
-        amount = _number(deal.get("funding_amount"))
-        hours = _number(deal.get("funded_hours_per_month"))
     except ValueError:
-        return [UNREADABLE], ""
-    codes, detail = [], ""
+        return [UNREADABLE], None
+    codes, fix_to = [], None
     if f_start and start and f_start < start:
-        codes.append(START_BEFORE)
+        fix_to = start.isoformat()
+        f_start = start                       # the checks below see the corrected date
     if f_start and f_end and f_end < f_start:
         codes.append(END_BEFORE_START)
     if f_start and leave and f_start > leave:
         codes.append(START_AFTER_LEAVE)
-    funded = bool(amount and amount > 0)
-    if funded and not f_start:
-        codes.append(DATES_MISSING)
-    if funded and not hours:
-        codes.append(NO_HOURS)
-    cap = ENTITLEMENT_HOURS.get(" ".join(str(deal.get("n15_or_30_hour_funding") or "").lower().split()))
-    if hours and cap is not None and hours > cap + HOURS_TOLERANCE:
-        codes.append(OVER_ENTITLEMENT)
-    return codes, detail
+    return codes, fix_to
 
 
 def open_deals(hubspot) -> list[dict]:
@@ -221,12 +217,17 @@ def open_deals(hubspot) -> list[dict]:
     return hubspot.search_deals([{"propertyName": "dealstage", "operator": "IN", "values": ids}], list(PROPERTIES))
 
 
-def check(hubspot, deals: list[dict]) -> tuple[dict, dict, int]:
-    """(issues {(code, deal_id): detail}, names {deal_id: name}, history read failures)."""
-    issues, names, failed = {}, {}, 0
+def check(hubspot, deals: list[dict]) -> tuple[dict, dict, int, dict]:
+    """(issues {(code, deal_id): ""}, names {deal_id: name}, history read failures,
+    fixes {deal_id: start date ISO}). The funding checks run only on funded deals (is_funded); the start date
+    changed since the plan is checked on every deal with a plan."""
+    issues, names, failed, fixes = {}, {}, 0, {}
     for deal in deals:
         deal_id = str(deal["id"])
-        codes, detail = value_codes(deal)
+        codes, fix_to = value_codes(deal) if is_funded(deal) else ([], None)
+        detail = ""
+        if fix_to:
+            fixes[deal_id] = fix_to
         if str(deal.get("famly_plan_status") or "") == PLAN_CREATED:   # history only matters once a plan exists
             try:
                 codes += history_codes(deal, read_history(hubspot, deal_id))
@@ -236,20 +237,52 @@ def check(hubspot, deals: list[dict]) -> tuple[dict, dict, int]:
                                type(exc).__name__)
         for code in codes:
             issues[(code, deal_id)] = detail
-        if codes:
+        if codes or fix_to:
             names[deal_id] = " ".join(str(deal.get(p) or "").strip()
                                       for p in ("child_first_name", "child_last_name")).strip()
-    return issues, names, failed
+    return issues, names, failed, fixes
 
 
-def issues_text(issues: dict, new: set, names: dict) -> list[str]:
+def apply_fixes(writer, fixes: dict, dry_run: bool) -> tuple[list, list]:
+    """Move each early funding start to the child's start date: (fixed deal ids, failed deal ids). Dry run:
+    nothing is written and every fix is listed as fixed (\"would fix\"). One PATCH per deal, never retried."""
+    if dry_run:
+        return sorted(fixes), []
+    fixed, failed = [], []
+    for deal_id, start in sorted(fixes.items()):
+        try:
+            writer.write_funding_start(deal_id, start)
+            fixed.append(deal_id)
+        except Exception as exc:  # noqa: BLE001 - one deal must not stop the night
+            failed.append(deal_id)
+            logger.warning("hubspot-nightly-check: funding start fix failed deal=%s (%s)", deal_id,
+                           type(exc).__name__)
+    logger.info("hubspot-nightly-check: funding start fixed=%d failed=%d", len(fixed), len(failed))
+    return fixed, failed
+
+
+def fixed_text(fixed: list, names: dict, dry_run: bool) -> list[str]:
+    from actions.onboard import notifier
+    from integrations import slack
+
+    if not fixed:
+        return []
+    heading = "Would move" if dry_run else "Moved"
+    lines = ["", f"*{heading} the funding start to the child's start date* ({len(fixed)})"]
+    bullets = sorted((slack._slack_safe_name(names.get(d, "")) or "Name not known", d) for d in fixed)
+    lines += [f"• {name}: deal {notifier.deal_ref(d)}" for name, d in sorted(bullets, key=lambda b: b[0].casefold())]
+    return lines
+
+
+def issues_text(issues: dict, new: set, names: dict, extra: list | None = None) -> list[str]:
     from actions.onboard import notifier
     from integrations import slack
 
     if not issues:
-        return ["✅ *HubSpot funding and fee check: no open issues.*"]
-    lines = [f"*HubSpot funding and fee check: {len(issues)} open issue(s)*"
-             + (f" ({len(new)} new{NEW_MARK})" if new else "")]
+        lines = ["✅ *HubSpot funding check: no open issues.*"] + list(extra or [])
+        return ["\n".join(lines)]
+    lines = [f"*HubSpot funding check: {len(issues)} open issue(s)*"
+             + (f" ({len(new)} new{NEW_MARK})" if new else "")] + list(extra or [])
     by_code: dict = {}
     for key in issues:
         by_code.setdefault(key[0], []).append(key)
@@ -297,8 +330,9 @@ def _post(post, text: str) -> bool:
 
 
 def run(hubspot, *, dry_run: bool = False, post=None, today: date | None = None,
-        state_file: Path | None = None, reports_dir=None) -> dict:
-    """The nightly check. `dry_run`: no Slack and no state; the messages are returned for the terminal."""
+        state_file: Path | None = None, reports_dir=None, writer=None) -> dict:
+    """The nightly check. `dry_run`: no Slack, no state and no HubSpot write; the messages are returned for the
+    terminal. `writer` (live only): has `write_funding_start(deal_id, iso)` (core.hubspot.HubSpotDealWriter)."""
     if post is None and not dry_run:
         from actions.onboard import notifier
         post = notifier.SlackNotifier().notice
@@ -314,17 +348,24 @@ def run(hubspot, *, dry_run: bool = False, post=None, today: date | None = None,
                         "if this repeats.")
         logger.error("hubspot-nightly-check: stopped code=%s", code)
         raise CheckAborted(code) from None
-    issues, names, failed = check(hubspot, deals)
+    issues, names, failed, fixes = check(hubspot, deals)
+    if fixes and not dry_run and writer is None:
+        from core.hubspot import HubSpotDealWriter
+        writer = HubSpotDealWriter()
+    fixed, fix_failed = apply_fixes(writer, fixes, dry_run)
+    for deal_id in fix_failed:
+        issues[(FIX_FAILED, deal_id)] = ""
     tag = "_dryrun" if dry_run else ""
     target = write_report(issues, reports_dir, today, tag)
     previous = load_state(state_file)
     new = set(issues) - previous if previous is not None else set()
-    messages = issues_text(issues, new, names)
+    messages = issues_text(issues, new, names, fixed_text(fixed, names, dry_run))
     counts: dict = {}
     for code, _ in issues:
         counts[code] = counts.get(code, 0) + 1
     result = {"mode": "dry_run" if dry_run else "check", "deals": len(deals), "openIssues": len(issues),
-              "new": len(new), "historyReadFailed": failed, "codes": dict(sorted(counts.items())),
+              "new": len(new), "historyReadFailed": failed, "fundingStartFixed": len(fixed),
+              "fundingStartFixFailed": len(fix_failed), "codes": dict(sorted(counts.items())),
               "report": str(target)}
     if dry_run:
         result["messages"] = messages
