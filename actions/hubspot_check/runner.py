@@ -7,9 +7,10 @@ Checks (one issue per deal and code):
     famly_plan_status became plan_created; read from the property history, current value vs value at that time);
   * date misalignment: funding start before the child's start date, funding end before funding start, funding
     start after the leave date;
+  * the child's start date (actual_start_date_1) changed after the Famly plan was made (same history rule);
   * fee inputs that cannot be right: funding amount with no funding dates or no funded hours, funded hours above
-    the entitlement (15 h = 47.5 a month, 30 h = 95), a funding amount per funded hour outside RATE_MIN..RATE_MAX,
-    and a funding amount last calculated before Funded Hours per Month was changed (stale).
+    the entitlement (15 h = 47.5 a month, 30 h = 95). The funding amount per funded hour is NOT checked: some
+    children split their funded hours with another nursery on purpose (Drew, 2026-12-01).
 
 Slack (modelled on registry-refresh): the FULL list of open issues every night, one heading per issue with what is
 wrong and how to fix it, one bullet per deal (child name and deal link), new ones marked. Child names go to Slack
@@ -39,16 +40,13 @@ MAX_MESSAGE_CHARS = 3500
 NEW_MARK = " 🆕"
 RECHECK = "Fixed ones drop off this list after the next nightly check."
 
-# Funded hours a month per entitlement (term time: hours x 38 weeks / 12), and the plausible funding amount per
-# funded hour (operations deals sit at about £11-£16; see the plan doc).
+# Funded hours a month per entitlement (term time: hours x 38 weeks / 12).
 ENTITLEMENT_HOURS = {"15 hours": 47.5, "30 hours": 95.0}
 HOURS_TOLERANCE = 0.5
-RATE_MIN, RATE_MAX = 8.0, 20.0
 
 PLAN_CREATED = "plan_created"
 FUNDING_DATES = ("funding_start_date", "funding_end_date")
-HISTORY_PROPERTIES = ("famly_plan_status", "funding_start_date", "funding_end_date", "funding_amount",
-                      "funded_hours_per_month")
+HISTORY_PROPERTIES = ("famly_plan_status", "funding_start_date", "funding_end_date", "actual_start_date_1")
 PROPERTIES = ("dealstage", "child_first_name", "child_last_name", "actual_start_date_1", "end_date",
               "funding_start_date", "funding_end_date", "funding_amount", "funded_hours_per_month",
               "n15_or_30_hour_funding", "famly_plan_status")
@@ -60,8 +58,7 @@ START_AFTER_LEAVE = "funding_start_after_leave"
 DATES_MISSING = "funding_dates_missing"
 NO_HOURS = "funding_without_hours"
 OVER_ENTITLEMENT = "funded_hours_over_entitlement"
-RATE = "funding_rate_implausible"
-STALE = "funding_amount_stale"
+START_CHANGED = "start_date_changed_since_plan"
 UNREADABLE = "deal_value_unreadable"
 
 # (heading, how to fix), in the order they are listed.
@@ -90,14 +87,10 @@ ISSUES = {
     OVER_ENTITLEMENT: (
         "Funded hours are more than the funding entitlement",
         "Check Funded Hours per Month against 15 or 30 Hour Funding (at most 47.5 or 95 a month)."),
-    RATE: (
-        "Funding amount does not fit the funded hours",
-        "Check Funded Hours per Month, then let the 'Ops & Sales - Estimated Funding Income' workflow recalculate "
-        "the Funding Amount (re-enrol the deal). Ask an admin if it still looks wrong."),
-    STALE: (
-        "Funding amount was calculated before the funded hours last changed",
-        "Re-enrol the deal in the 'Ops & Sales - Estimated Funding Income' workflow so the Funding Amount is "
-        "recalculated from the current hours."),
+    START_CHANGED: (
+        "Start date changed after the Famly plan was made",
+        "Check the new start date on the deal is right. If it is, the child's Famly plans and start date still use "
+        "the old date: ask an admin to update them."),
     UNREADABLE: (
         "A date or number on the deal cannot be read",
         "Open the deal and correct the funding, start or leave dates and the funding figures."),
@@ -159,22 +152,26 @@ def _value_at(entries, when):
     return ""
 
 
+def _changed_since(history: dict, prop: str, plan_at) -> bool:
+    entries = history.get(prop, [])
+    if not entries or entries[0][0] <= plan_at:
+        return False
+    return _same_date(entries[0][1], _value_at(entries, plan_at)) is False
+
+
 def history_codes(deal: dict, history: dict) -> list[str]:
+    """Dates changed after the plan was made (the latest time famly_plan_status became plan_created)."""
+    if str(deal.get("famly_plan_status") or "") != PLAN_CREATED:
+        return []
+    made = [s for s, v in history.get("famly_plan_status", []) if v == PLAN_CREATED]
+    if not made:
+        return []
+    plan_at = max(made)
     codes = []
-    if str(deal.get("famly_plan_status") or "") == PLAN_CREATED:
-        made = [s for s, v in history.get("famly_plan_status", []) if v == PLAN_CREATED]
-        if made:
-            plan_at = max(made)
-            for prop in FUNDING_DATES:
-                entries = history.get(prop, [])
-                if not entries or entries[0][0] <= plan_at:
-                    continue
-                if _same_date(entries[0][1], _value_at(entries, plan_at)) is False:
-                    codes.append(DATES_CHANGED)
-                    break
-    amount, hours = history.get("funding_amount", []), history.get("funded_hours_per_month", [])
-    if amount and hours and amount[0][1] and hours[0][0] > amount[0][0]:
-        codes.append(STALE)
+    if any(_changed_since(history, prop, plan_at) for prop in FUNDING_DATES):
+        codes.append(DATES_CHANGED)
+    if _changed_since(history, "actual_start_date_1", plan_at):
+        codes.append(START_CHANGED)
     return codes
 
 
@@ -211,17 +208,7 @@ def value_codes(deal: dict) -> tuple[list[str], str]:
     cap = ENTITLEMENT_HOURS.get(" ".join(str(deal.get("n15_or_30_hour_funding") or "").lower().split()))
     if hours and cap is not None and hours > cap + HOURS_TOLERANCE:
         codes.append(OVER_ENTITLEMENT)
-    if funded and hours and hours > 0:
-        rate = amount / hours
-        if not RATE_MIN <= rate <= RATE_MAX:
-            codes.append(RATE)
-            detail = f"£{amount:,.2f} for {hours:g} funded hours a month (£{rate:,.2f} an hour)"
     return codes, detail
-
-
-def _has_funding(deal: dict) -> bool:
-    return any(str(deal.get(p) or "").strip() for p in ("funding_amount", "funding_start_date",
-                                                         "funding_end_date", "funded_hours_per_month"))
 
 
 def open_deals(hubspot) -> list[dict]:
@@ -240,7 +227,7 @@ def check(hubspot, deals: list[dict]) -> tuple[dict, dict, int]:
     for deal in deals:
         deal_id = str(deal["id"])
         codes, detail = value_codes(deal)
-        if _has_funding(deal):
+        if str(deal.get("famly_plan_status") or "") == PLAN_CREATED:   # history only matters once a plan exists
             try:
                 codes += history_codes(deal, read_history(hubspot, deal_id))
             except Exception as exc:  # noqa: BLE001 - one deal's history must not stop the night
@@ -248,7 +235,7 @@ def check(hubspot, deals: list[dict]) -> tuple[dict, dict, int]:
                 logger.warning("hubspot-nightly-check: history read failed deal=%s (%s)", deal_id,
                                type(exc).__name__)
         for code in codes:
-            issues[(code, deal_id)] = detail if code == RATE else ""
+            issues[(code, deal_id)] = detail
         if codes:
             names[deal_id] = " ".join(str(deal.get(p) or "").strip()
                                       for p in ("child_first_name", "child_last_name")).strip()

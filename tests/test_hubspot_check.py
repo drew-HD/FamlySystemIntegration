@@ -97,7 +97,7 @@ class HubSpotCheckTests(unittest.TestCase):
                            funded("ok15", funding_amount="600", funded_hours_per_month="47.5",
                                   n15_or_30_hour_funding="15 Hours")])
         found = self.codes(hub)
-        self.assertIn((runner.RATE, "low_hours"), found)
+        self.assertFalse([k for k in found if k[1] == "low_hours"])   # split funding on purpose: not flagged
         self.assertIn((runner.NO_HOURS, "no_hours"), found)
         self.assertIn((runner.DATES_MISSING, "no_dates"), found)
         self.assertIn((runner.OVER_ENTITLEMENT, "over"), found)
@@ -121,14 +121,17 @@ class HubSpotCheckTests(unittest.TestCase):
         found = {k for k in self.codes(hub) if k[0] == runner.DATES_CHANGED}
         self.assertEqual(found, {(runner.DATES_CHANGED, "moved")})
 
-    def test_stale_funding_amount_and_history_failure_is_counted_not_fatal(self):
-        history = {"stale": {"funding_amount": h(("2026-11-01T09:00:00Z", "1000")),
-                             "funded_hours_per_month": h(("2026-11-25T09:00:00Z", "95"))}}
-        hub = FakeHubSpot([funded("stale"), funded("bad"), deal("unfunded")], history)
+    def test_start_date_changed_after_plan_and_history_failure_is_counted_not_fatal(self):
+        status = h((PLAN_AT, "plan_created"))
+        history = {"moved": {"famly_plan_status": status,
+                             "actual_start_date_1": h(("2026-11-20T09:00:00Z", "2025-02-03"),
+                                                      ("2025-01-01T09:00:00Z", "2025-01-06"))}}
+        hub = FakeHubSpot([deal("moved", famly_plan_status="plan_created", actual_start_date_1="2025-02-03"),
+                           funded("bad", famly_plan_status="plan_created"), deal("noplan")], history)
         result = self.run_check(hub, dry_run=True)
-        self.assertEqual(result["codes"], {runner.STALE: 1})
+        self.assertEqual(result["codes"], {runner.START_CHANGED: 1})
         self.assertEqual(result["historyReadFailed"], 1)
-        self.assertNotIn("unfunded", hub.gets)            # no history read without any funding field
+        self.assertNotIn("noplan", hub.gets)              # no history read before a plan exists
 
     def test_slack_list_grouped_with_deal_link_and_new_marked(self):
         hub = FakeHubSpot([funded("1", funding_start_date="2024-12-01")])
