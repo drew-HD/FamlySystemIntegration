@@ -74,7 +74,7 @@ class FakeFamly:
         return [p for p in self.posts if p[1]["preview"] == "false"]
 
 
-LIVE = pu.Settings(mode="live", commit_enabled=True, allowed_child_ids=frozenset({CHILD}))
+LIVE = pu.Settings(mode="live", commit_enabled=True)
 DRY = pu.Settings(mode="dry")
 
 
@@ -199,20 +199,19 @@ class CommitGuardTests(StoreCase):
         proposal = self.approved(famly)
         uid = proposal.update_id
         self.assertRefused(famly, uid, settings=DRY)
-        self.assertRefused(famly, uid, settings=pu.Settings(mode="live", allowed_child_ids=frozenset({CHILD})))
+        self.assertRefused(famly, uid, settings=pu.Settings(mode="live"))      # COMMIT_ENABLED not true
         self.assertRefused(famly, uid, confirm=False)
-        self.assertRefused(famly, uid, settings=pu.Settings(mode="live", commit_enabled=True,
-                                                             allowed_child_ids=frozenset({"child-other"})))
         self.assertRefused(famly, uid, today=EFFECTIVE + timedelta(days=1))
         self.assertRefused(famly, "no-such-id")
         self.assertEqual(store.get(uid).status, store.APPROVED)       # still writable once the guards pass
 
-    def test_wildcard_is_not_an_allow_list(self):
-        with mock.patch.dict(os.environ, {"PLAN_UPDATE_MODE": "live", "COMMIT_ENABLED": "true",
-                                          "PLAN_UPDATE_ALLOWED_CHILD_IDS": "*"}):
+    def test_settings_have_no_allow_list_and_default_off(self):
+        with mock.patch.dict(os.environ, {"PLAN_UPDATE_MODE": "live", "COMMIT_ENABLED": "true"}):
             settings = pu.Settings.from_env()
-        self.assertEqual(settings.allowed_child_ids, frozenset())
-        self.assertEqual(pu.Settings.from_env().mode, "off")          # default off
+        self.assertEqual((settings.mode, settings.commit_enabled), ("live", True))
+        self.assertFalse(hasattr(settings, "allowed_child_ids"))
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(pu.Settings.from_env().mode, "off")      # default off
 
     def test_unapproved_rejected_and_expired_are_refused(self):
         famly = FakeFamly([plan_node()])

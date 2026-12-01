@@ -19,8 +19,8 @@ missing funding method, funding hours outside 0-30. The old plan's rounding adju
 (they were for the old totals): the approver is told.
 
 WRITE GUARDS (PlanUpdateRefused, nothing sent): PLAN_UPDATE_MODE must be `live` (default off; `dry`
-previews only), COMMIT_ENABLED true, confirm=True, the row approved and not expired, the child listed in
-PLAN_UPDATE_ALLOWED_CHILD_IDS (no wildcard), the date not passed, and the child's plans unchanged since
+previews only), COMMIT_ENABLED true, confirm=True, the row approved and not expired (no allow-list: Drew,
+2026-12-01), the date not passed, and the child's plans unchanged since
 the preview (fingerprint). The row is claimed atomically before the write and never retried. The write
 itself goes through plan_write.runner.commit (called, not changed), which previews again first.
 
@@ -93,16 +93,13 @@ class UpdateRequest:
 class Settings:
     mode: str = "off"
     commit_enabled: bool = False
-    allowed_child_ids: frozenset = frozenset()
 
     @classmethod
     def from_env(cls) -> "Settings":
         mode = (os.environ.get("PLAN_UPDATE_MODE") or "off").strip().lower()
-        ids = os.environ.get("PLAN_UPDATE_ALLOWED_CHILD_IDS") or ""
         return cls(
             mode=mode if mode in ("off", "dry", "live") else "off",
             commit_enabled=(os.environ.get("COMMIT_ENABLED") or "").strip().lower() == "true",
-            allowed_child_ids=frozenset(i.strip() for i in ids.split(",") if i.strip() and i.strip() != "*"),
         )
 
 
@@ -316,8 +313,6 @@ def commit(update_id: str, *, confirm: bool, settings: Settings | None = None, r
         raise PlanUpdateRefused(f"the update is {row.status}, not approved")
     if row.is_expired:
         raise PlanUpdateRefused("the approval window has passed; preview again")
-    if row.child_id not in settings.allowed_child_ids:
-        raise PlanUpdateRefused(f"child {row.child_id} is not in PLAN_UPDATE_ALLOWED_CHILD_IDS")
     if plan_runner.child_id_of(row.body) != row.child_id:
         raise PlanUpdateRefused("the stored body is for another child")
     effective = date.fromisoformat(row.effective_date)

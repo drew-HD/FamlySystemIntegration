@@ -127,8 +127,12 @@ class PreviewOnlyGuardTests(unittest.TestCase):
         pattern = re.compile(r"""["']PUT["']|\.put\(""")
         offenders = [str(p) for p in Path(".").rglob("*.py")
                      if not any(part in ("tests", ".git", "venv", ".venv") for part in p.parts)
-                     and p.as_posix() != "actions/plan_estimate/runner.py" and pattern.search(p.read_text("utf-8"))]
+                     and p.as_posix() not in ("actions/plan_estimate/runner.py", "actions/plan_update/editor.py")
+                     and pattern.search(p.read_text("utf-8"))]
         self.assertEqual(offenders, [])
+        # the plan editor (the plan pipeline's one SAVE, CLAUDE.md) sends exactly two PUTs: preview and save
+        editor_source = Path("actions/plan_update/editor.py").read_text("utf-8")
+        self.assertEqual(len(pattern.findall(editor_source)), 2)
         source = Path("actions/plan_estimate/runner.py").read_text("utf-8")
         for forbidden in ("commit", "approval", "plan_write", "COMMIT_ENABLED"):
             self.assertNotIn(f"import {forbidden}", source)
