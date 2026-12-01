@@ -54,7 +54,7 @@ def run(site: str, step: str, *, rest, plan_id: str | None = None, new_from: dat
         if target is None:
             raise ProbeRefused("that plan is not one of this test child's plans")
         editor = edit.PlanEditRest(rest)
-        moved = edit.move_plan_start(editor, target, new_from, today=today, confirm=confirm)
+        moved = edit.move_plan_start(editor, target, new_from, today=today, confirm=confirm, plans=before)
         out(f"preview: {plan_id} {moved['previewFrom']} .. {moved['previewTo'] or 'open'}")
         result.update(moved)
         if moved["saved"]:

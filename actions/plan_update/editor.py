@@ -97,8 +97,10 @@ class PlanEditRest:
                                     params={"version": EDIT_VERSION}, json_body=body)
 
 
-def check_move(plan, new_from: date, today: date) -> None:
-    """The guards for moving `plan`'s start to `new_from`. Raises EditRefused."""
+def check_move(plan, new_from: date, today: date, plans: list) -> None:
+    """The guards for moving `plan`'s start to `new_from`, given ALL the child's plans. Raises EditRefused.
+    The previous plan must still start before the new start: a move onto or past it would swallow that plan,
+    which is a delete in effect."""
     start = _as_date(getattr(plan, "from_", None) or (plan.raw or {}).get("from"))
     end = _as_date(getattr(plan, "to", None) or (plan.raw or {}).get("to"))
     if start is None:
@@ -111,12 +113,21 @@ def check_move(plan, new_from: date, today: date) -> None:
         raise EditRefused("the new start is the plan's current start")
     if end is not None and new_from >= end:
         raise EditRefused("the new start must be before the plan's own end (to is exclusive)")
+    plan_id = getattr(plan, "id", None)
+    if not any(getattr(p, "id", None) == plan_id for p in plans):
+        raise EditRefused("the plan is not one of the child's plans")
+    earlier = [s for p in plans if getattr(p, "id", None) != plan_id
+               and (s := _as_date(getattr(p, "from_", None))) is not None and s < start]
+    if earlier and max(earlier) >= new_from:
+        raise EditRefused("the new start is on or before the previous plan's start (it would swallow that plan)")
 
 
-def move_plan_start(editor: PlanEditRest, plan, new_from: date, *, today: date, confirm: bool) -> dict:
-    """Move a future plan's start. Previews, then saves once. Returns {"previewFrom", "previewTo", "saved"}.
-    Without confirm=True only the preview is sent."""
-    check_move(plan, new_from, today)
+def move_plan_start(editor: PlanEditRest, plan, new_from: date, *, today: date, confirm: bool,
+                    plans: list) -> dict:
+    """Move a future plan's start. `plans`: ALL the child's plans, read just before. Previews, then saves once.
+    Returns {"previewFrom", "previewTo", "saved"}. Without confirm=True only the preview is sent. Callers other
+    than the test-child probe must also gate on PLAN_UPDATE_MODE=live, COMMIT_ENABLED and an approval."""
+    check_move(plan, new_from, today, plans)
     body = build_edit_body(plan, new_from=new_from)
     plan_id = body["plan"]["id"]
     preview = editor.preview(plan_id, body)

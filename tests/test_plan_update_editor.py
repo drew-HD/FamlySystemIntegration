@@ -40,21 +40,41 @@ class EditorTests(unittest.TestCase):
     def test_move_previews_then_saves_once_with_only_from_changed(self):
         client = FakeClient()
         result = ed.move_plan_start(ed.PlanEditRest(client), later_plan(), date(2027, 5, 3), today=TODAY,
-                                    confirm=True)
+                                    confirm=True, plans=[later_plan()])
         self.assertTrue(result["saved"])
         (m1, p1, q1, b1), (m2, p2, q2, b2) = client.calls
         self.assertEqual((m1, p1, q1), ("PUT", f"/v2/plans/{LATER}", {"preview": "true", "version": "3"}))
         self.assertEqual((m2, p2, q2), ("PUT", f"/v2/plans/{LATER}", {"version": "3"}))   # the real save
         self.assertEqual(b1, b2)
         self.assertEqual((b2["plan"]["from"], b2["plan"]["to"]), ("2027-05-03", None))
-        original = ed.build_edit_body(later_plan())["plan"]
-        self.assertEqual({k: v for k, v in b2["plan"].items() if k != "from"},
-                         {k: v for k, v in original.items() if k != "from"})
+        raw = later_plan().raw                                             # compared with what Famly returned
+        for key in ("id", "childId", "pricingGroupId", "ruleGroupId", "note", "to"):
+            self.assertEqual(b2["plan"][key], raw.get(key), key)
+        part, raw_part = b2["plan"]["planParts"][0], raw["planParts"][0]
+        for key in ("planPartId", "billingProfileId", "discounts", "productBookings", "totalAdjustments"):
+            self.assertEqual(part[key], raw_part.get(key) or [] if key in ("discounts", "productBookings",
+                                                                         "totalAdjustments") else raw_part[key], key)
+        self.assertEqual([(x["sessionId"], x["day"]) for x in part["sessionBookings"]],
+                         [(x["sessionId"], x["day"]) for x in raw_part["sessionBookings"]])
+        for key, value in b2["plan"].get("publicFundingSettings", {}).items():
+            self.assertEqual(value, raw["publicFundingSettings"][key], key)
+
+    def test_a_move_onto_or_before_the_previous_plans_start_is_refused(self):
+        earlier = parse_plan(list_call_plan(id="plan-earlier-0001", **{"from": "2027-01-04"}, to="2027-04-01"))
+        for new_from in (date(2027, 1, 4), date(2026, 12, 15)):         # would swallow the earlier future plan
+            client = FakeClient()
+            with self.subTest(new_from=new_from), self.assertRaises(ed.EditRefused):
+                ed.move_plan_start(ed.PlanEditRest(client), later_plan(), new_from, today=TODAY, confirm=True,
+                                   plans=[earlier, later_plan()])
+            self.assertEqual(client.calls, [])
+        result = ed.move_plan_start(ed.PlanEditRest(FakeClient()), later_plan(), date(2027, 2, 1), today=TODAY,
+                                    confirm=True, plans=[earlier, later_plan()])
+        self.assertTrue(result["saved"])                                 # earlier than before, after the earlier one
 
     def test_without_confirm_only_the_preview_is_sent(self):
         client = FakeClient()
         result = ed.move_plan_start(ed.PlanEditRest(client), later_plan(), date(2027, 5, 3), today=TODAY,
-                                    confirm=False)
+                                    confirm=False, plans=[later_plan()])
         self.assertFalse(result["saved"])
         self.assertEqual([c[2] for c in client.calls], [{"preview": "true", "version": "3"}])
 
@@ -70,13 +90,14 @@ class EditorTests(unittest.TestCase):
         for plan, new_from in cases:
             client = FakeClient()
             with self.subTest(new_from=new_from), self.assertRaises(ed.EditRefused):
-                ed.move_plan_start(ed.PlanEditRest(client), plan, new_from, today=TODAY, confirm=True)
+                ed.move_plan_start(ed.PlanEditRest(client), plan, new_from, today=TODAY, confirm=True, plans=[plan])
             self.assertEqual(client.calls, [])
 
     def test_a_preview_with_other_dates_stops_before_the_save(self):
         client = FakeClient(preview_dates=("2027-05-03", "2027-06-01"))
         with self.assertRaises(ed.EditRefused):
-            ed.move_plan_start(ed.PlanEditRest(client), later_plan(), date(2027, 5, 3), today=TODAY, confirm=True)
+            ed.move_plan_start(ed.PlanEditRest(client), later_plan(), date(2027, 5, 3), today=TODAY, confirm=True,
+                                plans=[later_plan()])
         self.assertEqual(len(client.calls), 1)                               # preview only, no save
 
     def test_save_refuses_a_body_for_another_plan(self):
