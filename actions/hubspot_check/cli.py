@@ -1,4 +1,4 @@
-"""hubspot-nightly-check: the nightly READ-ONLY check of funding, date and fee properties on open Operations
+"""hubspot-nightly-check: the nightly check of funding, date and fee properties on open Operations
 deals (cron). See runner.py. Exit 1 when the HubSpot read failed or a due Slack post failed."""
 
 import argparse
@@ -8,14 +8,15 @@ import sys
 from core.logging_setup import configure_logging
 
 NAME = "hubspot-nightly-check"
-HELP = ("Nightly: check open Operations deals for funding dates changed since the plan was made, misaligned "
-        "dates and fee inputs that cannot be right (READ-ONLY on HubSpot); posts the open issues to Slack. "
+HELP = ("Nightly: check funded Operations deals for funding dates changed since the plan was made and misaligned "
+        "dates; moves funding that starts before the child to the start date (the only HubSpot write); posts the "
+        "open issues to Slack. "
         "--dry-run: no Slack, no state; the message is printed instead")
 
 
 def add_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--dry-run", action="store_true",
-                        help="Read and report only: no Slack, no state file; prints the Slack message")
+                        help="Read and report only: no HubSpot write, no Slack, no state file; prints the Slack message")
 
 
 def handle(args: argparse.Namespace):
