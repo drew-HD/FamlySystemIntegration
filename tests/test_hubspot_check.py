@@ -111,7 +111,15 @@ class HubSpotCheckTests(unittest.TestCase):
                            "funding_end_date": h(("2026-11-20T09:00:00Z", "2020-01-01"),
                                                  ("2025-01-01T09:00:00Z", "2027-08-31"))}
                        for d in ("no_entitlement", "no_dates")}
-        self.assertEqual(self.codes(hub), {(runner.END_BEFORE_START, "bad_end")})   # funding changes ignored too
+        self.assertEqual(self.codes(hub), {(runner.END_BEFORE_START, "bad_end"),
+                                           (runner.DATES_CHANGED, "no_entitlement"),
+                                           (runner.DATES_CHANGED, "no_dates")})   # changed since the plan: listed
+        hub.history["no_entitlement"] = {"famly_plan_status": h((PLAN_AT, "plan_created")),
+                                         "n15_or_30_hour_funding": h(("2026-11-20T09:00:00Z", ""),
+                                                                     ("2025-01-01T09:00:00Z", "30 Hours"))}
+        hub.history.pop("no_dates")
+        self.assertEqual(self.codes(hub), {(runner.END_BEFORE_START, "bad_end"),
+                                           (runner.DATES_CHANGED, "no_entitlement")})   # entitlement removed
 
     def test_funding_start_before_start_is_moved_live_and_only_listed_in_a_dry_run(self):
         hub = FakeHubSpot([funded("early", funding_start_date="2024-12-01"),

@@ -49,7 +49,9 @@ RECHECK = "Fixed ones drop off this list after the next nightly check."
 
 PLAN_CREATED = "plan_created"
 FUNDING_DATES = ("funding_start_date", "funding_end_date")
-HISTORY_PROPERTIES = ("famly_plan_status", "funding_start_date", "funding_end_date", "actual_start_date_1")
+ENTITLEMENT = "n15_or_30_hour_funding"
+HISTORY_PROPERTIES = ("famly_plan_status", "funding_start_date", "funding_end_date", "actual_start_date_1",
+                      ENTITLEMENT)
 PROPERTIES = ("dealstage", "child_first_name", "child_last_name", "actual_start_date_1", "end_date",
               "funding_start_date", "funding_end_date",
               "n15_or_30_hour_funding", "famly_plan_status")
@@ -64,9 +66,9 @@ UNREADABLE = "deal_value_unreadable"
 # (heading, how to fix), in the order they are listed.
 ISSUES = {
     DATES_CHANGED: (
-        "Funding dates changed after the Famly plan was made",
-        "Check the new Funding Start / End Date on the deal are right. If they are, the child's Famly plans still "
-        "use the old dates: ask an admin to update the plans from the new date."),
+        "Funding changed after the Famly plan was made",
+        "Check the Funding Start / End Date and 15 or 30 Hour Funding on the deal are right (removed counts too). If "
+        "they are, the child's Famly plans still use the old funding: ask an admin to update the plans."),
     FIX_FAILED: (
         "Funding starts before the child's start date and could not be moved",
         "Set the Funding Start Date on the deal to the child's start date."),
@@ -153,6 +155,13 @@ def _changed_since(history: dict, prop: str, plan_at, start=None) -> bool:
     return True
 
 
+def _text_changed_since(history: dict, prop: str, plan_at) -> bool:
+    entries = history.get(prop, [])
+    if not entries or entries[0][0] <= plan_at:
+        return False
+    return entries[0][1].strip().casefold() != _value_at(entries, plan_at).strip().casefold()
+
+
 def history_codes(deal: dict, history: dict) -> list[str]:
     """Dates changed after the plan was made (the latest time famly_plan_status became plan_created)."""
     if str(deal.get("famly_plan_status") or "") != PLAN_CREATED:
@@ -166,7 +175,9 @@ def history_codes(deal: dict, history: dict) -> list[str]:
     except ValueError:
         start = None
     codes = []
-    if is_funded(deal) and any(_changed_since(history, prop, plan_at, start) for prop in FUNDING_DATES):
+    # every deal with a plan, funded today or not: funding removed after the plan still leaves a funded Famly plan
+    if any(_changed_since(history, prop, plan_at, start) for prop in FUNDING_DATES) \
+            or _text_changed_since(history, ENTITLEMENT, plan_at):
         codes.append(DATES_CHANGED)
     if _changed_since(history, "actual_start_date_1", plan_at):
         codes.append(START_CHANGED)
