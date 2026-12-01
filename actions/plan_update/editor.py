@@ -116,6 +116,8 @@ def check_move(plan, new_from: date, today: date, plans: list) -> None:
     plan_id = getattr(plan, "id", None)
     if not any(getattr(p, "id", None) == plan_id for p in plans):
         raise EditRefused("the plan is not one of the child's plans")
+    if any(_as_date(getattr(p, "from_", None)) is None for p in plans):
+        raise EditRefused("one of the child's plans has no start date; not guessing")
     earlier = [s for p in plans if getattr(p, "id", None) != plan_id
                and (s := _as_date(getattr(p, "from_", None))) is not None and s < start]
     if earlier and max(earlier) >= new_from:
