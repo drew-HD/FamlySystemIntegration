@@ -175,9 +175,23 @@ class BookingTests(Base):
                                              "UpsertPurchase", "CreateInvoice", "DeletePurchase"])
                 variables = gql.calls[3][1]
                 self.assertEqual((variables["mode"], variables["notify"], variables["range"]),
-                                 ("Preview", False, {"from": "2026-11-29", "to": "2026-11-29"}))
+                                 ("Preview", False, {"from": "2027-01-03", "to": "2027-01-03"}))   # the Sunday after the booked Mon 28 Dec
                 self.assertEqual(result["writeRequests"], 2)            # the preview is not a write
                 self.assertTrue(any(("total=75" in line) != fail for line in out))
+
+    def test_a_skipped_invoice_preview_is_reported_as_skipped_not_ok(self):
+        from actions.deposit import reads as deposit_reads
+        gql, out = FakeGql(), []
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Path(tmp) / "t.json"
+            store.write_text(json.dumps({"HDCW": HDCW}))
+            with mock.patch.object(writer.catalogue, "load_sites", lambda: {"HDCW": {"institutionId": INST}}), \
+                    mock.patch.object(deposit_reads, "the_bill_payer", lambda pub, inst, child: (None, "bill_payer_missing")):
+                result = writer.run(True, ["invoice-preview"], "HDCW", FakeRest(), gql, out.append,
+                                    today=TODAY, store_path=store, public=object())
+        self.assertEqual(result["outcome"]["invoice-preview"]["HDCW"], "skipped: bill_payer_missing")
+        self.assertIn("DeletePurchase", gql.ops())                  # the test booking is still removed
+        self.assertNotIn("CreateInvoice", gql.ops())
 
     def test_a_dirty_preview_or_a_blocked_session_stops_before_any_write(self):
         for preview in ({"newPurchaseConflictMessages": [{"severity": "ERROR"}]},

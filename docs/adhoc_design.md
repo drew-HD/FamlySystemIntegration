@@ -152,7 +152,7 @@ Re-running a done deal (2026-11-25): the webhook never re-queues a done deal; it
 
 ## Invoice after booking (Drew, 2026-12-02; branch adhoc-invoice)
 - Sent when the deal is at Approved, after the child is booked (created or found), like the deposit invoice: invoice
-  date today, due in 7 days, period from = to = the following Sunday. No second approval: the plan approval says
+  date today, due in 7 days, period from = to = the Sunday after the LAST booked session (the 2026-12-02 City probe: a period on the Sunday after today did not carry a later booking). No second approval: the plan approval says
   "Invoice: £X will be sent".
 - Only after a VERIFIED booking; the preview must be ONE invoice whose total is exactly `totalAfterDiscount`, else
   nothing is sent and the job ends needs_review (other items waiting on the payer, e.g. a deposit, show up here).

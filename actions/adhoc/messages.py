@@ -108,6 +108,8 @@ SENTENCES = {
     "invoice_sent_total_differs": "The invoice was sent but Famly's saved total is not the approved amount (something "
                                   "was added in between). Check the invoice in Famly.",
     "invoice_total_invalid": "The approved total could not be read, so no invoice was sent.",
+    "invoice_period_invalid": "The booked session dates could not be read for the invoice period, so no invoice was "
+                              "sent. Send it by hand.",
     "invoice_bill_payer_missing": "No Famly bill payer bills this child, so no invoice was sent.",
     "invoice_bill_payer_ambiguous": "More than one bill payer bills this child, so no invoice was sent.",
     "invoice_bill_payer_scan_failed": "The bill payers could not be read, so no invoice was sent.",
