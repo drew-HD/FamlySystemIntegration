@@ -34,6 +34,8 @@ OPERATIONS_PIPELINE = "operations"
 FIELDS = (("child_first_name", "first_name"), ("child_last_name", "last_name"),
           ("child_date_of_birth", "dob"), ("child_urn", "urn"))
 DOB = "child_date_of_birth"
+PROPS = tuple(p for p, _ in FIELDS) + ("famly_childid", "dealstage")
+LOCK_NAME = "famly_sync.lock"
 URN = "child_urn"
 
 
@@ -116,7 +118,7 @@ def find_deal(child: FamlyChild, hubspot, registry_deals) -> tuple[str, dict]:
 
     def operations_deal(deal_id: str) -> dict | None:
         try:
-            deal = hubspot.get_deal(deal_id)
+            deal = hubspot.get_deal(deal_id, extra_properties=PROPS)
         except Exception as exc:  # noqa: BLE001
             if getattr(exc, "status_code", None) == 404:
                 return None
@@ -125,6 +127,8 @@ def find_deal(child: FamlyChild, hubspot, registry_deals) -> tuple[str, dict]:
         return deal if norm_stage(pipeline) == OPERATIONS_PIPELINE else None
 
     registry = [str(d) for d in registry_deals(child.id)]
+    if len(registry) > 1:
+        raise Skip("several_operations_deals")
     found = {d: deal for d in child.deal_refs if (deal := operations_deal(d)) is not None}
     if len(found) > 1:
         raise Skip("several_operations_deals")
@@ -133,8 +137,6 @@ def find_deal(child: FamlyChild, hubspot, registry_deals) -> tuple[str, dict]:
         if registry and deal_id not in registry:
             raise Skip("registry_names_another_deal")
     else:
-        if len(registry) > 1:
-            raise Skip("several_operations_deals")
         if not registry:
             raise Skip("no_operations_deal")
         deal_id, deal = registry[0], operations_deal(registry[0])
@@ -227,6 +229,19 @@ def run(limit: int = 200, mode: str | None = None, gql=None, hubspot=None, regis
     mode = mode or web.sync_mode()
     if mode == "off":
         return {"mode": mode, "children": 0}
+    import fcntl
+    lock_path = Path(store_path or store.store_path()).with_name(LOCK_NAME)
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(lock_path, "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            logger.info("FAMLY SYNC another run holds the lock; nothing done")
+            return {"mode": mode, "children": 0, "locked": True}
+        return _drain(limit, mode, gql, hubspot, registry_deals, post, store_path, blanks_path)
+
+
+def _drain(limit, mode, gql, hubspot, registry_deals, post, store_path, blanks_path) -> dict:
     events = store.queued_events(CHILD_OBJECT, limit=limit, path=store_path)
     by_child: dict = {}
     no_child = []

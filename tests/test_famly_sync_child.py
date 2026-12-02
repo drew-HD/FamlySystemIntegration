@@ -43,7 +43,8 @@ class FakeHub:
     def stage_names(self):
         return STAGES
 
-    def get_deal(self, deal_id):
+    def get_deal(self, deal_id, extra_properties=()):
+        assert {"child_first_name", "child_urn", "famly_childid"} <= set(extra_properties)
         if deal_id not in self.deals:
             raise HubSpotError("not found", status_code=404)
         return dict(self.deals[deal_id])
@@ -127,6 +128,7 @@ class SyncChildTests(unittest.TestCase):
              {OPS: ops_deal(), OPS2: ops_deal()}, [], "several_operations_deals"),
             (node(), {OPS: ops_deal(famly_childid=OTHER)}, [], "deal_points_at_another_child"),
             (node(), {OPS: ops_deal(), OPS2: ops_deal()}, [OPS2], "registry_names_another_deal"),
+            (node(), {OPS: ops_deal(), OPS2: ops_deal()}, [OPS, OPS2], "several_operations_deals"),
             (node(externalSystemsReferences=[]), {ADHOC: {"dealstage": "s_adhoc"}}, [ADHOC],
              "registry_deal_not_operations"),
         ]
@@ -158,6 +160,28 @@ class SyncChildTests(unittest.TestCase):
         self.assertEqual(status["e2"], status["e1"])
         self.assertEqual(status["e3"][0], store.QUEUED)         # contacts are the next branch's
         self.assertEqual(child_sync.run(mode="off", store_path=self.db), {"mode": "off", "children": 0})
+
+    def test_store_from_the_intake_branch_gains_the_note_column(self):
+        import sqlite3
+        conn = sqlite3.connect(self.db)
+        conn.execute("CREATE TABLE famly_events (event_id TEXT PRIMARY KEY, site TEXT NOT NULL, object_type TEXT,"
+                     " operation TEXT, child_id TEXT, contact_id TEXT, status TEXT NOT NULL, received_at TEXT NOT NULL,"
+                     " updated_at TEXT NOT NULL)")
+        conn.execute("INSERT INTO famly_events VALUES ('old','hdcity','Child','Updated',?,NULL,'queued','t','t')", (CHILD,))
+        conn.commit()
+        conn.close()
+        self.assertEqual([e["event_id"] for e in store.queued_events("child", path=self.db)], ["old"])
+        store.finish(["old"], store.SKIPPED, "no_operations_deal", path=self.db)
+        self.assertEqual(store.queued_events("Child", path=self.db), [])
+
+    def test_a_second_run_while_one_holds_the_lock_does_nothing(self):
+        import fcntl
+        store.enqueue("e1", "hdcity", "Child", "Updated", CHILD, None, path=self.db)
+        with open(self.db.with_name(child_sync.LOCK_NAME), "w") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            out = child_sync.run(mode="live", gql=FakeGql(node()), hubspot=FakeHub({}), store_path=self.db)
+        self.assertTrue(out["locked"])
+        self.assertEqual(len(store.queued_events("Child", path=self.db)), 1)
 
 
 class WriterTests(unittest.TestCase):
