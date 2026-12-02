@@ -1,4 +1,4 @@
-"""Ad hoc invoice after a verified booking (Drew, 2026-12-02): preview for the following Sunday, sent only when the
+"""Ad hoc invoice after a verified booking (Drew, 2026-12-02): preview for the Sunday after the last booked session, sent only when the
 preview total is exactly the approved total, never sent twice, gated by ADHOC_INVOICE=on, then the deal moves to
 Invoice Sent (one request; a failure is a problem). Fakes only; made-up ids and money."""
 
@@ -13,7 +13,7 @@ from core import hubspot as hs
 from integrations import slack
 from tests.test_adhoc_worker import Case, FakeWrites, plan
 
-TODAY = date(2026, 12, 2)            # a Wednesday: the following Sunday is 2026-12-06
+TODAY = date(2026, 12, 2)            # the plan books Mon 2026-12-28: the period is Sunday 2027-01-03
 
 
 class FakeGql:
@@ -45,6 +45,17 @@ class FakeDealWriter:
 
     def set_plan_status(self, *a):
         return "status_written"
+
+
+class InvoiceDayTests(unittest.TestCase):
+    def test_the_sunday_after_the_last_booked_session(self):
+        def day(*dates):
+            return invoice.invoice_day({"bookings": [{"date": d} for d in dates]})
+        self.assertEqual(day("2027-01-11", "2026-12-28", "2027-01-05"), date(2027, 1, 17))   # unordered: the last
+        self.assertEqual(day("2027-01-09"), date(2027, 1, 10))                              # Saturday
+        self.assertEqual(day("2027-01-10"), date(2027, 1, 17))                              # Sunday: the next one
+        for bad in ({"bookings": []}, {}, {"bookings": [{"date": "soon"}]}, {"bookings": [{}]}):
+            self.assertIsNone(invoice.invoice_day(bad))
 
 
 class InvoiceTests(Case):
@@ -81,7 +92,7 @@ class InvoiceTests(Case):
         self.assertEqual(self.gql.modes(), ["Preview", "Persist"])
         persist = self.gql.calls[1]
         self.assertEqual((persist["range"], persist["invoiceDate"], persist["dueDate"], persist["notify"]),
-                         ({"from": "2026-12-06", "to": "2026-12-06"}, "2026-12-02", "2026-12-09", True))
+                         ({"from": "2027-01-03", "to": "2027-01-03"}, "2026-12-02", "2026-12-09", True))
         self.assertEqual(persist["requests"], [{"billPayerId": "bp-1"}])
         self.assertEqual(self.payer_calls, ("inst-cw", "c1"))
         self.assertEqual((job.status, job.invoice_state, job.invoice_id), (store.DONE, "sent", "inv-1"))

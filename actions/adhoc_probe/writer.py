@@ -383,19 +383,24 @@ def invoice_preview(w: Writer, site: str, child_id: str, out, today: date):
 
     def run(purchase: dict) -> None:
         if not institution_id or w.public is None:
-            out(f"  {site}: invoice preview SKIPPED (site id or public client missing)")
+            run.skipped = "site id or public client missing"
+            out(f"  {site}: invoice preview SKIPPED ({run.skipped})")
             return
         payer_id, code = deposit_reads.the_bill_payer(w.public, institution_id, child_id)
         if code:
+            run.skipped = code
             out(f"  {site}: invoice preview SKIPPED ({code})")
             return
-        day = following_sunday(today).isoformat()
+        # the Sunday after the booked session, as the ad hoc worker does (actions/adhoc/invoice.invoice_day)
+        booked_day = date.fromisoformat(purchase["sessionBookings"][0]["purchaseDate"])
+        day = following_sunday(booked_day).isoformat()
         rows = deposit_famly.preview_invoice(w.gql, payer_id, today.isoformat(),
                                              (today + timedelta(days=7)).isoformat(), day, day)
         booked = purchase["sessionBookings"][0]["bookedPrice"]
         out(f"  {site}: invoice PREVIEW for bill payer {payer_id} period {day}..{day}: "
             + "; ".join(f"ok={r['ok']} total={r['total']} errors={r['errors']}" for r in rows)
             + f" (booked price {booked}, discountAmount {purchase['discountAmount']})")
+    run.skipped = None
     return run
 
 
@@ -507,8 +512,11 @@ def run(confirm: bool, steps: list[str], booking_site: str, rest, gql, out: Call
                     step_untag(w, site, child_id, out)
                 elif step == "invoice-preview":
                     day0 = today or date.today()
-                    step_booking(w, site, child_id, out, day0,
-                                 between=invoice_preview(w, site, child_id, out, day0))
+                    check = invoice_preview(w, site, child_id, out, day0)
+                    step_booking(w, site, child_id, out, day0, between=check)
+                    if check.skipped:
+                        outcome.setdefault(step, {})[site] = f"skipped: {check.skipped}"
+                        continue
                 elif step == "discount":
                     step_booking(w, site, child_id, out, today or date.today(), discount=discount)
                 else:
