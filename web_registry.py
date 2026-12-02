@@ -24,6 +24,7 @@ from actions.delete_plans import web as delete_plans_web  # TEMPORARY -- see its
 from actions.adhoc import approval as adhoc_approval
 from actions.onboard import approval as onboard_approval
 from actions.onboard import web as onboard_web
+from actions.child_creation import web as child_creation_web
 from actions.adhoc import web as adhoc_web
 from actions.deposit import approval as deposit_approval
 from actions.deposit import web as deposit_web
@@ -43,6 +44,7 @@ ACTIONS = {
     urn_lookup_web.ACTION_NAME: urn_lookup_web.handle,  # TEMPORARY backfill utility
     contact_lookup_web.ACTION_NAME: contact_lookup_web.handle,  # read-only HubSpot id linking
     onboard_web.ACTION_NAME: onboard_web.handle,  # enqueue only: no Famly or HubSpot call
+    child_creation_web.ACTION_NAME: child_creation_web.handle,  # enqueue only (child, contacts, bill payer)
     adhoc_web.ACTION_NAME: adhoc_web.handle,  # enqueue only: no Famly or HubSpot call
     deposit_web.ACTION_NAME: deposit_web.handle,  # enqueue only: no Famly or HubSpot call
     delete_plans_web.ACTION_NAME: delete_plans_web.handle,  # TEMPORARY, DESTRUCTIVE clean-up utility

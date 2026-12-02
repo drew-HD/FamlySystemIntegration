@@ -492,3 +492,32 @@ def link_recipient(*, public, contact_id: str, payer_id: str, read, lookup=_sing
     except Exception:  # noqa: BLE001 - an unreadable settle is "not confirmed"
         ids = []
     return LinkResult(RECIPIENT_LINKED if contact_id in ids else RECIPIENT_UNCONFIRMED, sent=True)
+
+
+def due_recipients(section: dict) -> list[str]:
+    """The HubSpot contact ids the approved plan says to link (`will_add`), bill payer first. A plan made before
+    `recipients` existed links only the bill payer contact (returned as the marker "billpayer")."""
+    rows = section.get("recipients")
+    if rows is None:
+        return ["billpayer"] if section.get("recipient") == "will_add" else []
+    return [str(r.get("hubspotContactId")) for r in rows if r.get("state") == "will_add"]
+
+
+def link_recipients(*, public, targets, payer_id: str, read, lookup_for) -> list[tuple[str, str]]:
+    """Link each (hubspot contact id, Famly contact id) as an invoice recipient of the ONE payer, in order, each
+    on its own: one contact's problem never stops the next. A missing Famly contact id is `contact_not_found`
+    (nothing sent); an unexpected error after a request is `unconfirmed` and is never resent.
+    `lookup_for(contact_id)` gives the settle lookup. Returns [(hubspot id, code)]: ids and codes only."""
+    out = []
+    for hubspot_id, contact_id in targets:
+        if not contact_id:
+            out.append((hubspot_id, CONTACT_NOT_FOUND))
+            continue
+        try:
+            code = link_recipient(public=public, contact_id=contact_id, payer_id=payer_id, read=read,
+                                  lookup=lookup_for(contact_id)).code
+        except Exception as exc:  # noqa: BLE001 - one link must never stop the others or the job
+            logger.error("bill payer recipient link hit %s", type(exc).__name__)
+            code = RECIPIENT_UNCONFIRMED
+        out.append((hubspot_id, code))
+    return out

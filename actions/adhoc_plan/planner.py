@@ -26,7 +26,7 @@ from typing import Any, Callable
 from actions.adhoc_audit import runner as adhoc
 from actions.adhoc_probe import writer
 from actions.onboard_audit import runner as audit
-from actions.onboard_dry_run import bill_payers, derive
+from actions.onboard_dry_run import bill_payers, derive, links
 from core import hubspot as hubspot_cfg
 
 GO_STAGE = "approved"
@@ -370,6 +370,11 @@ def _contacts_section(plan: dict, contacts, deps: Deps) -> None:
     if contacts is None:
         holds.append("contacts_not_readable")
     else:
+        if sum(1 for c in contacts if getattr(c, "bill_payer_labelled", False)) > 1:
+            # One bill payer per child: a labelled contact already a Famly payer at the site wins.
+            payers = deps.bill_payers(plan["siteId"]) if deps.bill_payers is not None else None
+            links.choose_bill_payer(contacts, {p.email for p in payers or []})
+            plan["flags"].append(links.BILL_PAYER_CHOSEN)
         plan["contacts"] = [{"hubspotContactId": str(c.hubspot_id), "isBillPayer": bool(c.is_bill_payer)}
                             for c in sorted(contacts, key=lambda c: (not c.is_bill_payer, str(c.hubspot_id)))]
         if sum(1 for c in contacts if c.is_bill_payer) != 1:
@@ -385,6 +390,9 @@ def _contacts_section(plan: dict, contacts, deps: Deps) -> None:
             recipient = bill_payers.recipient_state(decision, payers, {"status": "would_create"})
             if recipient:
                 plan["billPayer"]["recipient"] = recipient
+                # Every parent contact as an invoice recipient of the one payer (bill payer first).
+                plan["billPayer"]["recipients"] = bill_payers.recipients_plan(
+                    decision, payers, [{**e, "status": "would_create"} for e in plan["contacts"]])
 
 
 def _new_child_section(plan: dict, deal: dict, deal_id: str, contacts, deps: Deps, first_day: date,

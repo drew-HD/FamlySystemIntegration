@@ -41,14 +41,19 @@ class WriteTests(LinkCase):
         self.run_to_approval()
         text = self.notify.gates[0][0]
         self.assertIn("• Ada Lovelace linked to the bill payer to receive invoices", text)
+        self.assertIn("• Ben Babbage linked to the bill payer to receive invoices", text)    # every parent
         self.approve()
         result = self.run_worker()
         self.assertEqual(result["status"], store.DONE)
-        contact_id = next(i for i, e in self.famly.contacts["child-1"] if e == "ada.l@example.org")
+        ada = next(i for i, e in self.famly.contacts["child-1"] if e == "ada.l@example.org")
+        ben = next(i for i, e in self.famly.contacts["child-1"] if e == "ben.b@example.org")
         payer_id = self.famly.payers[0]["id"]
-        self.assertEqual(self.famly.recipient_writes, [{"relationId": contact_id, "billPayerId": payer_id}])
-        self.assertIn("billpayerlink:bill_payer_recipient_linked", self.job().outcomes)
-        self.assertIn(messages.recipient_summary(), self.written()["famly_sync_note"])     # the HubSpot note
+        self.assertEqual(len(self.famly.payers), 1)                                      # ONE payer
+        self.assertEqual(self.famly.recipient_writes, [{"relationId": ada, "billPayerId": payer_id},
+                                                       {"relationId": ben, "billPayerId": payer_id}])  # payer first
+        self.assertIn("billpayerlink:c1:bill_payer_recipient_linked", self.job().outcomes)
+        self.assertIn("billpayerlink:c2:bill_payer_recipient_linked", self.job().outcomes)
+        self.assertIn(messages.recipient_summary(2), self.written()["famly_sync_note"])     # the HubSpot note
         blob = self.private_output()
         for value in PII:
             self.assertNotIn(value, blob, value)
@@ -62,7 +67,8 @@ class WriteTests(LinkCase):
         self.approve()
         self.assertEqual(self.run_worker()["status"], store.DONE)
         self.assertEqual(self.famly.ops(), [bpw.ADD_CHILDREN_OP])
-        self.assertEqual(self.famly.recipient_writes, [{"relationId": "fc-1", "billPayerId": "p1"}])
+        self.assertEqual(self.famly.recipient_writes, [{"relationId": "fc-1", "billPayerId": "p1"},
+                                                       {"relationId": "fc-2", "billPayerId": "p1"}])
 
     def test_a_linked_payer_whose_recipient_is_missing_is_repaired_after_approval(self):
         self.existing_child()
@@ -70,16 +76,17 @@ class WriteTests(LinkCase):
         self.assertEqual(self.plan()["billPayer"]["recipient"], "will_add")
         self.enqueue()
         self.assertEqual(self.run_worker()["status"], store.AWAITING_APPROVAL)
-        self.assertIn("*Summary*\n• Ada Lovelace linked to the bill payer to receive invoices\n\n",
-                      self.notify.gates[0][0])                              # the only write
+        self.assertIn("*Summary*\n• Ada Lovelace linked to the bill payer to receive invoices\n"
+                      "• Ben Babbage linked to the bill payer to receive invoices\n\n",
+                      self.notify.gates[0][0])                              # the only writes
         self.assertEqual(self.famly.recipient_writes, [])                   # nothing before the click
         self.approve()
         self.assertEqual(self.run_worker()["status"], store.DONE)
-        self.assertEqual(len(self.famly.recipient_writes), 1)
+        self.assertEqual(len(self.famly.recipient_writes), 2)
 
     def test_an_already_linked_payer_writes_nothing_and_asks_nothing(self):
         self.existing_child()
-        self.linked_payer(["fc-1"])
+        self.linked_payer(["fc-1", "fc-2"])
         plan = self.plan()
         self.assertEqual(plan["billPayer"]["recipient"], "already_linked")
         self.assertIn(messages.state("bill_payer_recipient_linked"), __import__(
@@ -98,8 +105,9 @@ class WriteTests(LinkCase):
         self.approve()
         result = self.run_worker()
         self.assertEqual(result["status"], store.DONE)
-        self.assertEqual(len(self.famly.recipient_writes), 1)                # sent once, refused, accepted as done
-        self.assertIn("billpayerlink:bill_payer_recipient_present", self.job().outcomes)
+        self.assertEqual([w["relationId"] for w in self.famly.recipient_writes], ["fc-1", "fc-2"])  # once each
+        self.assertIn("billpayerlink:c1:bill_payer_recipient_present", self.job().outcomes)  # refused, accepted
+        self.assertIn("billpayerlink:c2:bill_payer_recipient_linked", self.job().outcomes)
         self.assertNotIn("bill_payer_recipient_unconfirmed", self.job().outcomes)
 
     def test_another_error_is_settled_by_reads_and_never_resent(self):
@@ -110,9 +118,10 @@ class WriteTests(LinkCase):
         self.run_to_approval()
         self.approve()
         result = self.run_worker()
-        self.assertEqual(len(self.famly.recipient_writes), 1)
+        self.assertEqual(len(self.famly.recipient_writes), 2)                # once per contact, never resent
         self.assertEqual(result["status"], store.DONE)
-        self.assertIn("billpayerlink:bill_payer_recipient_linked", self.job().outcomes)
+        self.assertIn("billpayerlink:c1:bill_payer_recipient_linked", self.job().outcomes)
+        self.assertIn("billpayerlink:c2:bill_payer_recipient_linked", self.job().outcomes)
 
     def test_an_error_that_never_shows_is_flagged_for_a_person_and_never_resent(self):
         self.existing_child()
@@ -121,9 +130,10 @@ class WriteTests(LinkCase):
         self.run_to_approval()
         self.approve()
         result = self.run_worker()
-        self.assertEqual(len(self.famly.recipient_writes), 1)                # not retried
+        self.assertEqual(len(self.famly.recipient_writes), 2)                # one each, not retried
         self.assertEqual(result["status"], store.DONE)                       # a flag, not a stop
-        self.assertIn("billpayerlink:bill_payer_recipient_unconfirmed", self.job().outcomes)
+        self.assertIn("billpayerlink:c1:bill_payer_recipient_unconfirmed", self.job().outcomes)
+        self.assertIn("billpayerlink:c2:bill_payer_recipient_unconfirmed", self.job().outcomes)
         self.assertTrue(any(messages.lookup("bill_payer_recipient_unconfirmed")[1] in n
                             for n in self.notify.notices))
         self.assertGreaterEqual(len(self.sleeps), 4)                         # the bounded waits were used
@@ -139,8 +149,10 @@ class ContactNotFoundTests(LinkCase):
         self.approve()
         result = self.run_worker()
         self.assertEqual(result["status"], store.NEEDS_REVIEW)               # the contact failed, as before
-        self.assertEqual(self.famly.recipient_writes, [])                    # nothing to link
-        self.assertIn("billpayerlink:bill_payer_contact_not_found", self.job().outcomes)
+        ben = next(i for i, e in self.famly.contacts["child-1"] if e == "ben.b@example.org")
+        self.assertEqual([w["relationId"] for w in self.famly.recipient_writes], [ben])   # the other parent still
+        self.assertIn("billpayerlink:c1:bill_payer_contact_not_found", self.job().outcomes)
+        self.assertIn("billpayerlink:c2:bill_payer_recipient_linked", self.job().outcomes)
         self.assertEqual(self.famly.ops().count(bpw.CREATE_OP), 1)           # the payer stage still ran
 
     def test_the_plan_flags_a_bill_payer_contact_that_cannot_be_found(self):

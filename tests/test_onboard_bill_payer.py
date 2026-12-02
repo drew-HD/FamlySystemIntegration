@@ -324,13 +324,14 @@ class PlanTests(BPCase):
         return dry_runner.DryRun(self.hub, FamlyReads(self.famly, site_ids=[SITE_ID])).plan_deal(DEAL, {})
 
     def test_the_plan_carries_the_decision_the_matched_id_and_the_count(self):
+        BOTH = [{"hubspotContactId": "c1", "state": "will_add"}, {"hubspotContactId": "c2", "state": "will_add"}]
         self.assertEqual(self.plan()["billPayer"],
                          {"status": "would_create", "flag": None, "billPayerId": None, "matches": 0,
-                          "recipient": "will_add"})
+                          "recipient": "will_add", "recipients": BOTH})
         self.famly.payers.append(payer(self.email, pid="the-one"))
         self.assertEqual(self.plan()["billPayer"],
                          {"status": "would_attach", "flag": None, "billPayerId": "the-one", "matches": 1,
-                          "otherChildIds": [], "recipient": "will_add"})
+                          "otherChildIds": [], "recipient": "will_add", "recipients": BOTH})
 
     def test_the_hash_covers_the_decision_and_changes_when_it_does(self):
         create = dry_runner.plan_hash(self.plan())

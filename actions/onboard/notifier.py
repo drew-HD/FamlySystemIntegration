@@ -222,8 +222,12 @@ def _summary(plan: dict, details: dict) -> list[str]:
         items.append(f"Bill payer {payer} to be created and linked")
     elif section.get("status") == "would_attach":
         items.append(f"Bill payer {payer} may already exist, please confirm or deny")
-    if section.get("recipient") == "will_add":
+    rows = section.get("recipients")
+    if rows is None and section.get("recipient") == "will_add":
         items.append(f"{payer} linked to the bill payer to receive invoices")
+    by_id = {str(e.get("hubspotContactId")): e for e in contacts}
+    items += [f"{_who(by_id.get(str(r.get('hubspotContactId'))), details)} linked to the bill payer to receive invoices"
+              for r in rows or [] if r.get("state") == "will_add"]
     if not items:
         return [plan_status.nothing_sentence(plan)]
     return [f"• {item}" for item in items]

@@ -512,13 +512,14 @@ def _contacts_and_payer(job, deps, plan, contacts, child_id: str, famly, outcome
         store.update(job.id, outcomes=outcomes)
         if payer.code not in new_child.payer_scan.SUCCESS_CODES:
             problems.append(payer.code)
-        link_code, link_problem = new_child.recipient_stage(
+        links, link_problem = new_child.recipient_stage(
             deps.public, famly, plan, contacts, made.contact_ids, payer, deps.sleep)
-        if link_code:
-            outcomes.append(f"billpayerlink:{link_code}")
+        if links:
+            outcomes += [f"billpayerlink:{hubspot_id}:{code}" for hubspot_id, code in links]
             store.update(job.id, outcomes=outcomes)
             if link_problem:
-                problems.append(link_code)
+                ok = (new_child.bill_payer_writes.RECIPIENT_LINKED, new_child.bill_payer_writes.RECIPIENT_PRESENT)
+                problems += sorted({code for _id, code in links if code not in ok})
         # Automatic invoicing on the payer (BILL_PAYER_AUTO_INVOICING=on): a problem code only, never a stop.
         autoinvoice = billing_setup.after_stage(deps.internal, payer, new_child.payer_scan.SUCCESS_CODES)
         if autoinvoice:

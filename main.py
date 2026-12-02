@@ -22,6 +22,7 @@ from actions.hubspot_check import cli_revert as hubspot_funding_start_revert
 from actions.hubspot_plan_status import cli as hubspot_set_plan_status
 from actions.hubspot_plan_uploaded import cli as hubspot_set_plan_uploaded
 from actions.onboard import cli_enqueue as onboard_enqueue
+from actions.child_creation import cli as child_creation_enqueue
 from actions.onboard import cli_phone_audit as onboard_phone_audit
 from actions.onboard import cli_status as onboard_status
 from actions.onboard import cli_worker as onboard_worker
@@ -93,6 +94,7 @@ ACTIONS = [
     contact_lookup,
     onboard_dry_run,
     onboard_enqueue,
+    child_creation_enqueue,
     onboard_worker,
     onboard_status,
     onboard_phone_audit,

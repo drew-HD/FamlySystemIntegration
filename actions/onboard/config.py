@@ -90,6 +90,9 @@ def is_allowed(deal_id: str) -> bool:
     return str(deal_id).strip() in allowed_deal_ids()
 
 
+CHILD_CREATION_SOURCE = "child_creation"     # a job from the child_creation action
+
+
 def allowed_for_job(job, mode: str) -> bool:
     """Whether a job may write LIVE for its deal.
 
@@ -101,6 +104,9 @@ def allowed_for_job(job, mode: str) -> bool:
     deal_id = str(job.deal_id).strip()
     if is_allowed(deal_id):  # also true for every deal when the allowlist is off
         return True
+    if getattr(job, "source", None) == CHILD_CREATION_SOURCE:
+        # The `child_creation` action (Drew, 2026-12-02): no deal allow-list; live mode and Gate A only.
+        return mode == MODE_LIVE and job.mode == MODE_LIVE
     return (
         mode == MODE_LIVE
         and job.mode == MODE_LIVE

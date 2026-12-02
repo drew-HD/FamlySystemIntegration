@@ -222,12 +222,14 @@ class HubSpotClient:
     # ------------------------------------------------------------------ #
     # Objects (allow-listed properties only)
     # ------------------------------------------------------------------ #
-    def get_deal(self, deal_id: str) -> dict:
+    def get_deal(self, deal_id: str, extra_properties=()) -> dict:
         """The deal's allow-listed properties, as a flat dict. Raises HubSpotError
-        (status 404) if there is no such deal."""
+        (status 404) if there is no such deal. `extra_properties`: named deal properties
+        to read as well (e.g. the ad hoc session dates for `child_creation`)."""
+        names = list(dict.fromkeys([*DEAL_PROPERTIES, *extra_properties]))
         body = self._get(
             f"/crm/v3/objects/deals/{deal_id}",
-            {"properties": ",".join(DEAL_PROPERTIES)},
+            {"properties": ",".join(names)},
         )
         return dict(body.get("properties") or {})
 

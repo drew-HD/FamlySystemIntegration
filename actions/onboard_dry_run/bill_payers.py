@@ -266,6 +266,23 @@ def recipient_state(decision: "Decision", payers, contact_entry: dict | None) ->
     return RECIPIENT_WILL_ADD
 
 
+def recipients_plan(decision: "Decision", payers, entries) -> list[dict]:
+    """`billPayer.recipients`: EVERY parent contact of the deal as an invoice recipient of the one payer (Drew,
+    2026-12-02), bill payer first, then by HubSpot id. `entries` are the plan's contact entries
+    (`hubspotContactId`, `isBillPayer`, `status`, `famlyContactId`). Ids and states only. Empty when the payer
+    decision is flagged (nothing to link)."""
+    from actions.onboard_dry_run.links import id_sort_key
+
+    ordered = sorted(entries or [], key=lambda e: (not e.get("isBillPayer"), id_sort_key(e.get("hubspotContactId"))))
+    out = []
+    for entry in ordered:
+        state = recipient_state(decision, payers, entry)
+        if state is None:
+            return []
+        out.append({"hubspotContactId": str(entry.get("hubspotContactId")), "state": state})
+    return out
+
+
 def decide(contacts, payers: list[Payer] | None, child_id: str | None = None) -> Decision:
     """The bill payer decision. `contacts` are the deal's DealContacts; `payers` is the
     site's live payers, or None when the scan failed; `child_id` is known when the child

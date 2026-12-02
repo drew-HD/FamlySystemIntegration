@@ -241,6 +241,8 @@ def _process(job: store.Job, deps: Deps, run_mode: str) -> dict:
         # A live job RESERVES the deal's URN here (plan time), so the number approved in
         # Slack is the number written; a dry job only shows the next number, reserving nothing.
         urn={"allocate": run_mode == config.MODE_LIVE, "skip_returning": job.new_urn, "job_id": job.id},
+        # A child_creation job: child, contacts and bill payer for a deal in ANY pipeline or stage; never a join.
+        create_only=job.source == config.CHILD_CREATION_SOURCE,
     )
     if plan["status"] == "error":
         raise StopJob(store.FAILED, "plan_read_failed")
@@ -414,6 +416,8 @@ def _write_phase(job, deps, plan, context, digest) -> dict:
             flags += _urn_readback_flags(deps, urn_written, child.child_id)
 
     # REGISTRY STAGE 4: the join writes (dates, tag), the ad hoc child's URN on the deal, and the registry row.
+    if child.via == VIA_REGISTRY and plan.get("jobScope") == "create_only":
+        raise StopJob(store.NEEDS_REVIEW, "plan_changed")        # never: a create-only plan has no join
     join = _join_stage(job, deps, plan, deal, child) if child.via == VIA_REGISTRY else None
     if join is not None:
         flags += join.flags
@@ -665,7 +669,9 @@ def _record_registry(job, deps, plan, deal, child: "ChildResult", flags: list) -
                 dob = None
             code = deps.registry.record_new_child(
                 child.child_id, registry_match.deal_child_name(deal), dob.isoformat() if dob else "",
-                plan.get("siteCode"), _clean(deal.get("child_urn")) or None, job.deal_id, kind="operations")
+                plan.get("siteCode"), _clean(deal.get("child_urn")) or None, job.deal_id, kind=_registry_kind(plan))
+        elif _registry_kind(plan) == "adhoc":
+            return          # an ad hoc deal's child that already existed: never recorded as an operations deal
         else:
             code = deps.registry.record_operations_deal(child.child_id, job.deal_id)
     except Exception as exc:  # noqa: BLE001
@@ -677,6 +683,13 @@ def _record_registry(job, deps, plan, deal, child: "ChildResult", flags: list) -
         flags.append("registry_conflict")
     elif code in (None, registry_codes.FAILED) or (code == registry_codes.MISSING and child.via == VIA_REGISTRY):
         flags.append("registry_failed")
+
+
+def _registry_kind(plan: dict) -> str:
+    """The registry deal kind of a NEW child: `adhoc` for an Ad Hoc pipeline deal (a child_creation job), so a later
+    nursery deal joins it; `operations` otherwise."""
+    pipeline = derive.norm_stage((plan.get("stage") or {}).get("pipeline"))
+    return "adhoc" if pipeline == hubspot.ADHOC_PIPELINE_LABEL else "operations"
 
 
 def _join_summary(deps, job, child: "ChildResult", join: JoinResult | None) -> None:
@@ -759,20 +772,25 @@ def _bill_payer_stage(job, deps, plan, context, child: "ChildResult"):
     return result
 
 
-def _recipient_stage(job, deps, plan, context, bill_payer) -> tuple[list[str], list[str], bool]:
-    """Link the deal's bill payer contact as an invoice recipient of the payer the stage created or
-    matched, when the APPROVED plan says `will_add`. Returns (stored outcome entries
-    `billpayerlink:<code>`, flag codes, whether a link was added). A flag never stops the job and an
-    unknown outcome is settled by reads, never by sending again."""
+def _recipient_stage(job, deps, plan, context, bill_payer) -> tuple[list[str], list[str], int]:
+    """Link EVERY parent contact the APPROVED plan lists as `will_add` (`billPayer.recipients`, bill payer first) as
+    an invoice recipient of the one payer the stage created or matched. Returns (stored outcome entries
+    `billpayerlink:<hubspotId>:<code>`, flag codes, how many links were added). Each contact on its own; a flag
+    never stops the job and an unknown outcome is settled by reads, never by sending again."""
     section = plan.get("billPayer") or {}
-    if (section.get("recipient") != "will_add" or bill_payer is None
+    due = bill_payer_writes.due_recipients(section)
+    if (not due or bill_payer is None
             or bill_payer.code not in bill_payer_scan.SUCCESS_CODES or not bill_payer.bill_payer_id):
-        return [], [], False
+        return [], [], 0
     payer_id = bill_payer.bill_payer_id
-    contact = next((c for c in context.get("contacts") or [] if c.is_bill_payer), None)
-    contact_id = (context.get("contact_ids") or {}).get(contact.hubspot_id) if contact else None
-    if not contact_id:
-        return ["billpayerlink:" + bill_payer_writes.CONTACT_NOT_FOUND], [bill_payer_writes.CONTACT_NOT_FOUND], False
+    contacts = context.get("contacts") or []
+    payer_contact = next((c for c in contacts if c.is_bill_payer), None)
+    ids = context.get("contact_ids") or {}
+    targets = []
+    for hubspot_id in due:
+        if hubspot_id == "billpayer":                   # a plan made before `recipients` existed
+            hubspot_id = str(payer_contact.hubspot_id) if payer_contact else "billpayer"
+        targets.append((hubspot_id, ids.get(hubspot_id) or ids.get(str(hubspot_id))))
     site_id = plan["siteId"]
 
     def read() -> list:
@@ -784,21 +802,21 @@ def _recipient_stage(job, deps, plan, context, bill_payer) -> tuple[list[str], l
             raise RuntimeError("payer_not_listed")
         return sorted(match.recipients)
 
-    try:
-        result = bill_payer_writes.link_recipient(
-            public=deps.public, contact_id=contact_id, payer_id=payer_id, read=read,
-            lookup=lambda fn: _lookup_with_settle(job, deps, fn, expect=contact_id,
-                                                  label="recipient_readback"))
-    except Exception as exc:  # noqa: BLE001 - this stage must never stop the job
-        logger.error("onboard: recipient link hit %s", type(exc).__name__)
-        result = bill_payer_writes.LinkResult(bill_payer_writes.RECIPIENT_UNCONFIRMED, sent=True)
-    logger.info("onboard: bill payer recipient job=%s code=%s sent=%s", job.id, result.code, result.sent)
-    flags = [] if result.code != bill_payer_writes.RECIPIENT_UNCONFIRMED else [result.code]
-    return ["billpayerlink:" + result.code], flags, result.code == bill_payer_writes.RECIPIENT_LINKED
+    results = bill_payer_writes.link_recipients(
+        public=deps.public, targets=targets, payer_id=payer_id, read=read,
+        lookup_for=lambda contact_id: (lambda fn: _lookup_with_settle(job, deps, fn, expect=contact_id,
+                                                                      label="recipient_readback")))
+    for hubspot_id, code in results:
+        logger.info("onboard: bill payer recipient job=%s contact=%s code=%s", job.id, hubspot_id, code)
+    codes = [code for _id, code in results]
+    flags = sorted({c for c in codes if c in (bill_payer_writes.RECIPIENT_UNCONFIRMED,
+                                              bill_payer_writes.CONTACT_NOT_FOUND)})
+    return ([f"billpayerlink:{hubspot_id}:{code}" for hubspot_id, code in results], flags,
+            codes.count(bill_payer_writes.RECIPIENT_LINKED))
 
 
 def _summary_line(child_created: bool, contact_codes: list[str], bill_payer=None,
-                  relations_added: int = 0, recipient_linked: bool = False) -> str:
+                  relations_added: int = 0, recipient_linked: int = 0) -> str:
     """One plain sentence: what was done. Counts only."""
     created = contact_codes.count(CREATED)
     present = contact_codes.count(PRESENT)
@@ -814,7 +832,7 @@ def _summary_line(child_created: bool, contact_codes: list[str], bill_payer=None
                  bill_payer_scan.PRESENT: " Child already linked to the bill payer."}.get(
             bill_payer.code, "")
     if recipient_linked:
-        line += " " + messages.recipient_summary()
+        line += " " + messages.recipient_summary(int(recipient_linked))
     return line
 
 

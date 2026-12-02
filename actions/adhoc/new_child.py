@@ -206,17 +206,20 @@ def bill_payer_stage(job, public, famly, plan: dict, contacts, child_id: str, sl
         return bill_payer_writes.StageResult(payer_scan.OUTCOME_UNKNOWN)
 
 
-def recipient_stage(public, famly, plan: dict, contacts, contact_ids: dict, payer, sleep: Callable) -> tuple[str | None, bool]:
-    """Link the bill payer contact as an invoice recipient when the approved plan says `will_add`. Returns (code or
-    None when nothing was due, problem). Flags only; an unknown outcome is settled by reads, never re-sent."""
+def recipient_stage(public, famly, plan: dict, contacts, contact_ids: dict, payer, sleep: Callable) -> tuple[list[tuple[str, str]], bool]:
+    """Link EVERY parent contact the approved plan lists as `will_add` (bill payer first) as an invoice recipient of
+    the one payer. Returns ([(hubspot id, code)], problem); empty when nothing was due. Each contact on its own;
+    flags only; an unknown outcome is settled by reads, never re-sent."""
     section = plan.get("billPayer") or {}
-    if (section.get("recipient") != "will_add" or payer is None or payer.code not in payer_scan.SUCCESS_CODES
-            or not payer.bill_payer_id):
-        return None, False
-    contact = next((c for c in contacts if c.is_bill_payer), None)
-    contact_id = contact_ids.get(str(contact.hubspot_id)) if contact else None
-    if not contact_id:
-        return bill_payer_writes.CONTACT_NOT_FOUND, True
+    due = bill_payer_writes.due_recipients(section)
+    if not due or payer is None or payer.code not in payer_scan.SUCCESS_CODES or not payer.bill_payer_id:
+        return [], False
+    bill_payer_contact = next((c for c in contacts if c.is_bill_payer), None)
+    targets = []
+    for hubspot_id in due:
+        if hubspot_id == "billpayer":                   # a plan made before `recipients` existed
+            hubspot_id = str(bill_payer_contact.hubspot_id) if bill_payer_contact else "billpayer"
+        targets.append((hubspot_id, contact_ids.get(str(hubspot_id))))
     payer_id, site_id = payer.bill_payer_id, plan["siteId"]
 
     def read() -> list:
@@ -226,12 +229,9 @@ def recipient_stage(public, famly, plan: dict, contacts, contact_ids: dict, paye
             raise RuntimeError("payer_not_listed")
         return sorted(match.recipients)
 
-    try:
-        linked = bill_payer_writes.link_recipient(
-            public=public, contact_id=contact_id, payer_id=payer_id, read=read,
-            lookup=lambda fn: lookup_with_settle(sleep, fn, expect=contact_id, label="recipient_readback"))
-        code = linked.code
-    except Exception as exc:  # noqa: BLE001
-        logger.error("adhoc: recipient link hit %s", type(exc).__name__)
-        code = bill_payer_writes.RECIPIENT_UNCONFIRMED
-    return code, code not in (bill_payer_writes.RECIPIENT_LINKED, bill_payer_writes.RECIPIENT_PRESENT)
+    results = bill_payer_writes.link_recipients(
+        public=public, targets=targets, payer_id=payer_id, read=read,
+        lookup_for=lambda contact_id: (lambda fn: lookup_with_settle(sleep, fn, expect=contact_id,
+                                                                     label="recipient_readback")))
+    ok = (bill_payer_writes.RECIPIENT_LINKED, bill_payer_writes.RECIPIENT_PRESENT)
+    return results, any(code not in ok for _id, code in results)

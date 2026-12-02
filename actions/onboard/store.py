@@ -217,7 +217,7 @@ def _migrate(connection: sqlite3.Connection) -> None:
                 raise
 
 
-SOURCES = ("cli", "webhook", "file")
+SOURCES = ("cli", "webhook", "file", "child_creation")
 
 
 def _to_job(row: sqlite3.Row) -> Job:

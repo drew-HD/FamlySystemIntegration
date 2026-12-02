@@ -20,6 +20,7 @@ from datetime import date
 from pathlib import Path
 from unittest import mock
 
+from actions.onboard_dry_run import bill_payers as bill_payers_mod
 from actions.onboard_dry_run import derive, links, runner
 from actions.onboard_dry_run.famly_reads import FamlyReads
 from actions.urn_lookup import runner as urn_runner
@@ -458,8 +459,12 @@ class HoldRuleTests(DryRunTestCase):
             {"id": "c1", "types": [{"typeId": 91, "label": "Bill Payer"}]},
             {"id": "c2", "types": [{"typeId": 91, "label": "Bill Payer"}]},
         ]
-        plan = self.plan()
-        self.assertEqual(plan["holds"][0]["billPayerCount"], 2)
+        with mock.patch.object(bill_payers_mod, "enabled", return_value=False):
+            plan = self.plan()
+        # One bill payer per child: two labelled is no longer a hold; the oldest complete contact is chosen.
+        self.assertNotIn(runner.BILL_PAYER_UNCLEAR, self.reasons(plan))
+        self.assertIn("bill_payer_chosen", plan["warnings"])
+        self.assertEqual([c["isBillPayer"] for c in plan["contacts"]], [True, False])
         # No contacts at all.
         self.hub.assoc[("deals", "D1", "contacts")] = []
         self.assertEqual(self.reasons(self.plan()), [runner.BILL_PAYER_UNCLEAR])

@@ -33,6 +33,8 @@ Add new entries as one or two lines. When this file passes 8 KB, move the oldest
 
 - Automatic invoicing (branch auto-invoicing, fakes only): `billing-setup-backfill [--ids|--sites] [--confirm]` sets every bill payer to MONTHLY + send invoices automatically (`updateBillPayerSetups`, internal API, batches of 25, never retried, CSV in reports/); workers do the same after a successful bill payer stage when BILL_PAYER_AUTO_INVOICING=on (flag `bill_payer_autoinvoice_unconfirmed`, never a stop).
 
+- child_creation (branch child-creation, fakes only): webhook action `child_creation` / `child-creation-enqueue --deal-id` queues an onboarding job (source child_creation) for any pipeline or stage: child, contacts, bill payer only; no allow-list; registry match = same-child question ("same" = hold, nothing created). One bill payer per child (several labelled: existing Famly payer wins, else oldest complete contact) and every parent contact an invoice recipient (onboarding and ad hoc).
+
 ## .env switches (names only; values live in .env)
 - COMMIT_ENABLED (master switch for Approve commits; dev false) and COMMIT_ALLOWED_CHILD_IDS (allow-list, `*` = all).
 - QUEUE_MODE off | dry_run | auto (unset = dry_run), QUEUE_AUTO_COMMIT on | off (default off: every queued plan waits for Slack Approve; QUEUE_ALLOWED_INSTITUTIONS removed 2026-11-27).

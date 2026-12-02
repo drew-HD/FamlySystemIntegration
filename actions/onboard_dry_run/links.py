@@ -143,10 +143,36 @@ class DealContact:
     # lower-cased, googlemail = gmail), de-duplicated. IN MEMORY ONLY, repr=False. `email` stays the
     # primary: a Famly contact is created with that one only. Filled from `props` when not given.
     emails: frozenset = field(default_factory=frozenset, repr=False)
+    # The Bill Payer LABEL is on this contact's link (several contacts may carry it). `is_bill_payer` is the ONE
+    # contact chosen to be the bill payer (choose_bill_payer). None: the same as is_bill_payer (older callers, fakes).
+    bill_payer_labelled: bool | None = None
 
     def __post_init__(self):
         if not self.emails:
             self.emails = email_set(self.email, (self.props or {}).get("hs_additional_emails"))
+        if self.bill_payer_labelled is None:
+            self.bill_payer_labelled = bool(self.is_bill_payer)
+
+
+BILL_PAYER_CHOSEN = "bill_payer_chosen"
+
+
+def choose_bill_payer(contacts, payer_emails=frozenset()) -> bool:
+    """ONE bill payer per child (Drew, 2026-12-02). When two or more contacts carry the Bill Payer label, exactly one
+    keeps `is_bill_payer`: the one labelled contact whose email is already a Famly bill payer's at the site (only when
+    exactly one is), else a labelled contact with an email and a first and last name, lowest HubSpot id first (the
+    oldest record), else the lowest id. Returns True when a choice among several was made (warning
+    `bill_payer_chosen`). Never guesses with no label: zero labelled contacts stays zero. Mutates in place."""
+    labelled = sorted((c for c in contacts if c.bill_payer_labelled), key=lambda c: id_sort_key(c.hubspot_id))
+    if len(labelled) < 2:
+        return False
+    known = {e for e in payer_emails if e}
+    on_payer = [c for c in labelled if known & set(c.emails or ())]
+    complete = [c for c in labelled if str(c.email or "").strip() and c.has_first_and_last_name]
+    chosen = on_payer[0] if len(on_payer) == 1 else (complete or labelled)[0]
+    for contact in contacts:
+        contact.is_bill_payer = contact is chosen
+    return True
 
 
 def email_set(primary, additional) -> frozenset:
@@ -266,7 +292,9 @@ def deal_contacts(client: HubSpotClient, labels: LabelMap, deal_id: str) -> list
         )
     # CANONICAL ORDER: by contact id, whatever order HubSpot answered in. The plan
     # (and so its hash, and the worker's tie order) must be the same on every run.
-    return sorted(out, key=lambda c: id_sort_key(c.hubspot_id))
+    out = sorted(out, key=lambda c: id_sort_key(c.hubspot_id))
+    choose_bill_payer(out)          # one bill payer; a planner that reads the site's payers may choose again
+    return out
 
 
 def sales_deal_ids(client: HubSpotClient, labels: LabelMap, deal_id: str) -> list[str]:

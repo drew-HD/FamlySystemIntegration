@@ -83,6 +83,22 @@ REGISTRY_SAME_CHILD_QUESTION = "registry_same_child_question"
 REGISTRY_CHILD_NEEDS_CHECK = "registry_child_needs_check"
 REGISTRY_CHILD_NOT_IN_FAMLY = "registry_child_not_in_famly"
 REGISTRY_JOIN_OFF = "registry_join_off"
+REGISTRY_SAME_CHILD_EXISTS = "registry_same_child_exists"     # child_creation: a person said it is in Famly already
+SCOPE_CREATE_ONLY = "create_only"                             # a child_creation job (any pipeline or stage)
+START_FROM_FIRST_SESSION = "start_date_from_first_session"
+
+
+def _first_session_start(deal: dict, warnings: list) -> None:
+    """child_creation: a deal with no `actual_start_date_1` starts on its EARLIEST ad hoc session date (past dates
+    allowed), set on the in-memory deal so the group, dates and child input all use it. Nothing found: unchanged
+    (the usual start-date hold applies). Never guesses beyond the deal's own dates."""
+    if str(deal.get("actual_start_date_1") or "").strip():
+        return
+    from actions.adhoc_audit import runner as adhoc
+    dates = [d for d in (adhoc.parse_date(deal.get(p)) for p in adhoc.DATE_PROPERTIES) if d]
+    if dates:
+        deal["actual_start_date_1"] = min(dates).isoformat()
+        warnings.append(START_FROM_FIRST_SESSION)
 
 
 class DryRun:
@@ -115,6 +131,7 @@ class DryRun:
         context: dict | None = None,
         created_child_ids=None,
         urn: dict | None = None,
+        create_only: bool = False,
     ) -> dict:
         """The dry-run plan for one deal. Never raises for a read failure: that
         becomes `status: error` so one bad deal cannot stop a batch.
@@ -129,12 +146,16 @@ class DryRun:
         sent. A child found by the live lookup on the deal id whose id is in that
         set has origin `created_by_pipeline`; any other child, including one found
         only by the URN fallback or one no job record mentions, is `existing` and
-        handled more strictly: see `_existing_child_contact`."""
+        handled more strictly: see `_existing_child_contact`.
+
+        `create_only` (a `child_creation` job, any pipeline or stage): the child, contacts and bill payer only. The
+        first day is `actual_start_date_1`, else the earliest ad hoc session date (past allowed); a registry match is
+        never joined: it is the same-child question, and a "same" answer is a hold (nothing created)."""
         deal_id = str(deal_id).strip()
         plan: dict[str, Any] = {"dealId": deal_id, "holds": [], "warnings": []}
         context = context if context is not None else {}
         try:
-            self._plan(deal_id, plan, context, created_child_ids, urn or {})
+            self._plan(deal_id, plan, context, created_child_ids, urn or {}, create_only)
         except HubSpotError as exc:
             if exc.status_code == 404:
                 plan["holds"].append({"reason": DEAL_NOT_FOUND})
@@ -151,9 +172,16 @@ class DryRun:
         return plan
 
     def _plan(
-        self, deal_id: str, plan: dict, context: dict, created_child_ids=None, urn: dict | None = None
+        self, deal_id: str, plan: dict, context: dict, created_child_ids=None, urn: dict | None = None,
+        create_only: bool = False,
     ) -> None:
-        deal = self._hubspot.get_deal(deal_id)
+        if create_only:
+            from actions.adhoc_audit import runner as adhoc
+            deal = self._hubspot.get_deal(deal_id, extra_properties=adhoc.DATE_PROPERTIES)
+            plan["jobScope"] = SCOPE_CREATE_ONLY
+            _first_session_start(deal, plan["warnings"])
+        else:
+            deal = self._hubspot.get_deal(deal_id)
         context["deal"] = deal
         warnings = plan["warnings"]
 
@@ -165,7 +193,7 @@ class DryRun:
         plan["child"] = self._child(deal, deal_id, plan)
         different: set = set()
         if plan["child"]["status"] == CHILD_WOULD_CREATE:
-            joined, different = self._registry_join(deal, deal_id, plan)
+            joined, different = self._registry_join(deal, deal_id, plan, create_only)
             if joined is not None:
                 plan["child"] = joined
         if plan["child"]["status"] == CHILD_FOUND:
@@ -291,6 +319,8 @@ class DryRun:
             plan["billPayer"]["recipient"] = recipient
             if recipient == bill_payers.RECIPIENT_CONTACT_NOT_FOUND:
                 plan["warnings"].append("bill_payer_contact_not_found")
+            # Every parent contact as an invoice recipient of the one payer (bill payer first).
+            plan["billPayer"]["recipients"] = bill_payers.recipients_plan(decision, payers, plan.get("contacts"))
 
     # -- derivations ---------------------------------------------------- #
     def _stage(self, deal: dict) -> dict:
@@ -429,7 +459,8 @@ class DryRun:
         ):
             holds.append({"reason": derive.DOB_MISSING})
 
-    def _registry_join(self, deal: dict, deal_id: str, plan: dict) -> tuple[dict | None, set]:
+    def _registry_join(self, deal: dict, deal_id: str, plan: dict,
+                       create_only: bool = False) -> tuple[dict | None, set]:
         """REGISTRY STAGE 4, before a child would be created: is this child already in Famly as an AD HOC child?
 
         Returns (the child section for a JOIN, or None; the child ids a person said are a DIFFERENT child).
@@ -458,6 +489,16 @@ class DryRun:
         different = {c["childId"] for c in found if c.get("decision") == "different"}
         live = [c for c in found if c.get("decision") != "different"]
         same = [c for c in live if c.get("decision") == "same"]
+        if create_only:
+            # child_creation never joins: a person's "same" is a hold (nothing created); any other match is asked.
+            if same:
+                plan["holds"].append({"reason": REGISTRY_SAME_CHILD_EXISTS,
+                                      "childIds": sorted(c["childId"] for c in same)})
+            elif live:
+                ask = sorted(live, key=lambda c: (c.get("result") != "exact", c["childId"]))[0]
+                plan["holds"].append({"reason": REGISTRY_SAME_CHILD_QUESTION, "childId": ask["childId"],
+                                      "childIds": sorted(c["childId"] for c in live)})
+            return None, different
         exact = [c for c in live if c.get("result") == "exact" and not c.get("decision")]
         if len(same) > 1:
             plan["holds"].append({"reason": REGISTRY_CHILD_NEEDS_CHECK, "childIds": sorted(c["childId"] for c in same)})
@@ -526,6 +567,13 @@ class DryRun:
         if context is not None:
             context["contacts"] = deal_contacts
         holds, warnings = plan["holds"], plan["warnings"]
+        if sum(1 for c in deal_contacts if c.bill_payer_labelled) > 1:
+            # One bill payer per child: a labelled contact already a Famly payer at the site wins (a fresh read).
+            from actions.onboard_dry_run import bill_payers as payer_scan
+            payers = (self._famly.bill_payers(plan["siteId"]) if plan.get("siteId") and payer_scan.enabled()
+                      else None)
+            links.choose_bill_payer(deal_contacts, {p.email for p in payers or []})
+            warnings.append(links.BILL_PAYER_CHOSEN)
 
         bill_payers = sum(1 for c in deal_contacts if c.is_bill_payer)
         if bill_payers != 1:

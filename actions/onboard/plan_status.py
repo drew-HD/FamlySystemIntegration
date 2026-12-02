@@ -30,10 +30,20 @@ def planned_writes(plan: dict) -> dict:
         "bill_payer": 1 if isinstance(bill_payer, dict)
         and bill_payer.get("status") in ("would_create", "would_attach") else 0,
         # The bill payer's contact as an invoice recipient: one write, whatever the payer decision.
-        "recipient": 1 if isinstance(bill_payer, dict) and bill_payer.get("recipient") == "will_add" else 0,
+        # Every parent contact the plan links as an invoice recipient (one write each).
+        "recipient": _recipients_due(bill_payer),
         # Registry stage 4: joining an ad hoc child (its dates and the Ad Hoc Only tag), counted as one.
         "join": 1 if (plan.get("child") or {}).get("join") else 0,
     }
+
+
+def _recipients_due(section) -> int:
+    if not isinstance(section, dict):
+        return 0
+    rows = section.get("recipients")
+    if rows is None:
+        return 1 if section.get("recipient") == "will_add" else 0
+    return sum(1 for r in rows if r.get("state") == "will_add")
 
 
 def _child_line(plan: dict, this_job_child_id: str | None) -> str:
