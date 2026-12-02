@@ -39,6 +39,7 @@ from actions.plan_update import cli as plan_update
 from actions.plan_update import probe_cli as plan_update_probe
 from actions.famly_webhook import cli as famly_webhook_summary
 from actions.famly_webhook import cli_status as famly_sync_status
+from actions.famly_webhook import cli_sync as famly_sync_run
 from actions.deposit import cli_probe as deposit_probe
 from actions.deposit.cli import Backfill as deposit_backfill
 from actions.deposit.cli import Enqueue as deposit_enqueue
@@ -100,6 +101,7 @@ ACTIONS = [
     billing_setup_backfill,
     famly_webhook_summary,
     famly_sync_status,
+    famly_sync_run,
     contact_lookup,
     onboard_dry_run,
     onboard_enqueue,

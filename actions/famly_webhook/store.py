@@ -5,7 +5,8 @@ Ids, event names and times only: never a name, email, phone, address or date of 
 famly_events
     event_id (unique: Famly's eventId, else a hash of the body; a resend is dropped),
     site, object_type, operation, child_id, contact_id, status, received_at, updated_at
-    status: queued | done | skipped | failed   (the sync worker in a later branch moves them on)
+    status: queued | done | skipped | failed   (the child sync worker, child_sync.py, moves Child events on)
+    note: a code and HubSpot property NAMES only (e.g. `patched:child_first_name`), never a value
 """
 
 import os
@@ -27,7 +28,8 @@ CREATE TABLE IF NOT EXISTS famly_events (
     contact_id TEXT,
     status TEXT NOT NULL,
     received_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    note TEXT
 );
 CREATE INDEX IF NOT EXISTS famly_events_status ON famly_events (status, received_at);
 """
@@ -45,6 +47,8 @@ def connect(path: Path | None = None):
     conn.row_factory = sqlite3.Row
     try:
         conn.executescript(_SCHEMA)
+        if "note" not in {row[1] for row in conn.execute("PRAGMA table_info(famly_events)")}:
+            conn.execute("ALTER TABLE famly_events ADD COLUMN note TEXT")   # a store made by famly-sync-intake
         yield conn
         conn.commit()
     finally:
@@ -72,3 +76,23 @@ def counts(path: Path | None = None) -> dict:
             key = f"{row['site']}.{row['object_type']}.{row['operation']}"
             out.setdefault(row["status"], {})[key] = row["n"]
     return out
+
+
+def queued_events(object_type: str, limit: int = 200, path: Path | None = None) -> list[dict]:
+    """Queued events of one object type (case-insensitive), oldest first: event id and child/contact ids only."""
+    with connect(path) as conn:
+        rows = conn.execute(
+            "SELECT event_id, site, child_id, contact_id FROM famly_events WHERE status = ?"
+            " AND lower(object_type) = lower(?) ORDER BY received_at, event_id LIMIT ?",
+            (QUEUED, object_type, int(limit))).fetchall()
+    return [dict(row) for row in rows]
+
+
+def finish(event_ids, status: str, note: str = "", path: Path | None = None) -> None:
+    """Move queued events on (done | skipped | failed). `note` is a code and property names only."""
+    if status not in (DONE, SKIPPED, FAILED):
+        raise ValueError(f"unknown status {status!r}")
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    with connect(path) as conn:
+        conn.executemany("UPDATE famly_events SET status = ?, note = ?, updated_at = ? WHERE event_id = ?"
+                         " AND status = ?", [(status, note[:200], now, e, QUEUED) for e in event_ids])
