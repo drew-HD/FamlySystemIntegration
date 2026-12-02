@@ -446,14 +446,15 @@ class HoldRuleTests(DryRunTestCase):
         self.assertEqual(plan["contacts"][1]["status"], runner.NO_EMAIL)
 
     def test_the_bill_payer_must_be_exactly_one(self):
-        # None labelled.
+        # None labelled: one is picked (Drew, 2026-12-02), never a hold.
         self.hub.assoc[("deals", "D1", "contacts")] = [
-            {"id": "c1", "types": [{"typeId": 3, "label": None}]},
             {"id": "c2", "types": [{"typeId": 3, "label": None}]},
+            {"id": "c1", "types": [{"typeId": 3, "label": None}]},
         ]
         plan = self.plan()
-        self.assertEqual(self.reasons(plan), [runner.BILL_PAYER_UNCLEAR])
-        self.assertEqual(plan["holds"][0]["billPayerCount"], 0)
+        self.assertNotIn(runner.BILL_PAYER_UNCLEAR, self.reasons(plan))
+        self.assertIn("bill_payer_assumed", plan["warnings"])
+        self.assertEqual(sum(c["isBillPayer"] for c in plan["contacts"]), 1)
         # Two labelled.
         self.hub.assoc[("deals", "D1", "contacts")] = [
             {"id": "c1", "types": [{"typeId": 91, "label": "Bill Payer"}]},

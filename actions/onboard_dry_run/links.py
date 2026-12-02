@@ -162,7 +162,7 @@ def choose_bill_payer(contacts, payer_emails=frozenset()) -> bool:
     keeps `is_bill_payer`: the one labelled contact whose email is already a Famly bill payer's at the site (only when
     exactly one is), else a labelled contact with an email and a first and last name, lowest HubSpot id first (the
     oldest record), else the lowest id. Returns True when a choice among several was made (warning
-    `bill_payer_chosen`). Never guesses with no label: zero labelled contacts stays zero. Mutates in place."""
+    `bill_payer_chosen`). Zero labelled contacts is left to `assume_bill_payer`. Mutates in place."""
     labelled = sorted((c for c in contacts if c.bill_payer_labelled), key=lambda c: id_sort_key(c.hubspot_id))
     if len(labelled) < 2:
         return False
@@ -170,6 +170,23 @@ def choose_bill_payer(contacts, payer_emails=frozenset()) -> bool:
     on_payer = [c for c in labelled if known & set(c.emails or ())]
     complete = [c for c in labelled if str(c.email or "").strip() and c.has_first_and_last_name]
     chosen = on_payer[0] if len(on_payer) == 1 else (complete or labelled)[0]
+    for contact in contacts:
+        contact.is_bill_payer = contact is chosen
+    return True
+
+
+BILL_PAYER_ASSUMED = "bill_payer_assumed"
+
+
+def assume_bill_payer(contacts) -> bool:
+    """When NO contact carries the Bill Payer label (Drew, 2026-12-02: ad hoc, then all onboarding jobs), one is
+    picked: the lowest-id contact with an email and a first and last name, else the lowest id. Deterministic, so a
+    re-read picks the same contact as the approved plan. Returns True when one was picked. Mutates in place."""
+    if not contacts or any(c.is_bill_payer for c in contacts):
+        return False
+    ordered = sorted(contacts, key=lambda c: id_sort_key(c.hubspot_id))
+    complete = [c for c in ordered if str(c.email or "").strip() and c.has_first_and_last_name]
+    chosen = (complete or ordered)[0]
     for contact in contacts:
         contact.is_bill_payer = contact is chosen
     return True

@@ -48,6 +48,15 @@ class ChildCreationWorkerTests(BPCase):
         self.assertEqual(len(self.famly.recipient_writes), 2)         # both parents receive invoices
         self.assertIn(("ad_hoc_date_1",), [r[:1] for r in self.extra_reads if r])
 
+    def test_no_bill_payer_label_picks_one_contact(self):
+        for link in self.hub.assoc[("deals", DEAL, "contacts")]:
+            link["types"] = [{"typeId": 3, "label": None}]
+        self.run_to_approval()
+        self.approve()
+        self.assertEqual(self.run_worker()["status"], store.DONE)
+        self.assertEqual(len(self.famly.payers), 1)
+        self.assertEqual(len(self.famly.recipient_writes), 2)
+
     def test_other_sources_keep_their_guards(self):
         store.enqueue(DEAL, config.mode())                            # a plain CLI job: allow-list applies
         self.assertEqual(self.run_worker()["status"], store.HELD)
