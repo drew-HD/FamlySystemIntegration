@@ -207,9 +207,10 @@ class AttemptOrderTests(ProbeTestCase):
 
 
 class ParentRoleProbeTests(unittest.TestCase):
-    def run_it(self, confirm=True, email="drew-probe@example.com", rest=None):
+    def run_it(self, confirm=True, email="drew-probe@example.com", rest=None, child_id=CHILD):
         self.gql, self.lines = FakeGql(), []
-        return runner.run_parent_role_probe(CHILD, confirm, email, rest or FakeRest(), self.gql, out=self.lines.append)
+        return runner.run_parent_role_probe(child_id, confirm, email, rest or FakeRest(), self.gql,
+                                            out=self.lines.append)
 
     def test_one_create_with_the_parent_role_on_the_test_child_then_a_readback(self):
         from actions.onboard import inputs
@@ -222,7 +223,7 @@ class ParentRoleProbeTests(unittest.TestCase):
         self.assertEqual(result.created[0]["id"], "contact-1")
 
     def test_guards_refuse_before_any_write(self):
-        for kwargs in ({"confirm": False}, {"email": "nope"},
+        for kwargs in ({"confirm": False}, {"email": "nope"}, {"child_id": "x"},
                        {"rest": FakeRest(summary={"child": {"id": CHILD, "isTestChild": False}})}):
             with self.assertRaises(runner.ProbeRefused):
                 self.run_it(**kwargs)

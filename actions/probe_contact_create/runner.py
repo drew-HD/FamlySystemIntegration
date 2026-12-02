@@ -269,7 +269,7 @@ def run_probe(
 def run_parent_role_probe(child_id: str, confirm: bool, email: str, rest, gql,
                           out: Callable[[str], None] = print) -> ProbeResult:
     """ONE contact on the TEST child, created exactly as the workers will (plain "First Last" name, the Parent role
-    on the child, `inputs.contact_roles` with the switch forced on), to see whether Famly makes a login and sends the
+    on the child, `inputs.PARENT_ROLE_ID` targeting the child, as `inputs.contact_roles` sends with the switch on), to see whether Famly makes a login and sends the
     invite to `email` (an inbox Drew reads). Same guards; one create request; read back roles, roleInvitations,
     loginId and onApp. The contact is deleted by hand in Famly."""
     from actions.onboard import inputs
