@@ -34,9 +34,10 @@ PREVIEW_FAILED = "invoice_preview_failed"
 MISMATCH = "invoice_preview_mismatch"
 UNKNOWN = "invoice_outcome_unknown"
 ALREADY = "invoice_already_sent"
+SENT_TOTAL_DIFFERS = "invoice_sent_total_differs"   # sent, but Famly's saved total is not the approved one
 TOTAL_INVALID = "invoice_total_invalid"
 PAYER_CODES = {"bill_payer_missing", "bill_payer_ambiguous", "bill_payer_scan_failed"}   # prefixed with invoice_
-PROBLEMS = {UNVERIFIED, PREVIEW_FAILED, MISMATCH, UNKNOWN, TOTAL_INVALID, *(f"invoice_{c}" for c in PAYER_CODES)}
+PROBLEMS = {UNVERIFIED, PREVIEW_FAILED, MISMATCH, UNKNOWN, TOTAL_INVALID, SENT_TOTAL_DIFFERS, *(f"invoice_{c}" for c in PAYER_CODES)}
 
 
 @dataclass
@@ -98,6 +99,15 @@ def send(job: store.Job, *, gql, public, writer: InvoiceWriter, plan: dict, chil
     if len(result) != 1 or not result[0]["ok"]:
         return Result(UNKNOWN)
     invoice_id = str(result[0].get("invoiceId") or "")
+    if not invoice_id:
+        return Result(UNKNOWN)                     # stays "sending": a person checks, never resent
     store.mark_invoice_sent(job.id, invoice_id)
+    try:
+        saved = Decimal(str(result[0].get("total")))
+    except (InvalidOperation, TypeError):
+        saved = None
+    if saved != expected:                          # something was added between the preview and the send
+        logger.warning("adhoc invoice: sent total differs job=%s", job.id)
+        return Result(SENT_TOTAL_DIFFERS, invoice_id, None if saved is None else f"{saved:.2f}")
     logger.info("adhoc invoice sent job=%s child=%s", job.id, child_id)
     return Result(SENT, invoice_id, f"{expected:.2f}")

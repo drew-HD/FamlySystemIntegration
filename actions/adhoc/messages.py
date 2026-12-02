@@ -105,6 +105,8 @@ SENTENCES = {
                                 "for this bill payer), so no invoice was sent. Check it and send it by hand.",
     "invoice_outcome_unknown": "The invoice request did not get a clear answer, so it may or may not have been sent. "
                                "Check the bill payer's invoices in Famly. It was NOT sent again.",
+    "invoice_sent_total_differs": "The invoice was sent but Famly's saved total is not the approved amount (something "
+                                  "was added in between). Check the invoice in Famly.",
     "invoice_total_invalid": "The approved total could not be read, so no invoice was sent.",
     "invoice_bill_payer_missing": "No Famly bill payer bills this child, so no invoice was sent.",
     "invoice_bill_payer_ambiguous": "More than one bill payer bills this child, so no invoice was sent.",
@@ -195,7 +197,7 @@ def gate_text(plan: dict, digest: str, mode: str, changed: bool = False, child_n
         total += (f" · Discount {percent(plan['discountFraction'])} (-{_money(plan['discountAmount'])})"
                   f" · To pay {_money(plan['totalAfterDiscount'])}")
     lines.append(total)
-    if invoice_on and plan["totalAfterDiscount"] != "0.00":
+    if invoice_on and Decimal(str(plan["totalAfterDiscount"])) > 0:
         lines.append(f"Invoice: {_money(plan['totalAfterDiscount'])} will be sent to the bill payer after booking, "
                      "then the deal moves to Invoice Sent.")
     if "conflicts_not_checked_new_child" in plan["flags"]:

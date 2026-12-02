@@ -145,6 +145,36 @@ class InvoiceTests(Case):
         self.assertEqual((res.code, gql.calls), (invoice.UNKNOWN, []))
         self.assertFalse(store.mark_invoice_sending(job.id))
 
+    def test_a_persist_without_a_clear_success_is_unknown_and_never_resent(self):
+        bodies = ({"data": {"finance": {"invoices": {"create": {"invoices": [
+                      {"__typename": "InvoiceError", "errors": [{"code": "x"}]}]}}}}},
+                  {"data": {"finance": {"invoices": {"create": {"invoices": []}}}}},
+                  {"data": {"finance": {"invoices": {"create": {"invoices": [
+                      {"__typename": "InvoiceSuccess", "invoice": {"invoiceId": None, "total": "75.00"}}]}}}}})
+        for body in bodies:
+            with self.subTest():
+                store._reset_for_tests()
+                job = self.go(gql=FakeGql(persist=body))
+                self.assertEqual((job.invoice_state, job.status, self.dw.moved), ("sending", store.NEEDS_REVIEW, []))
+                self.assertIn(invoice.UNKNOWN, job.last_error_code)
+
+    def test_a_saved_total_that_differs_is_a_problem_and_the_deal_stays(self):
+        body = {"data": {"finance": {"invoices": {"create": {"invoices": [
+            {"__typename": "InvoiceSuccess", "invoice": {"invoiceId": "inv-9", "total": "90.00"}}]}}}}}
+        job = self.go(gql=FakeGql(persist=body))
+        self.assertEqual((job.invoice_state, job.invoice_id, job.status), ("sent", "inv-9", store.NEEDS_REVIEW))
+        self.assertIn(invoice.SENT_TOTAL_DIFFERS, job.last_error_code)
+        self.assertEqual(self.dw.moved, [])
+
+    def test_a_stage_move_that_raises_or_no_deal_writer_still_finishes_the_job(self):
+        class Boom(FakeDealWriter):
+            def set_invoice_sent(self, deal_id):
+                raise RuntimeError("boom")
+        job = self.go(deal_writer=Boom())
+        self.assertEqual((job.invoice_state, job.status, job.last_error_code),
+                         ("sent", store.NEEDS_REVIEW, "stage_write_failed"))
+        self.assertIn("⚠️ Ad hoc done with problems", self.notifier.sent[-1]["text"])
+
     def test_a_sent_invoice_is_never_sent_again(self):
         job = self.go()
         gql = FakeGql()

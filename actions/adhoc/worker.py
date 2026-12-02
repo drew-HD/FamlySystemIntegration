@@ -414,13 +414,20 @@ def _invoice_stage(job, deps, plan, child_id: str, verified: bool, results: dict
     if res.code in invoice.PROBLEMS:
         problems.append(res.code)
     if res.code == invoice.SENT:
-        stage = (deps.deal_writer.set_invoice_sent(job.deal_id) if deps.deal_writer is not None
-                 else deal_writeback.STAGE_WRITE_FAILED)
+        try:
+            stage = (deps.deal_writer.set_invoice_sent(job.deal_id) if deps.deal_writer is not None
+                     else deal_writeback.STAGE_WRITE_FAILED)
+        except Exception as exc:  # noqa: BLE001 - after a sent invoice the job must still finish
+            logger.error("adhoc: job %s stage move hit %s", job.id, type(exc).__name__)
+            stage = deal_writeback.STAGE_WRITE_FAILED
         results["stage"] = stage
         outcomes.append(f"hubspot:{stage}")
         if stage == deal_writeback.STAGE_WRITE_FAILED:
             problems.append(stage)
-    store.update(job.id, outcomes=outcomes)
+    try:
+        store.update(job.id, outcomes=outcomes)
+    except Exception as exc:  # noqa: BLE001
+        logger.error("adhoc: job %s outcome update hit %s", job.id, type(exc).__name__)
 
 
 FOLLOWUP_FOR = {"failed": "registry_failed", "missing": "registry_failed", "conflict": "registry_conflict"}
