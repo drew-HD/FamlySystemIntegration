@@ -90,6 +90,8 @@ class FakeHub:
 
     def remove_bill_payer_label(self, deal_id, cid, label):
         self.calls.append(("remove", cid))
+        if "remove" in self.fail:
+            raise HubSpotError("boom", status_code=500)
         self.links[cid] = [t for t in self.links[cid] if t["typeId"] != BP["typeId"]]
 
 
@@ -218,11 +220,29 @@ class BillPayerTests(Base):
         out = self.run_sync(famly, hub, links, fail={"add"})
         self.assertEqual(self.hub.calls, [("add", HS_MUM)])
         self.assertTrue(out[MUM][1].endswith("bp:bill_payer_label_write_failed"))
+        self.assertEqual(self.posts, [])
+        famly, hub, links = self.default()
+        links[HS_MUM], links[HS_DAD] = [PRIMARY], [PRIMARY, BP]
+        out = self.run_sync(famly, hub, links, fail={"remove"})     # added, old not removed: a person is told
+        self.assertEqual(self.hub.calls, [("add", HS_MUM), ("remove", HS_DAD)])
+        self.assertTrue(out[MUM][1].endswith("bp:bill_payer_label_write_failed"))
+        self.assertEqual(len(self.posts), 1)
+        self.assertIn("partly moved", self.posts[0])
+
+    def test_duplicate_famly_parent_matching_one_hubspot_contact_is_refused(self):
+        famly, hub, links = self.default(firstname="Janet")
+        famly.append(contact_node(GRAN, "Jane", "Smyth", "mum@example.com"))      # a duplicate of mum
+        out = self.run_sync(famly, hub, links, contact_ids=(MUM, GRAN))
+        self.assertEqual(out[MUM][1].split()[0], "several_famly_contacts")
+        self.assertEqual(out[GRAN][1].split()[0], "several_famly_contacts")
+        self.assertEqual(self.patches(), [])
 
     def test_several_payers_flag_once_and_no_label_write(self):
         famly, hub, links = self.default()
         links[HS_MUM], links[HS_DAD] = [PRIMARY], [PRIMARY, BP]
         self.payers.append(Payer(id="bp2", email="dad@example.com", children={CHILD: 1.0}))
+        self.run_sync(famly, hub, links, mode="dry")              # dry: neither posted nor recorded
+        self.assertEqual(self.posts, [])
         for _ in range(2):
             out = self.run_sync(famly, hub, links)
             self.assertTrue(out[MUM][1].endswith("bp:several_famly_payers"))
@@ -288,10 +308,13 @@ class RunAndWriterTests(Base):
             writer.remove_bill_payer_label(OPS, HS_MUM, other)
         self.assertEqual((session.put.call_count, session.post.call_count), (0, 0))
         writer.add_bill_payer_label(OPS, HS_MUM, BP, keep_types=[PRIMARY, BP])
+        self.assertTrue(session.put.call_args.args[0].endswith(f"/crm/v4/objects/deal/{OPS}/associations/contact/{HS_MUM}"))
         self.assertEqual(session.put.call_args.kwargs["json"],
                          [{"associationCategory": "USER_DEFINED", "associationTypeId": 91},
                           {"associationCategory": "HUBSPOT_DEFINED", "associationTypeId": 3}])
         writer.remove_bill_payer_label(OPS, HS_DAD, BP)
+        self.assertTrue(session.post.call_args.args[0].endswith("/crm/v4/associations/deal/contact/batch/labels/archive"))
+        self.assertEqual(session.post.call_args.kwargs["json"]["inputs"][0]["to"], {"id": HS_DAD})
         self.assertEqual(session.post.call_args.kwargs["json"]["inputs"][0]["types"],
                          [{"associationCategory": "USER_DEFINED", "associationTypeId": 91}])
 

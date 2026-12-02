@@ -123,10 +123,11 @@ def deal_contacts(hubspot, deal_id: str) -> list:
 class Matcher:
     """Famly contact -> the ONE HubSpot contact on the deal (HUBSPOT reference first, then email)."""
 
-    def __init__(self, gql, child_id: str, contacts: list):
+    def __init__(self, gql, child_id: str, contacts: list, famly_contacts=None):
         from actions.onboard_dry_run.famly_reads import FamlyReads
 
         self.child_id, self.contacts, self._reads, self._refs = child_id, contacts, FamlyReads(client=gql), None
+        self.famly_contacts = famly_contacts or {}
 
     def _by_reference(self) -> dict:
         if self._refs is None:
@@ -136,16 +137,24 @@ class Matcher:
                     self._refs.setdefault(famly_id, []).append(contact)
         return self._refs
 
-    def match(self, famly: FamlyContact) -> DealContact:
+    def _find(self, famly: FamlyContact) -> list:
         from actions.onboard_dry_run.famly_reads import normalise_email
 
         found = self._by_reference().get(famly.id, [])
         if not found and famly.email:
             found = [c for c in self.contacts if normalise_email(famly.email) in c.emails()]
+        return found
+
+    def match(self, famly: FamlyContact) -> DealContact:
+        """Exactly one HubSpot contact for this Famly contact, and no OTHER contact on the child matching that
+        HubSpot contact too (a duplicated parent in Famly would make two contacts overwrite each other)."""
+        found = self._find(famly)
         if len(found) > 1:
             raise Skip("several_hubspot_contacts")
         if not found:
             raise Skip("no_hubspot_contact")
+        if any(other.id != famly.id and found[0] in self._find(other) for other in self.famly_contacts.values()):
+            raise Skip("several_famly_contacts")
         return found[0]
 
 
@@ -258,6 +267,15 @@ def several_payers_text(child, deal_id: str) -> str:
             "HubSpot's Bill Payer label was left as it is. Please check who pays.")
 
 
+def partial_text(child, deal_id: str) -> str:
+    from actions.onboard import notifier
+    from integrations import slack
+
+    name = slack._slack_safe_name(child.full_name) or "a child"
+    return (f":warning: *Bill Payer label only partly moved* in HubSpot for {name} (deal "
+            f"{notifier.deal_ref(deal_id)}): more than one contact may now carry it. Please remove the old one.")
+
+
 def moved_text(child, famly: FamlyContact, deal_id: str) -> str:
     from actions.onboard import notifier
     from integrations import slack
@@ -284,7 +302,8 @@ def bill_payer(child, deal_id: str, deal: dict, famly_contacts: dict, matcher: M
         return "bill_payer_scan_failed"
     billing = [p for p in payers if payers_mod.bills_the_child(p, child.id)]
     if len(billing) > 1:
-        if store.flag_once(child.id, SEVERAL_PAYERS, path=store_path):
+        # Live only (like every Slack post here): a dry run neither posts nor records the flag.
+        if mode == "live" and store.flag_once(child.id, SEVERAL_PAYERS, path=store_path):
             try:
                 post(several_payers_text(child, deal_id))
             except Exception as exc:  # noqa: BLE001 - Slack never fails the sync
@@ -312,14 +331,22 @@ def bill_payer(child, deal_id: str, deal: dict, famly_contacts: dict, matcher: M
         logger.info("FAMLY SYNC child=%s deal=%s would move bill payer label to hubspot=%s (from %s)",
                     child.id, deal_id, target.id, ",".join(c.id for c in others) or "none")
         return "dry:bill_payer_label"
+    added = False
     try:
         if not target.has_type(label["typeId"]):
             hubspot.add_bill_payer_label(deal_id, target.id, label, keep_types=target.types)
+            added = True
         for other in others:
             hubspot.remove_bill_payer_label(deal_id, other.id, label)
     except Exception as exc:  # noqa: BLE001 - one call each, never retried
-        logger.warning("FAMLY SYNC child=%s deal=%s bill payer label write failed (%s)",
-                       child.id, deal_id, type(exc).__name__)
+        logger.warning("FAMLY SYNC child=%s deal=%s bill payer label write failed (%s) partial=%s",
+                       child.id, deal_id, type(exc).__name__, added or not others)
+        if added or target.has_type(label["typeId"]):
+            try:   # the new payer has the label but an old one may still have it too: a person checks
+                post(partial_text(child, deal_id))
+            except Exception as post_exc:  # noqa: BLE001
+                logger.warning("FAMLY SYNC child=%s partial flag not posted (%s)", child.id,
+                               type(post_exc).__name__)
         return "bill_payer_label_write_failed"
     try:
         after = {item["id"]: item.get("types") or [] for item in hubspot.associations("deal", deal_id, "contact")}
@@ -365,7 +392,7 @@ def sync_child_contacts(child_id: str, contact_ids: list, mode: str, gql, hubspo
         return every(store.FAILED, "deal_lookup_failed")
     try:
         famly_contacts = read_contacts(gql, child_id)
-        matcher = Matcher(gql, child_id, deal_contacts(hubspot, deal_id))
+        matcher = Matcher(gql, child_id, deal_contacts(hubspot, deal_id), famly_contacts)
         matcher._by_reference()
     except Exception as exc:  # noqa: BLE001
         logger.warning("FAMLY SYNC child=%s contacts read failed (%s)", child_id, type(exc).__name__)
