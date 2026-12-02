@@ -1,0 +1,31 @@
+# READ-ONLY, ONE CHILD'S CONTACTS (public API ContactQueries.list, the fields the probe read and the relations read
+# already use): what the Famly -> HubSpot contact sync compares with the HubSpot contact. Values are held in memory
+# for one comparison; never printed, logged or stored.
+query FamlySyncContacts($childIds: [ChildId!]!, $next: ContactCursor) {
+  contacts {
+    list(childIds: $childIds, nextToken: $next) {
+      result {
+        id
+        name {
+          firstName
+          lastName
+        }
+        email
+        phoneNumbers {
+          value
+          phoneType
+        }
+        address {
+          street
+          zip
+          city
+        }
+        records(keys: [RELATION]) {
+          key
+          value
+        }
+      }
+      next
+    }
+  }
+}

@@ -7,6 +7,9 @@ famly_events
     site, object_type, operation, child_id, contact_id, status, received_at, updated_at
     status: queued | done | skipped | failed   (the child sync worker, child_sync.py, moves Child events on)
     note: a code and HubSpot property NAMES only (e.g. `patched:child_first_name`), never a value
+famly_flags
+    child_id, code, first_seen: a Slack flag already posted (contact_sync.py: several Famly bill payers), so it is
+    posted once; cleared when the child is back to one payer
 """
 
 import os
@@ -32,6 +35,12 @@ CREATE TABLE IF NOT EXISTS famly_events (
     note TEXT
 );
 CREATE INDEX IF NOT EXISTS famly_events_status ON famly_events (status, received_at);
+CREATE TABLE IF NOT EXISTS famly_flags (
+    child_id TEXT NOT NULL,
+    code TEXT NOT NULL,
+    first_seen TEXT NOT NULL,
+    PRIMARY KEY (child_id, code)
+);
 """
 
 
@@ -96,3 +105,17 @@ def finish(event_ids, status: str, note: str = "", path: Path | None = None) -> 
     with connect(path) as conn:
         conn.executemany("UPDATE famly_events SET status = ?, note = ?, updated_at = ? WHERE event_id = ?"
                          " AND status = ?", [(status, note[:200], now, e, QUEUED) for e in event_ids])
+
+
+def flag_once(child_id: str, code: str, path: Path | None = None) -> bool:
+    """True the first time (child, code) is flagged (post the Slack flag); False while it is still recorded."""
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    with connect(path) as conn:
+        cur = conn.execute("INSERT OR IGNORE INTO famly_flags (child_id, code, first_seen) VALUES (?,?,?)",
+                           (child_id, code, now))
+        return cur.rowcount == 1
+
+
+def clear_flag(child_id: str, code: str, path: Path | None = None) -> None:
+    with connect(path) as conn:
+        conn.execute("DELETE FROM famly_flags WHERE child_id = ? AND code = ?", (child_id, code))

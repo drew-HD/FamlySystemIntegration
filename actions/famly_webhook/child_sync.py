@@ -224,8 +224,10 @@ def sync_child(child_id: str, mode: str, gql, hubspot, registry_deals, post, bla
 
 
 def run(limit: int = 200, mode: str | None = None, gql=None, hubspot=None, registry_deals=None, post=None,
-        store_path=None, blanks_path: Path = BLANKS_CSV) -> dict:
-    """Drain queued Child events once: one Famly read and at most one PATCH per child. Counts by status."""
+        store_path=None, blanks_path: Path = BLANKS_CSV, then=None) -> dict:
+    """Drain queued Child events once: one Famly read and at most one PATCH per child. Counts by status.
+    `then(limit=, mode=, store_path=)`: a further drain run under the same lock (famly-sync-run: the contact sync);
+    its counts go under "contacts"."""
     mode = mode or web.sync_mode()
     if mode == "off":
         return {"mode": mode, "children": 0}
@@ -238,7 +240,10 @@ def run(limit: int = 200, mode: str | None = None, gql=None, hubspot=None, regis
         except OSError:
             logger.info("FAMLY SYNC another run holds the lock; nothing done")
             return {"mode": mode, "children": 0, "locked": True}
-        return _drain(limit, mode, gql, hubspot, registry_deals, post, store_path, blanks_path)
+        out = _drain(limit, mode, gql, hubspot, registry_deals, post, store_path, blanks_path)
+        if then is not None:
+            out["contacts"] = then(limit=limit, mode=mode, store_path=store_path)
+        return out
 
 
 def _drain(limit, mode, gql, hubspot, registry_deals, post, store_path, blanks_path) -> dict:
