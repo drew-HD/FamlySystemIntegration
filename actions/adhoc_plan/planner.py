@@ -363,6 +363,23 @@ def build_plan(deal: dict, stage: str | None, contacts, index, deps: Deps, today
     return plan
 
 
+BILL_PAYER_ASSUMED = "bill_payer_assumed"
+
+
+def assume_bill_payer(contacts) -> bool:
+    """Ad hoc only (Drew, 2026-12-02): when NO contact carries the Bill Payer label, one is picked (it does not matter
+    which): the lowest-id contact with an email and a first and last name, else the lowest id. Deterministic, so the
+    worker's write-time re-read picks the same contact as the approved plan. Returns True when one was picked."""
+    if not contacts or any(c.is_bill_payer for c in contacts):
+        return False
+    ordered = sorted(contacts, key=lambda c: links.id_sort_key(c.hubspot_id))
+    complete = [c for c in ordered if str(c.email or "").strip() and c.has_first_and_last_name]
+    chosen = (complete or ordered)[0]
+    for contact in contacts:
+        contact.is_bill_payer = contact is chosen
+    return True
+
+
 def _contacts_section(plan: dict, contacts, deps: Deps) -> None:
     """The deal's contacts (ids and flags only) and the bill payer decision, with the holds they imply. Used for a
     NEW child and for a RESUMED child (made by an earlier job that never reached its contacts)."""
@@ -375,6 +392,8 @@ def _contacts_section(plan: dict, contacts, deps: Deps) -> None:
             payers = deps.bill_payers(plan["siteId"]) if deps.bill_payers is not None else None
             links.choose_bill_payer(contacts, {p.email for p in payers or []})
             plan["flags"].append(links.BILL_PAYER_CHOSEN)
+        elif assume_bill_payer(contacts):
+            plan["flags"].append(BILL_PAYER_ASSUMED)
         plan["contacts"] = [{"hubspotContactId": str(c.hubspot_id), "isBillPayer": bool(c.is_bill_payer)}
                             for c in sorted(contacts, key=lambda c: (not c.is_bill_payer, str(c.hubspot_id)))]
         if sum(1 for c in contacts if c.is_bill_payer) != 1:

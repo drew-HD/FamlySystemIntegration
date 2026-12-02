@@ -7,7 +7,7 @@ import unittest
 from datetime import date
 from unittest import mock
 
-from actions.adhoc import approval, deal_writeback, invoice, store, worker
+from actions.adhoc import approval, cli_invoice, deal_writeback, invoice, store, worker
 from actions.adhoc import writes as writes_mod
 from core import hubspot as hs
 from integrations import slack
@@ -58,7 +58,7 @@ class InvoiceDayTests(unittest.TestCase):
             self.assertIsNone(invoice.invoice_day(bad))
 
 
-class InvoiceTests(Case):
+class InvoiceCase(Case):
     def setUp(self):
         super().setUp()
         patcher = mock.patch.dict(os.environ, {"ADHOC_MODE": "live", "ADHOC_INVOICE": "on"})
@@ -87,6 +87,8 @@ class InvoiceTests(Case):
         worker.run_once(deps)
         return store.latest_for_deal("1")
 
+
+class InvoiceTests(InvoiceCase):
     def test_sent_when_the_preview_equals_the_approved_total_then_the_deal_moves(self):
         job = self.go()
         self.assertEqual(self.gql.modes(), ["Preview", "Persist"])
@@ -208,6 +210,57 @@ class InvoiceTests(Case):
         job = self.go(deal_writer=FakeDealWriter(stage=deal_writeback.STAGE_WRITE_FAILED))
         self.assertEqual((job.invoice_state, job.status, job.last_error_code),
                          ("sent", store.NEEDS_REVIEW, "stage_write_failed"))
+
+
+class ManualSendTests(InvoiceCase):
+    """adhoc-invoice-send: a done job with no invoice (booked while ADHOC_INVOICE was off)."""
+
+    def done_without_invoice(self):
+        with mock.patch.dict(os.environ, {"ADHOC_INVOICE": "off"}):
+            job = self.go()
+        self.assertEqual((job.status, job.invoice_state), (store.DONE, None))
+        return job
+
+    def send(self, confirm, gql=None):
+        self.gql2, self.dw2 = gql or FakeGql(), FakeDealWriter()
+        return cli_invoice.run("1", confirm, gql=self.gql2, public=object(), writer=invoice.InvoiceWriter(self.gql2),
+                               deal_writer=self.dw2, today=TODAY)
+
+    def test_dry_run_previews_only_then_confirm_sends_once_and_moves_the_deal(self):
+        self.done_without_invoice()
+        dry = self.send(False)
+        self.assertEqual((dry["result"], dry["period"], dry["preview"][0]["total"]), ("dry_run", "2027-01-03", "75.00"))
+        self.assertEqual(self.gql2.modes(), ["Preview"])
+        self.assertEqual(self.dw2.moved, [])
+        sent = self.send(True)
+        self.assertEqual((sent["result"], sent["invoiceId"], sent["stage"]), (invoice.SENT, "inv-1", "stage_invoice_sent"))
+        self.assertEqual(self.gql2.modes(), ["Preview", "Persist"])
+        job = store.latest_for_deal("1")
+        self.assertEqual((job.invoice_state, job.invoice_id), ("sent", "inv-1"))
+        self.assertIn("invoice:invoice_sent", job.outcomes)
+        again = self.send(True)                                    # never a second invoice
+        self.assertEqual(again["result"], "refused_invoice_already")
+        self.assertEqual(self.gql2.calls, [])
+
+    def test_a_mismatch_sends_nothing_and_the_deal_stays(self):
+        self.done_without_invoice()
+        out = self.send(True, gql=FakeGql(preview_total="86.00"))
+        self.assertEqual(out["result"], invoice.MISMATCH)
+        self.assertEqual((self.gql2.modes(), self.dw2.moved), (["Preview"], []))
+        job = store.latest_for_deal("1")
+        self.assertEqual((job.status, job.last_error_code), (store.NEEDS_REVIEW, invoice.MISMATCH))
+
+    def test_confirm_needs_live_mode(self):
+        self.done_without_invoice()
+        with mock.patch.dict(os.environ, {"ADHOC_MODE": "dry"}):
+            self.assertEqual(self.send(True)["result"], "refused_mode_not_live")
+        self.assertEqual(self.gql2.calls, [])
+
+    def test_refuses_a_job_that_is_not_done_or_missing(self):
+        self.assertEqual(self.send(True)["result"], "no_job")
+        self.go(book=writes_mod.BookingRejected("booking_rejected"))   # booking failed: not done
+        self.assertEqual(self.send(True)["result"], "refused_job_not_done")
+        self.assertEqual(self.gql2.calls, [])
 
 
 class StageMoveTests(unittest.TestCase):
