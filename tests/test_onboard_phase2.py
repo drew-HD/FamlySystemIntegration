@@ -1013,6 +1013,16 @@ class ReadBackTests(Phase2Case):
 # Contacts
 # --------------------------------------------------------------------------- #
 class ContactTests(Phase2Case):
+    def test_with_the_switch_on_each_created_contact_gets_the_parent_role_on_the_child(self):
+        from unittest import mock as _mock
+        from actions.onboard import inputs as _inputs
+        with _mock.patch.dict(os.environ, {"CONTACT_PARENT_ROLE": "on"}):
+            self.run_through()
+        creates = self.famly.contact_creates
+        self.assertEqual(len(creates), 2)
+        for payload in creates:
+            self.assertEqual(payload["roles"], [{"roleId": _inputs.PARENT_ROLE_ID, "targetId": "child-1"}])
+
     def test_contacts_are_created_one_per_call_with_empty_roles(self):
         self.run_through()
         creates = self.famly.contact_creates

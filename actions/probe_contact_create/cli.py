@@ -26,11 +26,18 @@ def add_args(parser: argparse.ArgumentParser) -> None:
         action="store_true",
         help=f"Required. Allows up to {runner.MAX_CONTACTS} test contacts to be created",
     )
+    parser.add_argument("--parent-role", action="store_true",
+                        help="Create ONE contact with the Parent role on the test child (does Famly invite?)")
+    parser.add_argument("--email", default=None, help="--parent-role: the inbox the invite should reach")
 
 
 def handle(args: argparse.Namespace):
     try:
-        result = runner.run_probe(args.child_id, args.confirm, RestClient(), _public_client())
+        if args.parent_role:
+            result = runner.run_parent_role_probe(args.child_id, args.confirm, args.email or "", RestClient(),
+                                                  _public_client())
+        else:
+            result = runner.run_probe(args.child_id, args.confirm, RestClient(), _public_client())
     except runner.ProbeRefused as exc:
         print(str(exc), file=sys.stderr)
         raise SystemExit(3) from None

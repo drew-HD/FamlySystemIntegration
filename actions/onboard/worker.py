@@ -33,7 +33,7 @@ THE JOB, in live mode:
     afterwards and any difference is a FLAG in `famly_sync_gaps` and Slack, never a
     stop.
  5. CONTACTS (`creating_contacts`): every contact is tried independently, bill
-    payer first, one create per call, empty roles, each read back from
+    payer first, one create per call, roles per CONTACT_PARENT_ROLE (Parent role on the child, else empty), each read back from
     `contacts.list`. The live existing-contact lookup is skipped only for the first
     contact of a child this job has just cleanly created. A failed or held contact
     does not stop the others or roll the child back; the job ends `needs_review`

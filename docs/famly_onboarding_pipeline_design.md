@@ -269,3 +269,10 @@ Decisions:
 - CopyContacts is dropped. Contacts are always created from HubSpot, empty roles. `would_copy` no longer exists in the plan.
 - Sibling linking is still needed later. Not designed: we do not yet know how Famly represents siblings or whether the public API can set it. Needs its own probe before any build. Siblings can be found from HubSpot via the deal-to-deal and shared contact associations; Famly sibling data currently comes from batch upload.
 - Phase 2 (create child and contacts, queued, Slack Gate A, deal allowlist, test deals only first) is specified in `onboard_phase2_prompt.md`. Out of scope there: bill payer, plans, deposit, invoice, contract, app access, siblings, backfill batching.
+
+## Parent role on created contacts (Drew, 2026-12-02; replaces "roles always empty")
+- Contacts CREATED by the onboarding and ad hoc workers carry `roles: [{roleId: Parent d27c12e8-..., targetId: the
+  child}]` when CONTACT_PARENT_ROLE=on (`actions/onboard/inputs.contact_roles`), so Famly makes a login and invites
+  the parent. Off (default): `roles: []` as before. Existing contacts and earlier parents are never changed.
+- Proven first by `probe-contact-create --child-id <test child> --confirm --parent-role --email <inbox>` (one
+  contact; read back roles, roleInvitations, loginId, onApp; delete the test contact by hand).

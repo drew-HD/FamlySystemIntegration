@@ -169,6 +169,7 @@ class WriteOrderTests(NewChildCase):
         job, _ = self.go()
         self.assertEqual((job.status, job.last_error_code, job.child_id), (store.DONE, None, "new-1"))
         self.assertEqual(self.kinds(), ["child", "contact", "contact"])           # one child, then the contacts
+        self.assertEqual([p["roles"] for _, p in self.sent[1:]], [[], []])          # switch off: no role
         payloads = [p for _, p in self.sent[1:]]
         self.assertEqual([p["externalSystemsReferences"][0]["foreignId"] for p in payloads], ["h1", "h2"])  # payer first
         approved = new_plan()["purchase"]
@@ -179,6 +180,13 @@ class WriteOrderTests(NewChildCase):
         self.assertEqual(self.run_stage.call_count, 1)
         self.assertEqual(job.outcomes[:4], ["hubspot:childid_written", "contact:h1:created", "contact:h2:created",
                                             "billpayer:bill_payer_created"])
+
+    def test_created_contacts_get_the_parent_role_with_the_switch_on(self):
+        from actions.onboard import inputs as _inputs
+        with mock.patch.dict(os.environ, {"CONTACT_PARENT_ROLE": "on"}):
+            job, _ = self.go()
+        self.assertEqual([p["roles"] for _, p in self.sent[1:]],
+                         [[{"roleId": _inputs.PARENT_ROLE_ID, "targetId": "new-1"}]] * 2)
 
     def test_the_child_payload_has_no_last_day_and_carries_the_group_and_urn(self):
         self.go()
