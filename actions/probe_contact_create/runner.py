@@ -266,6 +266,42 @@ def run_probe(
     return _finish(result, out)
 
 
+def run_parent_role_probe(child_id: str, confirm: bool, email: str, rest, gql,
+                          out: Callable[[str], None] = print) -> ProbeResult:
+    """ONE contact on the TEST child, created exactly as the workers will (plain "First Last" name, the Parent role
+    on the child, `inputs.PARENT_ROLE_ID` targeting the child, as `inputs.contact_roles` sends with the switch on), to see whether Famly makes a login and sends the
+    invite to `email` (an inbox Drew reads). Same guards; one create request; read back roles, roleInvitations,
+    loginId and onApp. The contact is deleted by hand in Famly."""
+    from actions.onboard import inputs
+    if not confirm:
+        raise ProbeRefused("refusing without --confirm; nothing was written")
+    if not UUID_RE.match(str(child_id).strip().lower()):
+        raise ProbeRefused("--child-id is not a UUID; nothing was written")
+    email = inputs.canonical_email(email)
+    if "@" not in email:
+        raise ProbeRefused("--email is not an address; nothing was written")
+    child_id = child_id.strip()
+    verify_test_child(rest, child_id)
+    contact = make_contact(child_id, 1, "plain_string", PHONES[0], COUNTRIES[0])
+    contact["email"] = email
+    contact["roles"] = [{"roleId": inputs.PARENT_ROLE_ID, "targetId": child_id}]
+    result = ProbeResult(attempts=1)
+    out(f"[parent-role] SENDING one contact with roles={json.dumps(contact['roles'])}")
+    try:
+        body = gql.execute(query_path=CREATE_QUERY, variables={"contacts": [contact]}, operation_name=CREATE_OP)
+        created = body["data"]["contacts"]["create"]
+    except (GraphQLError, GraphQLHTTPError) as exc:
+        result.rejected.append({"label": "parent-role", "error": error_text(exc)})
+        out(f"[parent-role] REJECTED: {result.rejected[-1]['error']}")
+        return _finish(result, out)
+    out(f"[parent-role] ACCEPTED: {json.dumps(created)}")
+    contact_id = created[0]["id"] if created else None
+    result.created.append({"id": contact_id, "email": email, "label": "parent-role"})
+    if contact_id:
+        _readback(child_id, contact_id, email, "plain_string", rest, gql, out)
+    return _finish(result, out)
+
+
 def _finish(result: ProbeResult, out) -> ProbeResult:
     out("")
     out("ACCEPTED FORMATS: " + json.dumps(result.accepted))

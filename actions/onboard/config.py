@@ -135,6 +135,12 @@ def deal_link(deal_id: str) -> str | None:
     return f"https://app.hubspot.com/contacts/{portal}/record/0-3/{deal_id}"
 
 
+def parent_role_enabled() -> bool:
+    """CONTACT_PARENT_ROLE=on (default off): contacts the onboarding and ad hoc workers CREATE get the Parent role on
+    the child (Famly creates a login and invites them; Drew 2026-12-02). Existing contacts are never changed."""
+    return os.environ.get("CONTACT_PARENT_ROLE", "").strip().lower() == "on"
+
+
 def bill_payer_enabled() -> bool:
     """ONBOARD_BILL_PAYER=on (anything else, and the default, is off)."""
     return os.environ.get("ONBOARD_BILL_PAYER", "").strip().lower() == "on"

@@ -206,6 +206,30 @@ class AttemptOrderTests(ProbeTestCase):
             self.assertIn(contact_id, printed)  # listed so they can be deleted in Famly
 
 
+class ParentRoleProbeTests(unittest.TestCase):
+    def run_it(self, confirm=True, email="drew-probe@example.com", rest=None, child_id=CHILD):
+        self.gql, self.lines = FakeGql(), []
+        return runner.run_parent_role_probe(child_id, confirm, email, rest or FakeRest(), self.gql,
+                                            out=self.lines.append)
+
+    def test_one_create_with_the_parent_role_on_the_test_child_then_a_readback(self):
+        from actions.onboard import inputs
+        result = self.run_it()
+        self.assertEqual(len(self.gql.creates), 1)
+        sent = self.gql.creates[0]
+        self.assertEqual((sent["email"], sent["roles"], sent["childIds"]),
+                         ("drew-probe@example.com", [{"roleId": inputs.PARENT_ROLE_ID, "targetId": CHILD}], [CHILD]))
+        self.assertIn(runner.READ_OP, self.gql.calls)
+        self.assertEqual(result.created[0]["id"], "contact-1")
+
+    def test_guards_refuse_before_any_write(self):
+        for kwargs in ({"confirm": False}, {"email": "nope"}, {"child_id": "x"},
+                       {"rest": FakeRest(summary={"child": {"id": CHILD, "isTestChild": False}})}):
+            with self.assertRaises(runner.ProbeRefused):
+                self.run_it(**kwargs)
+            self.assertEqual(self.gql.creates, [])
+
+
 class CliTests(unittest.TestCase):
     def parse(self, argv):
         import argparse

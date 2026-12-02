@@ -14,13 +14,15 @@ is added ONLY for a test deal; otherwise the field is not sent. No nationality,
 language, birth place or extra info.
 
 CONTACT: name "First Last"; email trimmed and lower-cased; childIds [child];
-`roles: []` ALWAYS (empty, so no login and no invitation is created); records
+`roles`: the Parent role on the child when CONTACT_PARENT_ROLE=on (Drew 2026-12-02: Famly creates a login and
+invites the parent; only on CREATE, existing contacts are never changed), else `[]` (no login, no invite); records
 RELATION = "Parent"; emergencyContact true only for the bill payer; ONE phone
 (see phone.py); an address only if street, zip and city are all present.
 """
 
 from datetime import date
 
+from actions.onboard import config as onboard_config
 from actions.onboard import phone as phone_mod
 from actions.onboard_dry_run import derive
 
@@ -96,6 +98,15 @@ def build_child_input(deal: dict, deal_id: str, plan: dict, is_test_child: bool)
     return payload
 
 
+# Famly's built-in "Parent" role (named in the public schema; not "Parent (limited access)" or "Family").
+PARENT_ROLE_ID = "d27c12e8-e1bf-4cb6-b10e-def7a83e3350"
+
+
+def contact_roles(child_id: str) -> list[dict]:
+    """The `roles` of a contact CREATE: the Parent role on this child when the switch is on, else none."""
+    return [{"roleId": PARENT_ROLE_ID, "targetId": child_id}] if onboard_config.parent_role_enabled() else []
+
+
 def canonical_email(value) -> str:
     """Trimmed and lower-cased: the form sent to Famly."""
     return str(value or "").strip().lower()
@@ -133,7 +144,7 @@ def build_contact_input(contact, child_id: str) -> tuple[dict, list[str]]:
         "phoneNumbers": phones,
         "records": [{"key": "RELATION", "value": "Parent"}],
         "childIds": [child_id],
-        "roles": [],
+        "roles": contact_roles(child_id),
         "emergencyContact": bool(contact.is_bill_payer),
         # The HubSpot contact record id, so the contact is found again even if the parent's
         # email changes in Famly. Siblings share one id (one HubSpot contact, several Famly
