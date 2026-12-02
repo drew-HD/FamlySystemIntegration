@@ -86,6 +86,7 @@ _ADDED_COLUMNS = (
     ("match_decision", "TEXT"), ("write_sent", "INTEGER NOT NULL DEFAULT 0"), ("outcomes", "TEXT"),
     ("child_create_sent", "INTEGER NOT NULL DEFAULT 0"),
     ("reopen", "INTEGER NOT NULL DEFAULT 0"),
+    ("invoice_state", "TEXT"), ("invoice_id", "TEXT"),
 )
 
 _UPDATABLE = {"mode", "plan_hash", "plan_json", "holds", "flags", "child_id", "last_error_code", "approval_nonce",
@@ -122,6 +123,8 @@ class Job:
     outcomes: list | None = None           # codes of what the write phase did (contact:<id>:<code>, billpayer:<code>, ...)
     child_create_sent: bool = False        # 1 once the NEW-child create request has been SENT: never sent twice
     reopen: bool = False                   # queued by hand (`adhoc-enqueue --reopen-done`) although the deal was done
+    invoice_state: str | None = None       # None | "sending" (set BEFORE the Persist request) | "sent"
+    invoice_id: str | None = None
 
 
 def store_path() -> Path:
@@ -181,7 +184,8 @@ def _to_job(row: sqlite3.Row) -> Job:
         approval_ref=row["approval_ref"], reask_count=row["reask_count"], question=row["question"],
         candidate_child_id=row["candidate_child_id"], match_decision=row["match_decision"],
         write_sent=bool(row["write_sent"]), outcomes=_loads(row["outcomes"]),
-        child_create_sent=bool(row["child_create_sent"]), reopen=bool(row["reopen"]))
+        child_create_sent=bool(row["child_create_sent"]), reopen=bool(row["reopen"]),
+        invoice_state=row["invoice_state"], invoice_id=row["invoice_id"])
 
 
 # --------------------------------------------------------------------------- #
@@ -327,6 +331,24 @@ def mark_write_sent(job_id: str) -> bool:
     with _open() as connection:
         cursor = connection.execute(
             "UPDATE adhoc_jobs SET write_sent = 1, updated_at = ? WHERE id = ? AND write_sent = 0", (_now(), job_id))
+    return cursor.rowcount == 1
+
+
+def mark_invoice_sending(job_id: str) -> bool:
+    """Persisted BEFORE the invoice Persist request, atomically: True only for the one call that moves the job's
+    invoice from nothing to "sending". A job never sends a second invoice."""
+    with _open() as connection:
+        cursor = connection.execute(
+            "UPDATE adhoc_jobs SET invoice_state = 'sending', updated_at = ? WHERE id = ? AND invoice_state IS NULL",
+            (_now(), job_id))
+    return cursor.rowcount == 1
+
+
+def mark_invoice_sent(job_id: str, invoice_id: str) -> bool:
+    with _open() as connection:
+        cursor = connection.execute(
+            "UPDATE adhoc_jobs SET invoice_state = 'sent', invoice_id = ?, updated_at = ? "
+            "WHERE id = ? AND invoice_state = 'sending'", (invoice_id, _now(), job_id))
     return cursor.rowcount == 1
 
 

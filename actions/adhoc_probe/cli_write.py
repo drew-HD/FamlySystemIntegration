@@ -12,7 +12,7 @@ from . import writer
 
 NAME = "adhoc-probe-write"
 HELP = ("Ad hoc probe WRITES on the AATest children only: remove end date, assign the Ad Hoc Only tag, one "
-        "booking-then-delete cycle (needs --confirm and --step)")
+        "booking-then-delete cycle, invoice-preview (booking, invoice preview, delete) (needs --confirm and --step)")
 
 
 def add_args(parser: argparse.ArgumentParser) -> None:
@@ -23,7 +23,7 @@ def add_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--discount", default="10",
                         help="`discount` step: the discountAmount sent on the test booking (default 10)")
     parser.add_argument("--booking-site", default="HDCW",
-                        help="Which test child the booking, discount, join-dates and untag steps use")
+                        help="Which test child the booking, discount, join-dates, untag and invoice-preview steps use")
     parser.add_argument("--reason-id", default=None,
                         help="`join-dates` step: a reason-for-leaving id instead of the default \"Other\"")
 

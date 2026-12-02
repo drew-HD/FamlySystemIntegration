@@ -27,12 +27,14 @@ import logging
 import time
 import uuid
 from dataclasses import dataclass
+from datetime import date
 from typing import Any, Callable
 
 from actions.adhoc_plan import planner
 from actions.billing_setup import runner as billing_setup
 
 from . import config, messages, new_child, store, writes, deal_writeback
+from . import invoice
 
 logger = logging.getLogger(__name__)
 
@@ -67,6 +69,8 @@ class Deps:
     child_details: Callable[[str], dict | None] = lambda child_id: None   # Famly name/DOB/URN, memory only
     internal: Any = None          # internal-API GraphQL client: the automatic invoicing update only (live mode)
     sleep: Callable[[float], None] = time.sleep
+    invoice_writer: Any = None    # actions.adhoc.invoice.InvoiceWriter: live mode with ADHOC_INVOICE=on only
+    today: Callable[[], date] = date.today
 
     def __post_init__(self):
         if self.notifier is None:
@@ -79,6 +83,7 @@ def default_deps() -> Deps:
     from .notifier import SlackNotifier
     readers = Readers()
     famly_writer, public, factory, context, deal_writer, internal = None, None, None, None, None, None
+    invoice_writer = None
     if config.mode() == config.MODE_LIVE:                  # the write clients exist only in live mode
         from actions.onboard_dry_run.famly_reads import FamlyReads
         from actions.urn_lookup import runner as urn_runner
@@ -92,11 +97,14 @@ def default_deps() -> Deps:
         from core.hubspot import HubSpotDealWriter
         deal_writer = deal_writeback.DealWriter(HubSpotDealWriter())  # the read-write client (it owns write_deal_properties)
         from actions.registry import lookup as registry
+        if config.invoice_on():
+            invoice_writer = invoice.InvoiceWriter(internal)
     else:
         registry = None
     return Deps(plan_deal=readers.plan_deal, child_name=readers.child_name, notifier=SlackNotifier(),
                 writes=famly_writer, public=public, famly_factory=factory, deal_context=context,
-                deal_writer=deal_writer, registry=registry, child_details=readers.child_details, internal=internal)
+                deal_writer=deal_writer, registry=registry, child_details=readers.child_details, internal=internal,
+                invoice_writer=invoice_writer)
 
 
 def recover() -> int:
@@ -372,6 +380,8 @@ def _write_phase(job, deps, plan, digest: str) -> None:
             problems.append(results["tag"])
         if results["end"] not in (writes.END_REMOVED, writes.END_NONE):
             problems.append(results["end"])
+    if deps.invoice_writer is not None and config.invoice_on():
+        _invoice_stage(job, deps, plan, child_id, result.verified, results, outcomes, problems)
     try:
         report = _registry_and_followup(job, deps, plan, child_id, new, outcomes)
     except Exception as exc:  # noqa: BLE001 - after the booking: a report problem never leaves the job stuck
@@ -382,6 +392,42 @@ def _write_phase(job, deps, plan, digest: str) -> None:
                      last_error_code=",".join(problems) or None)
     deps.notifier.notice(messages.done_text(plan, result.purchase_ids, results, problems, "live",
                                             child_id=child_id if new else None, report=report))
+
+
+def _invoice_stage(job, deps, plan, child_id: str, verified: bool, results: dict, outcomes: list,
+                   problems: list) -> None:
+    """The invoice for the booking (actions/adhoc/invoice.py), then the deal to Invoice Sent. Only after a VERIFIED
+    booking. Problems are collected; the invoice is never sent twice."""
+    if not verified:
+        res = invoice.Result(invoice.UNVERIFIED)
+    else:
+        try:
+            res = invoice.send(job, gql=deps.internal, public=deps.public, writer=deps.invoice_writer, plan=plan,
+                               child_id=child_id, today=deps.today())
+        except Exception as exc:  # noqa: BLE001 - send never raises; this is a last guard after the booking
+            logger.error("adhoc: job %s invoice stage hit %s", job.id, type(exc).__name__)
+            res = invoice.Result(invoice.UNKNOWN)
+    results["invoice"] = res.code
+    if res.total:
+        results["invoiceTotal"] = res.total
+    outcomes.append(f"invoice:{res.code}")
+    if res.code in invoice.PROBLEMS:
+        problems.append(res.code)
+    if res.code == invoice.SENT:
+        try:
+            stage = (deps.deal_writer.set_invoice_sent(job.deal_id) if deps.deal_writer is not None
+                     else deal_writeback.STAGE_WRITE_FAILED)
+        except Exception as exc:  # noqa: BLE001 - after a sent invoice the job must still finish
+            logger.error("adhoc: job %s stage move hit %s", job.id, type(exc).__name__)
+            stage = deal_writeback.STAGE_WRITE_FAILED
+        results["stage"] = stage
+        outcomes.append(f"hubspot:{stage}")
+        if stage == deal_writeback.STAGE_WRITE_FAILED:
+            problems.append(stage)
+    try:
+        store.update(job.id, outcomes=outcomes)
+    except Exception as exc:  # noqa: BLE001
+        logger.error("adhoc: job %s outcome update hit %s", job.id, type(exc).__name__)
 
 
 FOLLOWUP_FOR = {"failed": "registry_failed", "missing": "registry_failed", "conflict": "registry_conflict"}
@@ -560,7 +606,8 @@ def _ask_plan(job, deps, plan, digest, run_mode, changed: bool) -> None:
     ids = plan["match"]["childIds"]
     name = deps.child_name(ids[0]) if len(ids) == 1 else None            # memory only, for the message
     ref = deps.notifier.gate(messages.gate_text(plan, digest, run_mode, changed, child_name=name,
-                                                reopen=getattr(job, "reopen", False)), job.id, digest, nonce)
+                                                reopen=getattr(job, "reopen", False),
+                                                invoice_on=config.invoice_on()), job.id, digest, nonce)
     _record_post(job, ref)
 
 

@@ -379,6 +379,12 @@ END_DATE_PROPERTY = "end_date"
 # The child URN the pipeline ALLOCATED (ONBOARD_URN_GENERATION=on), written ONLY to a deal
 # that has none, before the Famly child is created; never overwritten.
 CHILD_URN_PROPERTY = "child_urn"
+# The ad hoc worker moves an Ad Hoc deal from Approved to Invoice Sent after its invoice is sent
+# (HubSpotDealWriter.move_adhoc_to_invoice_sent only; `dealstage` is NOT in WRITABLE_DEAL_PROPERTIES).
+ADHOC_PIPELINE_LABEL = "ad hoc"
+ADHOC_STAGE_APPROVED = "approved"
+ADHOC_STAGE_INVOICE_SENT = "invoice sent"
+
 WRITABLE_DEAL_PROPERTIES = frozenset(
     {
         CHILD_URN_PROPERTY,
@@ -535,6 +541,30 @@ class HubSpotDealWriter(HubSpotClient):
             raise ValueError("famly_plan_note must be a code (a-z 0-9 _ : . , -) or empty")
         self._call("PATCH", f"/crm/v3/objects/deals/{deal_id}",
                    json_body={"properties": {PLAN_NOTE_PROPERTY: note}}, attempts=1)
+
+    def move_adhoc_to_invoice_sent(self, deal_id: str) -> None:
+        """Move an AD HOC deal from Approved to Invoice Sent: ONE PATCH of `dealstage`, never retried. Called only by
+        the ad hoc worker after its invoice was sent (Drew, 2026-12-02). Both stage ids are looked up by name in the
+        Ad Hoc pipeline (never guessed) and the deal must be at Approved now.
+
+        Raises:
+            ValueError: the stages are not exactly one each, or the deal is not at Approved (nothing sent).
+            HubSpotError: a read or the request failed.
+        """
+        def norm(text):
+            return " ".join(str(text or "").split()).casefold()
+
+        ids = {}
+        for stage_id, (pipeline, stage) in self.stage_names().items():
+            if norm(pipeline) == ADHOC_PIPELINE_LABEL and norm(stage) in (ADHOC_STAGE_APPROVED, ADHOC_STAGE_INVOICE_SENT):
+                ids.setdefault(norm(stage), []).append(stage_id)
+        approved, sent = ids.get(ADHOC_STAGE_APPROVED, []), ids.get(ADHOC_STAGE_INVOICE_SENT, [])
+        if len(approved) != 1 or len(sent) != 1:
+            raise ValueError("ad hoc Approved / Invoice Sent stage not found exactly once")
+        if str(self.get_deal(str(deal_id)).get("dealstage") or "") != approved[0]:
+            raise ValueError("the deal is not at Approved in the Ad Hoc pipeline")
+        self._call("PATCH", f"/crm/v3/objects/deals/{deal_id}",
+                   json_body={"properties": {"dealstage": sent[0]}}, attempts=1)
 
     def write_deal_properties(self, deal_id: str, properties: dict) -> None:
         """PATCH the deal's sync properties.
