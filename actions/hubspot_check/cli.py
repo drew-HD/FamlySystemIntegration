@@ -8,15 +8,15 @@ import sys
 from core.logging_setup import configure_logging
 
 NAME = "hubspot-nightly-check"
-HELP = ("Nightly: check funded Operations deals for funding dates changed since the plan was made and misaligned "
-        "dates; moves funding that starts before the child to the start date (the only HubSpot write); posts the "
-        "open issues to Slack. "
+HELP = ("Nightly, read-only: check funded Operations deals for funding dates changed since the plan was made and "
+        "misaligned dates (on the effective funding start: the later of funding start and the child's start); "
+        "posts the open issues to Slack. "
         "--dry-run: no Slack, no state; the message is printed instead")
 
 
 def add_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--dry-run", action="store_true",
-                        help="Read and report only: no HubSpot write, no Slack, no state file; prints the Slack message")
+                        help="No Slack, no state file; prints the Slack message")
 
 
 def handle(args: argparse.Namespace):

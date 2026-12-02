@@ -67,7 +67,6 @@ class HubSpotCheckTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.dir = Path(self.tmp.name)
         self.posts = []
-        self.writer = FakeWriter()
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -79,11 +78,10 @@ class HubSpotCheckTests(unittest.TestCase):
     def run_check(self, hubspot, dry_run=False):
         self.posts = []
         return runner.run(hubspot, dry_run=dry_run, post=self.post, today=date(2026, 12, 1),
-                          state_file=self.dir / "state.json", reports_dir=self.dir / "reports",
-                          writer=self.writer)
+                          state_file=self.dir / "state.json", reports_dir=self.dir / "reports")
 
     def codes(self, hubspot):
-        issues, _, _, _ = runner.check(hubspot, hubspot.search_deals([{"values": ["live"]}], []))
+        issues, _, _ = runner.check(hubspot, hubspot.search_deals([{"values": ["live"]}], []))
         return {key for key in issues}
 
     def test_clean_funded_deal_has_no_issue_and_says_all_clear(self):
@@ -96,9 +94,20 @@ class HubSpotCheckTests(unittest.TestCase):
                            funded("2", funding_end_date="2025-08-31"),
                            funded("3", end_date="2025-06-30", funding_start_date="2025-09-01")])
         found = self.codes(hub)
-        self.assertFalse([k for k in found if k[1] == "1"])          # early funding start is fixed, not listed
+        self.assertFalse([k for k in found if k[1] == "1"])          # early funding start is fine, not listed
         self.assertIn((runner.END_BEFORE_START, "2"), found)
         self.assertIn((runner.START_AFTER_LEAVE, "3"), found)
+
+    def test_checks_use_the_effective_funding_start(self):
+        # funding from 2024-09-01, child starts 2025-01-06, funding ends 2024-12-31: ends before the child's
+        # funding can begin; leave 2024-12-20 with early funding: effective start is after the leave date
+        hub = FakeHubSpot([funded("ends", funding_start_date="2024-09-01", funding_end_date="2024-12-31"),
+                           funded("leaves", funding_start_date="2024-09-01", end_date="2024-12-20"),
+                           funded("fine", funding_start_date="2024-09-01", funding_end_date="2025-01-06")])
+        self.assertEqual(self.codes(hub), {(runner.END_BEFORE_START, "ends"), (runner.START_AFTER_LEAVE, "leaves")})
+        self.assertEqual(runner.effective_funding_start(date(2024, 9, 1), date(2025, 1, 6)), date(2025, 1, 6))
+        self.assertEqual(runner.effective_funding_start(date(2025, 9, 1), date(2025, 1, 6)), date(2025, 9, 1))
+        self.assertEqual(runner.effective_funding_start(date(2025, 9, 1), None), date(2025, 9, 1))
 
     def test_only_deals_with_an_entitlement_and_a_funding_start_are_checked(self):
         hub = FakeHubSpot([funded("no_entitlement", n15_or_30_hour_funding="", funding_end_date="2020-01-01",
@@ -121,33 +130,51 @@ class HubSpotCheckTests(unittest.TestCase):
         self.assertEqual(self.codes(hub), {(runner.END_BEFORE_START, "bad_end"),
                                            (runner.DATES_CHANGED, "no_entitlement")})   # entitlement removed
 
-    def test_funding_start_before_start_is_moved_live_and_only_listed_in_a_dry_run(self):
-        hub = FakeHubSpot([funded("early", funding_start_date="2024-12-01"),
-                           funded("fails", funding_start_date="2024-11-01"), funded("ok")])
-        result = self.run_check(hub, dry_run=True)
-        self.assertEqual(self.writer.writes, [])
-        self.assertEqual(result["fundingStartFixed"], 2)
-        self.assertIn("Would move the funding start", result["messages"][0])
-        self.writer = FakeWriter(fail={"fails"})
+    def test_early_funding_start_is_never_written_or_listed(self):
+        hub = FakeHubSpot([funded("early", funding_start_date="2024-12-01"), funded("ok")])
         result = self.run_check(hub)
-        self.assertEqual(self.writer.writes, [("early", "2025-01-06")])     # the child's start date, ISO
-        self.assertEqual((result["fundingStartFixed"], result["fundingStartFixFailed"]), (1, 1))
-        self.assertEqual(result["codes"], {runner.FIX_FAILED: 1})
-        self.assertIn("Moved the funding start", self.posts[0])
-        self.assertIn(runner.ISSUES[runner.FIX_FAILED][0], self.posts[0])
+        self.assertEqual(result["openIssues"], 0)
+        self.assertNotIn("fundingStartFixed", result)
+        self.assertIn("no open issues", self.posts[0])
+        self.assertFalse(hasattr(runner, "apply_fixes"))
 
-    def test_our_own_funding_start_fix_is_not_a_change_since_the_plan(self):
+    def test_funding_start_change_counts_only_when_the_effective_start_moves(self):
         status = h((PLAN_AT, "plan_created"))
-        history = {"fixed": {"famly_plan_status": status,
-                             "funding_start_date": h(("2026-12-01T03:00:00Z", "2025-01-06"),
-                                                     ("2025-01-01T09:00:00Z", "2024-12-01"))},
-                   "moved": {"famly_plan_status": status,
-                             "funding_start_date": h(("2026-12-01T03:00:00Z", "2025-04-01"),
-                                                     ("2025-01-01T09:00:00Z", "2025-01-06"))}}
-        hub = FakeHubSpot([funded("fixed", famly_plan_status="plan_created", funding_start_date="2025-01-06"),
-                           funded("moved", famly_plan_status="plan_created", funding_start_date="2025-04-01")],
+        fs = lambda now, then: {"famly_plan_status": status,                                    # noqa: E731
+                                "funding_start_date": h(("2026-12-02T03:00:00Z", now),
+                                                        ("2025-01-01T09:00:00Z", then))}
+        history = {"to_start": fs("2025-01-06", "2024-12-01"),     # early -> start date: same effective start
+                   "reverted": fs("2024-12-01", "2025-01-06"),     # start date -> early again (the revert)
+                   "early_move": fs("2024-11-01", "2024-12-01"),   # stays before the child's start
+                   "later": fs("2025-04-01", "2025-01-06"),        # funding now begins after the child: real
+                   "earlier": fs("2025-01-06", "2025-04-01")}      # funding now begins with the child: real
+        hub = FakeHubSpot([funded(d, famly_plan_status="plan_created",
+                                  funding_start_date=history[d]["funding_start_date"][0]["value"])
+                           for d in history], history)
+        self.assertEqual(self.codes(hub), {(runner.DATES_CHANGED, "later"), (runner.DATES_CHANGED, "earlier")})
+
+    def test_effective_start_uses_the_child_start_at_plan_time(self):
+        # plan made with start 2025-03-03 and funding 2025-01-06 (effective 03-03); start moved to 2025-01-06:
+        # the effective funding start is now 01-06 -> funding changed AND start changed
+        status = h((PLAN_AT, "plan_created"))
+        history = {"x": {"famly_plan_status": status,
+                         "actual_start_date_1": h(("2026-11-20T09:00:00Z", "2025-01-06"),
+                                                  ("2025-01-01T09:00:00Z", "2025-03-03")),
+                         "funding_start_date": h(("2026-11-20T09:00:00Z", "2025-01-06"),
+                                                 ("2025-01-01T09:00:00Z", "2025-01-07"))}}
+        hub = FakeHubSpot([funded("x", famly_plan_status="plan_created", funding_start_date="2025-01-06")],
                           history)
-        self.assertEqual(self.codes(hub), {(runner.DATES_CHANGED, "moved")})
+        self.assertEqual(self.codes(hub), {(runner.DATES_CHANGED, "x"), (runner.START_CHANGED, "x")})
+
+    def test_start_with_no_history_before_the_plan_uses_todays_start(self):
+        status = h((PLAN_AT, "plan_created"))
+        history = {"y": {"famly_plan_status": status,
+                         "actual_start_date_1": h(("2026-11-20T09:00:00Z", "2025-01-06")),   # set after the plan
+                         "funding_start_date": h(("2026-11-20T09:00:00Z", "2024-11-01"),
+                                                 ("2025-01-01T09:00:00Z", "2024-12-01"))}}
+        hub = FakeHubSpot([funded("y", famly_plan_status="plan_created", funding_start_date="2024-11-01")],
+                          history)
+        self.assertNotIn((runner.DATES_CHANGED, "y"), self.codes(hub))
 
     def test_the_writer_sends_only_funding_start_date_once(self):
         from core.hubspot import HubSpotDealWriter
