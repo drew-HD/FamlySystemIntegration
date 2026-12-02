@@ -98,6 +98,18 @@ SENTENCES = {
                            "matched until the registry can be checked. Press Retry once it is back.",
     "registry_similar_child": "A child in the children registry has a similar name and the same date of birth.",
     "slack_post_failed": "The approval message could not be posted to Slack.",
+    "invoice_skipped_booking_unverified": "No invoice was sent because Famly's booking did not match the plan. Check "
+                                          "the booking, then send the invoice by hand.",
+    "invoice_preview_failed": "The invoice preview could not be read, so no invoice was sent. Send it by hand.",
+    "invoice_preview_mismatch": "The invoice preview total is not the approved amount (other items may be waiting "
+                                "for this bill payer), so no invoice was sent. Check it and send it by hand.",
+    "invoice_outcome_unknown": "The invoice request did not get a clear answer, so it may or may not have been sent. "
+                               "Check the bill payer's invoices in Famly. It was NOT sent again.",
+    "invoice_total_invalid": "The approved total could not be read, so no invoice was sent.",
+    "invoice_bill_payer_missing": "No Famly bill payer bills this child, so no invoice was sent.",
+    "invoice_bill_payer_ambiguous": "More than one bill payer bills this child, so no invoice was sent.",
+    "invoice_bill_payer_scan_failed": "The bill payers could not be read, so no invoice was sent.",
+    "stage_write_failed": "The invoice was sent but the deal could not be moved to Invoice Sent in HubSpot.",
 }
 
 
@@ -154,7 +166,7 @@ def blocked_text(deal_id: str, done_at: str | None) -> str:
 
 
 def gate_text(plan: dict, digest: str, mode: str, changed: bool = False, child_name: str | None = None,
-              reopen: bool = False) -> str:
+              reopen: bool = False, invoice_on: bool = False) -> str:
     """The plan approval message. For an EXISTING child it carries the Famly child's name and id (Drew,
     2026-11-24); `child_name` comes from memory at post time and is never stored."""
     dry = DRY if mode == "dry" else ""
@@ -183,6 +195,9 @@ def gate_text(plan: dict, digest: str, mode: str, changed: bool = False, child_n
         total += (f" · Discount {percent(plan['discountFraction'])} (-{_money(plan['discountAmount'])})"
                   f" · To pay {_money(plan['totalAfterDiscount'])}")
     lines.append(total)
+    if invoice_on and plan["totalAfterDiscount"] != "0.00":
+        lines.append(f"Invoice: {_money(plan['totalAfterDiscount'])} will be sent to the bill payer after booking, "
+                     "then the deal moves to Invoice Sent.")
     if "conflicts_not_checked_new_child" in plan["flags"]:
         lines.append("Conflicts: not checked (the child does not exist yet).")
     if plan.get("skippedPast"):
@@ -274,6 +289,11 @@ def done_text(plan: dict, booked_ids: list, outcomes: dict, problems: list, mode
     if "tag" in outcomes:
         lines.append(f"Ad Hoc Only tag: {outcomes['tag'].replace('tag_', '').replace('_', ' ')}. "
                      f"End date: {outcomes['end'].replace('end_date_', '').replace('_', ' ')}.")
+    if outcomes.get("invoice") == "invoice_sent":
+        lines.append(f"Invoice sent to the bill payer: {_money(outcomes.get('invoiceTotal', plan['totalAfterDiscount']))}"
+                     + (" · Deal moved to Invoice Sent." if outcomes.get("stage") == "stage_invoice_sent" else "."))
+    elif outcomes.get("invoice") == "invoice_nothing_to_pay":
+        lines.append("Invoice: nothing to pay, so none was sent.")
     lines += report or []
     if problems:
         lines += [f"• {SENTENCES.get(c.split(':')[0], c)}" for c in problems]

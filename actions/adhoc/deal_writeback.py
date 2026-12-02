@@ -1,7 +1,8 @@
 """The ONLY HubSpot writes the ad hoc worker makes: the child's URN and the Famly child id onto the DEAL (Drew,
 2026-11-25: so the deal records which child it made and a Retry or a person can find it), plus (registry stage 3) the
 `famly_followup` dropdown on an OPERATIONS deal (no notes), and `famly_plan_status` / `famly_plan_note` on the
-AD HOC deal after a booking attempt (`set_plan_status`), so the CS team sees what needs checking
+AD HOC deal after a booking attempt (`set_plan_status`), the move to Invoice Sent after the invoice
+(`set_invoice_sent`), so the CS team sees what needs checking
 (`set_followup`: codes only; a failure is a code, never a stop). For the URN and child id, the
 same rules as onboarding's `_write_allocated_urn` and `Syncer`:
 
@@ -24,6 +25,7 @@ logger = logging.getLogger(__name__)
 ALLOWED = frozenset({hs.CHILD_URN_PROPERTY, hs.FAMLY_CHILDID_PROPERTY})
 URN_WRITE_FAILED = "urn_hubspot_write_failed"
 CHILDID_WRITTEN, CHILDID_PRESENT, CHILDID_WRITE_FAILED = "childid_written", "childid_present", "hubspot_childid_write_failed"
+STAGE_INVOICE_SENT, STAGE_WRITE_FAILED = "stage_invoice_sent", "stage_write_failed"
 
 
 class WritebackFailed(Exception):
@@ -98,6 +100,16 @@ class DealWriter:
             logger.error("adhoc: HubSpot plan status write failed (%s)", type(exc).__name__)
             return "status_failed"
         return "status_written"
+
+    def set_invoice_sent(self, deal_id: str) -> str:
+        """Move the ad hoc deal to Invoice Sent after its invoice was sent. One request, never retried. Never raises:
+        'stage_invoice_sent' | 'stage_write_failed'."""
+        try:
+            self.client.move_adhoc_to_invoice_sent(str(deal_id))
+        except (HubSpotError, ValueError, AttributeError) as exc:
+            logger.error("adhoc: HubSpot stage move failed (%s)", type(exc).__name__)
+            return STAGE_WRITE_FAILED
+        return STAGE_INVOICE_SENT
 
     def ensure_child_id(self, deal_id: str, child_id: str) -> str:
         """Put the Famly child id on the deal after the child is confirmed. Never raises: returns a code."""

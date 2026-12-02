@@ -14,6 +14,7 @@ Add new entries as one or two lines. When this file passes 8 KB, move the oldest
 
 - Ad hoc (on main unless noted): read-only `adhoc-audit`, `adhoc-dry-run`, `adhoc-probe-read`; test-children-only `create-test-children` / `adhoc-probe-write`; worker steps 1-2 (jobs table, dry mode, Slack gate; ADHOC_MODE default off, prod dry). Step 3a (live writes for an EXISTING child: book, tag, end date) on branch adhoc-writes, fakes only, NOT run live; new-child creation (3b) and the intake webhook are not built. Design: docs/adhoc_design.md.
 
+- Ad hoc invoice (branch adhoc-invoice, fakes only): after a verified booking the worker previews the bill payer's invoice for the following Sunday and sends it only if the total equals the approved to-pay amount, then moves the deal to Invoice Sent. ADHOC_INVOICE=on (default off). Probe first: `adhoc-probe-write --confirm --step invoice-preview`.
 - Ad hoc worker service (`famly-adhoc-worker`, installed and active): `run_forever` is a robust loop (drain, idle sleep 10 s, errors by type, clean SIGTERM); template `deploy/famly-adhoc-worker.service.example`, NOT installed; restart the unit after editing `.env`.
 
 - Children registry (branch children-registry, stage 1): var/children_registry.sqlite3 (CHILDREN_REGISTRY_PATH), `registry-backfill` (read-only, dry run unless --confirm), `registry-lookup`, `registry-stats`. Fakes only, not run live. Design: docs/registry_design.md.

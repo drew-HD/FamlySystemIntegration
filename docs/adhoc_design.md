@@ -149,3 +149,14 @@ A new ad hoc child is created with its URN only (`externalId` + URN reference); 
 HubSpot status (2026-11-25): after a booking attempt the worker sets `famly_plan_status` on the ad hoc deal: `plan_created` when booked cleanly, `needs_attention` (with `famly_plan_note` codes) when the booking was sent but needs a person. Nothing for holds or rejected bookings.
 
 Re-running a done deal (2026-11-25): the webhook never re-queues a done deal; it posts a Slack notice saying it was blocked, with the command to re-run it. A person may re-run it with `python main.py adhoc-enqueue --deal-id ID --reopen-done` (CLI only); the job is marked `reopen` and its approval warns "Manual re-run". Famly's conflict check still holds it if the sessions are already booked.
+
+## Invoice after booking (Drew, 2026-12-02; branch adhoc-invoice)
+- Sent when the deal is at Approved, after the child is booked (created or found), like the deposit invoice: invoice
+  date today, due in 7 days, period from = to = the following Sunday. No second approval: the plan approval says
+  "Invoice: £X will be sent".
+- Only after a VERIFIED booking; the preview must be ONE invoice whose total is exactly `totalAfterDiscount`, else
+  nothing is sent and the job ends needs_review (other items waiting on the payer, e.g. a deposit, show up here).
+- invoice_state on the job: sending (before the request) -> sent (+ invoice id); never resent. 100% discount: none.
+- Then the deal moves Approved -> Invoice Sent (stage ids looked up by name; one PATCH; failure is a problem code).
+- Switch ADHOC_INVOICE=on (default off). Probe: `adhoc-probe-write --confirm --step invoice-preview` (books one
+  Monday on the test child, previews, deletes the booking) to confirm the booking lands on a one-Sunday invoice.

@@ -145,6 +145,40 @@ class BookingTests(Base):
         self.assertEqual(gql.calls[3][1], {"purchaseIds": ["p1"]})
         self.assertEqual(result["writeRequests"], 2)
 
+    def test_invoice_preview_runs_between_booking_and_delete_and_never_persists(self):
+        class InvoiceGql(FakeGql):
+            def __init__(self, fail=False):
+                super().__init__()
+                self.fail = fail
+
+            def execute(self, query_path, variables, operation_name):
+                if operation_name == "CreateInvoice":
+                    self.calls.append((operation_name, variables))
+                    if self.fail:
+                        raise RuntimeError("boom")
+                    return {"data": {"finance": {"invoices": {"create": {"invoices": [
+                        {"__typename": "InvoiceSuccess", "invoice": {"invoiceId": None, "total": 75}}]}}}}}
+                return super().execute(query_path, variables, operation_name)
+
+        from actions.deposit import reads as deposit_reads
+        for fail in (False, True):
+            with self.subTest(fail=fail):
+                gql, out = InvoiceGql(fail), []
+                with tempfile.TemporaryDirectory() as tmp:
+                    store = Path(tmp) / "t.json"
+                    store.write_text(json.dumps({"HDCW": HDCW}))
+                    with mock.patch.object(writer.catalogue, "load_sites", lambda: {"HDCW": {"institutionId": INST}}), \
+                            mock.patch.object(deposit_reads, "the_bill_payer", lambda pub, inst, child: ("bp-1", None)):
+                        result = writer.run(True, ["invoice-preview"], "HDCW", FakeRest(), gql, out.append,
+                                            today=TODAY, store_path=store, public=object())
+                self.assertEqual(gql.ops(), ["GetSessionsAndProducts", "GetAdHocPurchaseSessionsConflicts",
+                                             "UpsertPurchase", "CreateInvoice", "DeletePurchase"])
+                variables = gql.calls[3][1]
+                self.assertEqual((variables["mode"], variables["notify"], variables["range"]),
+                                 ("Preview", False, {"from": "2026-11-29", "to": "2026-11-29"}))
+                self.assertEqual(result["writeRequests"], 2)            # the preview is not a write
+                self.assertTrue(any(("total=75" in line) != fail for line in out))
+
     def test_a_dirty_preview_or_a_blocked_session_stops_before_any_write(self):
         for preview in ({"newPurchaseConflictMessages": [{"severity": "ERROR"}]},
                         {"unbookableSessions": [{"sessionId": "s-morning", "conflictKind": "ALREADY_BOOKED"}]},

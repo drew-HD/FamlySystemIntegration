@@ -14,6 +14,10 @@ it only ever touches the three AATest children from create-test-children. Steps 
   join-dates  (registry stage 4) on the --booking-site test child: the onboarding JOIN dates write exactly as the
             worker sends it (actions/onboard/join_writes.py: start moved 7 days EARLIER, an explicit end date via
             endInfo with reason "Other" unless --reason-id), read back, then the original dates are restored.
+  invoice-preview  (ad hoc invoice) the booking cycle on the --booking-site test child, and between the booking and
+            its delete an invoice PREVIEW (Famly saves nothing, nobody is notified) for the child's one bill payer,
+            dated today with the period the following Sunday, exactly as the worker previews it. Prints the preview
+            total next to the booked price, so we can see that the ad hoc booking lands on that invoice.
   untag     (registry stage 4) on the --booking-site test child: make sure the Ad Hoc Only tag is on, remove it with
             the worker's JoinWriter.untag (POST /v2/tags/<id>/unassign), read back, then assign it again.
 
@@ -43,7 +47,8 @@ END_DATE_OP, UPSERT_OP, DELETE_OP = "EditChildActiveDates", "UpsertPurchase", "D
 
 MAX_WRITES = 12
 TAG_TITLE = "Ad Hoc Only"
-STEPS = ("end-date", "tag", "booking", "create-variants", "left-booking", "discount", "join-dates", "untag")
+STEPS = ("end-date", "tag", "booking", "create-variants", "left-booking", "discount", "join-dates", "untag",
+         "invoice-preview")
 VARIANTS = {"HDCW_NOEND": "no end date at all", "HDCW_LEFT": "enrolment already ended (2026-06-30)"}
 LEFT_END = "2026-06-30"
 SESSION_TITLE = "Morning"            # the plain ad hoc session; the "(F) ..." variants carry no ad hoc price
@@ -244,7 +249,7 @@ def build_purchase(child_id: str, session_body: dict, group_id: str, day: date,
 
 
 def step_booking(w: Writer, site: str, child_id: str, out, today: date, discount: str = "0",
-                 pricing_site: str | None = None) -> None:
+                 pricing_site: str | None = None, between: Callable | None = None) -> None:
     day = reads.first_monday_after(today)
     child = w.summary(child_id)["child"]
     birthday = date.fromisoformat(str(child.get("birthday"))[:10])
@@ -270,6 +275,11 @@ def step_booking(w: Writer, site: str, child_id: str, out, today: date, discount
     out(f"  {site}: response: {json.dumps(body.get('data'))[:500]}")
     if not ids:
         raise WriteRefused("no purchase id in the response; CHECK THE TEST CHILD'S BOOKINGS BY HAND")
+    if between is not None:
+        try:
+            between(purchase)
+        except Exception as exc:  # noqa: BLE001 - the delete below must still run
+            out(f"  {site}: invoice preview ERROR {type(exc).__name__}")
     try:
         deleted = w.delete(child_id, ids)
         out(f"  {site}: DeletePurchase response: {json.dumps(deleted.get('data'))[:300]}")
@@ -362,6 +372,33 @@ def step_untag(w: "Writer", site: str, child_id: str, out) -> None:
         out(f"  {site}: tag assigned again (restored); present = {tag_id in again}")
 
 
+def invoice_preview(w: Writer, site: str, child_id: str, out, today: date):
+    """The `between` callback for the invoice-preview step: preview only (MODE Preview saves nothing)."""
+    from actions.deposit import famly as deposit_famly
+    from actions.deposit import reads as deposit_reads
+    from actions.deposit.writes import following_sunday
+
+    entry = catalogue.load_sites().get(site)
+    institution_id = entry.get("institutionId") if isinstance(entry, dict) else None
+
+    def run(purchase: dict) -> None:
+        if not institution_id or w.public is None:
+            out(f"  {site}: invoice preview SKIPPED (site id or public client missing)")
+            return
+        payer_id, code = deposit_reads.the_bill_payer(w.public, institution_id, child_id)
+        if code:
+            out(f"  {site}: invoice preview SKIPPED ({code})")
+            return
+        day = following_sunday(today).isoformat()
+        rows = deposit_famly.preview_invoice(w.gql, payer_id, today.isoformat(),
+                                             (today + timedelta(days=7)).isoformat(), day, day)
+        booked = purchase["sessionBookings"][0]["bookedPrice"]
+        out(f"  {site}: invoice PREVIEW for bill payer {payer_id} period {day}..{day}: "
+            + "; ".join(f"ok={r['ok']} total={r['total']} errors={r['errors']}" for r in rows)
+            + f" (booked price {booked}, discountAmount {purchase['discountAmount']})")
+    return run
+
+
 def variant_payload(label: str, site_id: str, group_id: str) -> dict:
     """A test child like create-test-children makes, but HDCW_NOEND has NO lastDay and HDCW_LEFT has a past one."""
     payload = seed.make_child_input(label.replace("_", "-"), site_id, group_id)
@@ -450,7 +487,7 @@ def run(confirm: bool, steps: list[str], booking_site: str, rest, gql, out: Call
         if step == "left-booking":
             targets = {"HDCW_LEFT": w.children.get("HDCW_LEFT")}
         else:
-            one_child = ("booking", "discount", "join-dates", "untag")
+            one_child = ("booking", "discount", "join-dates", "untag", "invoice-preview")
             targets = {booking_site: children.get(booking_site)} if step in one_child else children
         for site, child_id in targets.items():
             if not child_id:
@@ -468,6 +505,10 @@ def run(confirm: bool, steps: list[str], booking_site: str, rest, gql, out: Call
                     step_join_dates(w, site, child_id, out, reason_id)
                 elif step == "untag":
                     step_untag(w, site, child_id, out)
+                elif step == "invoice-preview":
+                    day0 = today or date.today()
+                    step_booking(w, site, child_id, out, day0,
+                                 between=invoice_preview(w, site, child_id, out, day0))
                 elif step == "discount":
                     step_booking(w, site, child_id, out, today or date.today(), discount=discount)
                 else:
