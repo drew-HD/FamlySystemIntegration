@@ -37,6 +37,7 @@ from actions.adhoc_probe import cli_write as adhoc_probe_write
 from actions.billing_setup import cli as billing_setup_backfill
 from actions.plan_update import cli as plan_update
 from actions.plan_update import probe_cli as plan_update_probe
+from actions.famly_webhook import cli as famly_webhook_summary
 from actions.deposit import cli_probe as deposit_probe
 from actions.deposit.cli import Backfill as deposit_backfill
 from actions.deposit.cli import Enqueue as deposit_enqueue
@@ -96,6 +97,7 @@ ACTIONS = [
     reference_refresh,
     pull_roster,
     billing_setup_backfill,
+    famly_webhook_summary,
     contact_lookup,
     onboard_dry_run,
     onboard_enqueue,
