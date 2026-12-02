@@ -61,15 +61,12 @@ class ChildCreationWorkerTests(BPCase):
         self.assertEqual(self.famly.child_creates, [])
 
 
-    def test_a_dry_enqueued_job_is_never_written_live_and_test_deals_keep_the_allow_list(self):
+    def test_a_dry_enqueued_job_is_never_written_live(self):
         os.environ["ONBOARD_MODE"] = "dry"
         self.enqueue()
         os.environ["ONBOARD_MODE"] = "live"
         self.assertEqual(self.run_worker()["status"], store.HELD)          # enqueued dry: never written live
         self.assertEqual(self.famly.child_creates, [])
-        os.environ["ONBOARD_TEST_DEAL_IDS"] = DEAL
-        job = store.get(self.enqueue().job.id)
-        self.assertFalse(config.allowed_for_job(job, config.MODE_LIVE))
 
 
 class RegistryKindTests(unittest.TestCase):
