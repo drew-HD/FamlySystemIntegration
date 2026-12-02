@@ -292,8 +292,7 @@ class RunAndWriterTests(Base):
     def test_writer_guards_and_single_attempt(self):
         session = mock.Mock()
         session.patch.return_value = mock.Mock(status_code=500, headers={})
-        session.put.return_value = mock.Mock(status_code=201, json=lambda: {})
-        session.post.return_value = mock.Mock(status_code=204)
+        session.post.side_effect = [mock.Mock(status_code=201, json=lambda: {}), mock.Mock(status_code=204)]
         writer = HubSpotDealWriter(token="t", session=session, sleep=lambda s: None)
         for bad in ({"hs_lead_status": "x"}, {}, {"firstname": " "}, {"date_of_birth": "2020-01-01"}):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
@@ -306,12 +305,13 @@ class RunAndWriterTests(Base):
             writer.add_bill_payer_label(OPS, HS_MUM, other)
         with self.assertRaises(ValueError):
             writer.remove_bill_payer_label(OPS, HS_MUM, other)
-        self.assertEqual((session.put.call_count, session.post.call_count), (0, 0))
+        self.assertEqual(session.post.call_count, 0)
         writer.add_bill_payer_label(OPS, HS_MUM, BP, keep_types=[PRIMARY, BP])
-        self.assertTrue(session.put.call_args.args[0].endswith(f"/crm/v4/objects/deal/{OPS}/associations/contact/{HS_MUM}"))
-        self.assertEqual(session.put.call_args.kwargs["json"],
-                         [{"associationCategory": "USER_DEFINED", "associationTypeId": 91},
-                          {"associationCategory": "HUBSPOT_DEFINED", "associationTypeId": 3}])
+        self.assertTrue(session.post.call_args.args[0].endswith("/crm/v4/associations/deal/contact/batch/create"))
+        self.assertEqual(session.post.call_args.kwargs["json"]["inputs"],
+                         [{"from": {"id": OPS}, "to": {"id": HS_MUM},
+                           "types": [{"associationCategory": "USER_DEFINED", "associationTypeId": 91},
+                                     {"associationCategory": "HUBSPOT_DEFINED", "associationTypeId": 3}]}])
         writer.remove_bill_payer_label(OPS, HS_DAD, BP)
         self.assertTrue(session.post.call_args.args[0].endswith("/crm/v4/associations/deal/contact/batch/labels/archive"))
         self.assertEqual(session.post.call_args.kwargs["json"]["inputs"][0]["to"], {"id": HS_DAD})

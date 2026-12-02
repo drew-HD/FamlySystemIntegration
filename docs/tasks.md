@@ -2,6 +2,7 @@
 
 | Task | Branch | Status |
 |---|---|---|
+| Famly to HubSpot sync, branch 4: Famly parental contacts -> HubSpot contact (name, email, phones, address), Bill Payer label to Famly's one payer, several payers flagged | famly-sync-contact | Built, reviewed (approve), fakes only, full suite green, pushed. Next: Drew answers the branch 4 questions in docs/overnight_2026-12-02.md, merges after branch 3, probes one contact PATCH + one label move on a test deal; FAMLY_SYNC_BILL_PAYER stays off until then. |
 | Famly <-> HubSpot sync, branch 3: Famly child -> operations deal (names, DOB, URN), `famly-sync-run` | famly-sync-child | Built, reviewed (approve), fakes only, pushed. Next: Drew answers the open questions in docs/overnight_2026-12-02.md, merges, adds the cron, FAMLY_SYNC_MODE=dry first. |
 | Famly <-> HubSpot sync, branch 2: X-Famly-Hmac check, verified events queued by id (FAMLY_SYNC_MODE), `famly-sync-status`. Branches 3-7 scheduled overnight 2026-12-02 (report docs/overnight_2026-12-02.md) | famly-sync-intake | Built, fakes only. West webhook signatures did not match its secret: Drew re-checks .env vs Famly. |
 | Famly <-> HubSpot sync, branch 1: Famly webhook probe route (shapes only, per nursery) + `famly-webhook-summary` | famly-webhook-probe | Built, fakes only. Next: Drew merges (and plan-update-step1), sets FAMLY_WEBHOOK_SECRETS, restarts famly-intake, subscribes one nursery, edits a test child + contact, runs the summary. |

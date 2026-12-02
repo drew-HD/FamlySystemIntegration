@@ -565,7 +565,7 @@ class HubSpotDealWriter(HubSpotClient):
         return {"associationCategory": str(label_type["category"]), "associationTypeId": label_type["typeId"]}
 
     def add_bill_payer_label(self, deal_id: str, contact_id: str, label_type: dict, keep_types=()) -> None:
-        """Put the Bill Payer label on the deal -> contact link (the Famly contact sync only): ONE PUT, never retried.
+        """Put the Bill Payer label on the deal -> contact link (the Famly contact sync only): ONE POST, never retried.
         `keep_types` are the link's other labels as read ({typeId, category}), sent again so none is lost whether
         HubSpot adds or replaces. Never creates a link the caller has not read (the contact must be on the deal).
 
@@ -578,8 +578,11 @@ class HubSpotDealWriter(HubSpotClient):
             if isinstance(item, dict) and isinstance(item.get("typeId"), int) and item.get("category") \
                     and item["typeId"] != label_type["typeId"]:
                 types.append({"associationCategory": str(item["category"]), "associationTypeId": item["typeId"]})
-        self._call("PUT", f"/crm/v4/objects/deal/{deal_id}/associations/contact/{contact_id}",
-                   json_body=types, attempts=1, ok_statuses=(200, 201))
+        # POST batch/create (not the single-pair PUT: no PUT outside the plan modules, tests/test_plan_estimate.py).
+        self._call("POST", "/crm/v4/associations/deal/contact/batch/create",
+                   json_body={"inputs": [{"from": {"id": str(deal_id)}, "to": {"id": str(contact_id)},
+                                          "types": types}]},
+                   attempts=1, ok_statuses=(200, 201))
 
     def remove_bill_payer_label(self, deal_id: str, contact_id: str, label_type: dict) -> None:
         """Take ONLY the Bill Payer label off the deal -> contact link (the link and its other labels stay): ONE
