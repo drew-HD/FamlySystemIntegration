@@ -35,6 +35,8 @@ Add new entries as one or two lines. When this file passes 8 KB, move the oldest
 
 - child_creation (branch child-creation, fakes only): webhook action `child_creation` / `child-creation-enqueue --deal-id` queues an onboarding job (source child_creation) for any pipeline or stage: child, contacts, bill payer only; no allow-list; registry match = same-child question ("same" = hold, nothing created). One bill payer per child (several labelled: existing Famly payer wins, else oldest complete contact) and every parent contact an invoice recipient (onboarding and ad hoc).
 
+- Famly webhook probe (branch famly-webhook-probe, fakes only): `POST /famly/webhook/<site>` records shapes only; `famly-webhook-summary`. Step 1 of the Famly <-> HubSpot sync (docs/plans/famly-hubspot-sync.md).
+
 ## .env switches (names only; values live in .env)
 - COMMIT_ENABLED (master switch for Approve commits; dev false) and COMMIT_ALLOWED_CHILD_IDS (allow-list, `*` = all).
 - QUEUE_MODE off | dry_run | auto (unset = dry_run), QUEUE_AUTO_COMMIT on | off (default off: every queued plan waits for Slack Approve; QUEUE_ALLOWED_INSTITUTIONS removed 2026-11-27).
@@ -43,6 +45,7 @@ Add new entries as one or two lines. When this file passes 8 KB, move the oldest
 - ONBOARD_JOIN on | off (default off; registry stage 4), ONBOARD_JOIN_LEAVING_REASON_ID (optional, only if the probe shows Famly needs one). CHILDREN_REGISTRY_PATH must reach the web process and the onboard worker.
 - BILL_PAYER_AUTO_INVOICING on | off (default off): automatic invoicing after the onboarding and ad hoc bill payer stage.
 - PLAN_FLAG_LEGACY_WRITE (default on; `off` stops writing famly_plan_uploaded), ONBOARD_SCOPE_LEAVE_AFTER (default 2026-01-01).
+- FAMLY_WEBHOOK_SECRETS `site=secret,...` (one Famly webhook per nursery; unknown site = 404).
 - REFERENCE_DIR (outside the repo, shared by web, workers and cron), PREVIEW_STORE_PATH, ONBOARD_STORE_PATH.
 - Secrets (never print): FAMLY_ACCESS_TOKEN, HUBSPOT_TOKEN, SLACK_BOT_TOKEN, SLACK_SIGNING_SECRET, INTAKE_SHARED_SECRET.
 

@@ -25,6 +25,7 @@ from actions.adhoc import approval as adhoc_approval
 from actions.onboard import approval as onboard_approval
 from actions.onboard import web as onboard_web
 from actions.child_creation import web as child_creation_web
+from actions.famly_webhook import web as famly_webhook_web
 from actions.adhoc import web as adhoc_web
 from actions.deposit import approval as deposit_approval
 from actions.deposit import web as deposit_web
@@ -100,3 +101,8 @@ def handle_slack_submission(
 def action_names() -> list[str]:
     """Registered action names, sorted -- used in the 400 for a bad action."""
     return sorted(ACTIONS)
+
+
+def handle_famly_webhook(site: str, headers: dict, raw: bytes) -> int:
+    """Famly webhook for one nursery site (probe: records shapes only). Returns the HTTP status."""
+    return famly_webhook_web.handle(site, headers, raw)

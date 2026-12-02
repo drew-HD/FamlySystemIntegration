@@ -44,6 +44,8 @@ Routes:
     GET  /health              unauthenticated liveness check
     POST /intake              shared-secret auth, dispatches by `action`
     POST /slack/interactivity Slack-signature auth; Approve commits a plan
+    POST /famly/webhook/<site> Famly webhook per nursery (FAMLY_WEBHOOK_SECRETS);
+                           probe only: records shapes in reports/, no writes
 """
 
 import hmac
@@ -206,6 +208,14 @@ def intake():
 
     body, status = _dispatch(action, handler, payload)
     return jsonify(body), status
+
+
+@app.post("/famly/webhook/<site>")
+def famly_webhook(site):
+    """Famly webhook for one nursery. The raw body is read first (a signature is over the bytes)."""
+    raw_body = request.get_data()
+    status = web_registry.handle_famly_webhook(site, dict(request.headers), raw_body)
+    return ("", 200) if status == 200 else (jsonify({"error": "not found"}), status)
 
 
 @app.post("/slack/interactivity")
