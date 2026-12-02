@@ -469,8 +469,8 @@ class HubSpotDealWriter(HubSpotClient):
 
     def write_funding_start(self, deal_id: str, value: str) -> None:
         """PATCH `funding_start_date` to an ISO date (YYYY-MM-DD): ONE request, never retried here.
-        Called only by `hubspot-nightly-check`, to move funding that starts before the child's start date to the
-        start date (Drew, 2026-12-01). Not in WRITABLE_DEAL_PROPERTIES: no other writer may send it.
+        Called only by the one-off `hubspot-funding-start-revert`, to put back the funding starts the 2026-12-02
+        nightly check moved (Drew, 2026-12-02). Not in WRITABLE_DEAL_PROPERTIES: no other writer may send it.
 
         Raises:
             ValueError: the value is not an ISO date (nothing sent).
