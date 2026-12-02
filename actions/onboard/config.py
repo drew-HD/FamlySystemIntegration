@@ -106,7 +106,8 @@ def allowed_for_job(job, mode: str) -> bool:
         return True
     if getattr(job, "source", None) == CHILD_CREATION_SOURCE:
         # The `child_creation` action (Drew, 2026-12-02): no deal allow-list; live mode and Gate A only.
-        return mode == MODE_LIVE and job.mode == MODE_LIVE
+        # Test deals stay on the allow-list, as for a file job.
+        return mode == MODE_LIVE and job.mode == MODE_LIVE and deal_id not in test_deal_ids()
     return (
         mode == MODE_LIVE
         and job.mode == MODE_LIVE

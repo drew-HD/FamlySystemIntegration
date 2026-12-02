@@ -61,6 +61,64 @@ class ChildCreationWorkerTests(BPCase):
         self.assertEqual(self.famly.child_creates, [])
 
 
+    def test_a_dry_enqueued_job_is_never_written_live_and_test_deals_keep_the_allow_list(self):
+        os.environ["ONBOARD_MODE"] = "dry"
+        self.enqueue()
+        os.environ["ONBOARD_MODE"] = "live"
+        self.assertEqual(self.run_worker()["status"], store.HELD)          # enqueued dry: never written live
+        self.assertEqual(self.famly.child_creates, [])
+        os.environ["ONBOARD_TEST_DEAL_IDS"] = DEAL
+        job = store.get(self.enqueue().job.id)
+        self.assertFalse(config.allowed_for_job(job, config.MODE_LIVE))
+
+
+class RegistryKindTests(unittest.TestCase):
+    def test_an_ad_hoc_pipeline_deal_records_an_adhoc_child(self):
+        from actions.onboard import worker
+        self.assertEqual(worker._registry_kind({"stage": {"pipeline": " Ad  Hoc "}}), "adhoc")
+        self.assertEqual(worker._registry_kind({"stage": {"pipeline": "Operations"}}), "operations")
+        self.assertEqual(worker._registry_kind({}), "operations")
+
+
+class AdhocRecipientStageTests(unittest.TestCase):
+    """actions/adhoc/new_child.recipient_stage: every parent the plan lists, bill payer first, each on its own."""
+
+    def run_stage(self, section, codes):
+        from actions.adhoc import new_child
+        from actions.onboard import bill_payer_writes as bpw
+        contacts = [links.DealContact("c1", "a@x.org", True), links.DealContact("c2", "b@x.org", False)]
+        sent = []
+
+        def fake_link(*, public, contact_id, payer_id, read, lookup):
+            sent.append(contact_id)
+            code = codes.get(contact_id, bpw.RECIPIENT_LINKED)
+            if code == "boom":
+                raise RuntimeError("x")
+            return bpw.LinkResult(code, sent=True)
+        payer_result = bpw.StageResult("bill_payer_created", "bp1")
+        plan = {"siteId": "s1", "billPayer": section}
+        with mock.patch.object(bpw, "link_recipient", side_effect=fake_link):
+            out = new_child.recipient_stage(None, None, plan, contacts, {"c1": "f1", "c2": "f2"}, payer_result,
+                                            lambda _s: None)
+        return out, sent
+
+    def test_every_listed_parent_is_linked_and_one_failure_does_not_stop_the_next(self):
+        section = {"recipient": "will_add", "recipients": [
+            {"hubspotContactId": "c1", "state": "will_add"}, {"hubspotContactId": "c2", "state": "will_add"}]}
+        (results, problem), sent = self.run_stage(section, {"f1": "boom"})
+        self.assertEqual(sent, ["f1", "f2"])                                # bill payer first, each once
+        self.assertEqual(results, [("c1", "bill_payer_recipient_unconfirmed"), ("c2", "bill_payer_recipient_linked")])
+        self.assertTrue(problem)
+        section["recipients"][1]["state"] = "already_linked"
+        (results, problem), sent = self.run_stage(section, {})
+        self.assertEqual((sent, problem), (["f1"], False))                 # already linked: nothing sent
+
+    def test_a_plan_approved_before_recipients_existed_links_only_the_bill_payer(self):
+        (results, problem), sent = self.run_stage({"recipient": "will_add"}, {})
+        self.assertEqual((sent, results, problem), (["f1"], [("c1", "bill_payer_recipient_linked")], False))
+        self.assertEqual(self.run_stage({"recipient": "already_linked"}, {})[1], [])
+
+
 class CreateOnlyRegistryTests(unittest.TestCase):
     def setUp(self):
         env = mock.patch.dict(os.environ, {"ONBOARD_JOIN": "on"})
