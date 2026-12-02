@@ -31,6 +31,7 @@ from actions.deposit import web as deposit_web
 from actions.plan_write import approval as plan_write_approval
 from integrations import slack as _slack
 from actions.plan_write import web as plan_write_web
+from actions.plan_update import web as plan_update_web
 from actions.queue_timeline import web as queue_timeline_web
 from actions.urn_lookup import web as urn_lookup_web  # TEMPORARY -- see its module docstring
 
@@ -39,6 +40,7 @@ ACTIONS = {
     plan_write_web.ACTION_NAME: plan_write_web.handle,
     plan_status_web.ACTION_NAME: plan_status_web.handle,
     additional_plan_web.ACTION_NAME: additional_plan_web.handle,
+    plan_update_web.ACTION_NAME: plan_update_web.handle,  # preview only; PLAN_UPDATE_MODE default off
     create_timeline_web.ACTION_NAME: create_timeline_web.handle,
     queue_timeline_web.ACTION_NAME: queue_timeline_web.handle,
     urn_lookup_web.ACTION_NAME: urn_lookup_web.handle,  # TEMPORARY backfill utility

@@ -124,6 +124,10 @@ def _part(node: dict) -> dict:
     }
 
 
+# Public name for the plan-part mapping (actions/plan_update/editor.py builds its save body with it).
+part_body = _part
+
+
 def build_preview_body(plan, today=None) -> dict:
     """`{"plan": {...}}` for previewing an existing plan, mapped straight from what the list call
     returned (`plan.raw`). Raises PreviewBuildError, sending nothing, when an id is missing."""
