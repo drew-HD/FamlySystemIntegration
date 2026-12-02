@@ -4,6 +4,7 @@ import base64
 import hashlib
 import hmac
 import json
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -15,7 +16,7 @@ from actions.famly_webhook import probe
 SECRET = "city-webhook-secret"
 CHILD = "11111111-2222-3333-4444-555555555555"
 BODY = {
-    "type": "child.updated",
+    "eventId": "99999999-8888-7777-6666-555555555555", "objectType": "Child", "operation": "Updated",
     "data": {"childId": CHILD, "firstName": "Alice", "lastName": "Smith", "birthday": "2023-04-05",
              "nationalId": "AB123456", "paid": "yes",
              "contacts": [{"contactId": "66666666-7777-8888-9999-000000000000",
@@ -34,9 +35,15 @@ class ProbeRouteTests(unittest.TestCase):
         self.client = server.app.test_client()
         self.raw = json.dumps(BODY).encode()
 
-    def post(self, site="city", headers=None):
-        return self.client.post(f"/famly/webhook/{site}", data=self.raw,
-                                headers={"Content-Type": "application/json", **(headers or {})})
+    def sig(self, raw=None, secret=SECRET):
+        return hmac.new(secret.encode(), self.raw if raw is None else raw, hashlib.sha256).hexdigest()
+
+    def post(self, site="city", headers=None, raw=None, signed=True):
+        raw = self.raw if raw is None else raw
+        send = {"Content-Type": "application/json", **(headers or {})}
+        if signed and not any(k.lower() == "x-famly-hmac" for k in send):
+            send["X-Famly-Hmac"] = self.sig(raw)
+        return self.client.post(f"/famly/webhook/{site}", data=raw, headers=send)
 
     def lines(self):
         return [json.loads(t) for f in self.tmp.glob("*.jsonl") for t in f.read_text().splitlines()]
@@ -46,17 +53,16 @@ class ProbeRouteTests(unittest.TestCase):
         self.assertEqual(self.lines(), [])
 
     def test_known_site_200_and_records_ids_event_and_paths_only(self):
-        sig = hmac.new(SECRET.encode(), self.raw, hashlib.sha256).hexdigest()
         with self.assertLogs("actions.famly_webhook.web", level="INFO") as logs:
-            self.assertEqual(self.post(headers={"X-Famly-Signature": f"sha256={sig}"}).status_code, 200)
+            self.assertEqual(self.post().status_code, 200)
         (line,) = self.lines()
         self.assertEqual(line["site"], "city")
-        self.assertEqual(line["event"], "child.updated")
+        self.assertEqual(line["event"], "Child.Updated")
         self.assertEqual(line["ids"]["data.childId"], CHILD)
         self.assertIn("data.contacts[].contactId", line["ids"])
         self.assertNotIn("data.nationalId", line["ids"])  # not UUID/number shaped
         self.assertIn("data.firstName:string", line["paths"])
-        self.assertEqual(line["signature"], {"scheme": "hmac_sha256_hex", "header": "X-Famly-Signature"})
+        self.assertEqual(line["signature"], {"scheme": "hmac_sha256_hex", "header": "X-Famly-Hmac"})
         dump = json.dumps(line) + "\n".join(logs.output)
         for value in PII:
             self.assertNotIn(value, dump)
@@ -64,6 +70,62 @@ class ProbeRouteTests(unittest.TestCase):
     def test_record_failure_still_returns_200(self):
         with mock.patch.object(probe, "write", side_effect=OSError("disk")):
             self.assertEqual(self.post().status_code, 200)
+
+
+class SyncQueueTests(ProbeRouteTests):
+    def setUp(self):
+        super().setUp()
+        self.db = self.tmp / "sync.sqlite3"
+        p = mock.patch.dict("os.environ", {"FAMLY_SYNC_STORE_PATH": str(self.db), "FAMLY_SYNC_MODE": "dry"})
+        p.start()
+        self.addCleanup(p.stop)
+
+    def rows(self):
+        if not self.db.exists():
+            return []
+        with sqlite3.connect(self.db) as conn:
+            return conn.execute("SELECT event_id, site, object_type, operation, child_id, contact_id, status"
+                                " FROM famly_events").fetchall()
+
+    def test_bad_or_missing_signature_is_401_and_not_queued(self):
+        self.assertEqual(self.post(signed=False).status_code, 401)
+        self.assertEqual(self.post(headers={"X-Famly-Hmac": self.sig(secret="other")}).status_code, 401)
+        self.assertEqual(self.post(site="west").status_code, 401)  # signed with City's secret
+        self.assertEqual(self.rows(), [])
+        self.assertEqual(len(self.lines()), 3)  # still recorded as shapes
+
+    def test_verified_event_queued_once_with_ids_only(self):
+        self.assertEqual(self.post(headers={"x-famly-hmac": self.sig().upper()}).status_code, 200)
+        self.assertEqual(self.post().status_code, 200)  # Famly resend: same eventId
+        self.assertEqual(self.rows(), [(BODY["eventId"], "city", "Child", "Updated", CHILD,
+                                        None, "queued")])  # contactId only read at data.contactId
+        with sqlite3.connect(self.db) as conn:
+            dump = "\n".join(conn.iterdump())
+        for value in PII:
+            self.assertNotIn(value, dump)
+
+    def test_off_mode_records_but_does_not_queue(self):
+        with mock.patch.dict("os.environ", {"FAMLY_SYNC_MODE": "off"}):
+            self.assertEqual(self.post().status_code, 200)
+        with mock.patch.dict("os.environ", {"FAMLY_SYNC_MODE": "bogus"}):
+            self.assertEqual(self.post().status_code, 200)
+        self.assertEqual(self.rows(), [])
+
+    def test_no_event_id_uses_body_hash_and_queue_failure_is_500(self):
+        raw = b'{"objectType":"Contact","operation":"Created","data":{"contactId":"12"}}'
+        self.assertEqual(self.post(raw=raw).status_code, 200)
+        (row,) = self.rows()
+        self.assertTrue(row[0].startswith("sha256:"))
+        self.assertEqual(self.post(raw=b"[1]").status_code, 400)
+        with mock.patch("actions.famly_webhook.store.enqueue", side_effect=sqlite3.OperationalError("locked")):
+            self.assertEqual(self.post().status_code, 500)
+
+    def test_status_command_counts(self):
+        self.post()
+        from actions.famly_webhook import cli_status
+        out = cli_status.handle(None)
+        self.assertEqual(out["mode"], "dry")
+        self.assertEqual(out["events"], {"queued": {"city.Child.Updated": 1}})
 
 
 class SignatureTests(unittest.TestCase):
