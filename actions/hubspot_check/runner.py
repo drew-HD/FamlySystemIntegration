@@ -157,11 +157,11 @@ def _funding_start_changed_since(history: dict, plan_at, start_now) -> bool:
         return False
     entries = history["funding_start_date"]
     start_entries = history.get("actual_start_date_1", [])
-    start_then_raw = _value_at(start_entries, plan_at) if start_entries else None
+    start_then_raw = _value_at(start_entries, plan_at) if start_entries else ""
     try:
         f_now = derive.parse_hubspot_date(entries[0][1])
         f_then = derive.parse_hubspot_date(_value_at(entries, plan_at))
-        start_then = derive.parse_hubspot_date(start_then_raw) if start_then_raw is not None else start_now
+        start_then = derive.parse_hubspot_date(start_then_raw) if start_then_raw else start_now
     except ValueError:
         return True
     return effective_funding_start(f_now, start_now) != effective_funding_start(f_then, start_then)

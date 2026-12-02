@@ -396,7 +396,7 @@ WRITABLE_DEAL_PROPERTIES = frozenset(
 # the `hubspot-set-plan-uploaded` command calls, may write it.
 PLAN_UPLOADED_PROPERTY = "famly_plan_uploaded"
 
-# Moved to the child's start date by hubspot-nightly-check only (HubSpotDealWriter.write_funding_start); NOT in
+# Written only by the one-off hubspot-funding-start-revert (HubSpotDealWriter.write_funding_start); NOT in
 # WRITABLE_DEAL_PROPERTIES.
 FUNDING_START_PROPERTY = "funding_start_date"
 

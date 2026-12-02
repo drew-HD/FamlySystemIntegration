@@ -85,6 +85,15 @@ class RevertTests(unittest.TestCase):
         self.assertEqual(writer.writes, [("epoch", "2024-09-01")])
         self.assertNotIn("late", rows)
 
+    def test_start_date_changed_since_the_run_still_matches_the_start_at_run_time(self):
+        history = moved()
+        history["actual_start_date_1"] = h(("2026-12-02T10:00:00Z", "2025-02-03"), (OLD, "2025-01-06"))
+        hub = FakeHubSpot([funded("s", actual_start_date_1="2025-02-03", funding_start_date="2025-01-06")],
+                          {"s": history})
+        writer = FakeWriter()
+        self.run_revert(hub, confirm=True, writer=writer)
+        self.assertEqual(writer.writes, [("s", "2024-09-01")])
+
     def test_closed_deals_are_not_read(self):
         hub = FakeHubSpot([funded("gone", stage="left")], {"gone": moved()})
         writer = FakeWriter()

@@ -166,6 +166,16 @@ class HubSpotCheckTests(unittest.TestCase):
                           history)
         self.assertEqual(self.codes(hub), {(runner.DATES_CHANGED, "x"), (runner.START_CHANGED, "x")})
 
+    def test_start_with_no_history_before_the_plan_uses_todays_start(self):
+        status = h((PLAN_AT, "plan_created"))
+        history = {"y": {"famly_plan_status": status,
+                         "actual_start_date_1": h(("2026-11-20T09:00:00Z", "2025-01-06")),   # set after the plan
+                         "funding_start_date": h(("2026-11-20T09:00:00Z", "2024-11-01"),
+                                                 ("2025-01-01T09:00:00Z", "2024-12-01"))}}
+        hub = FakeHubSpot([funded("y", famly_plan_status="plan_created", funding_start_date="2024-11-01")],
+                          history)
+        self.assertNotIn((runner.DATES_CHANGED, "y"), self.codes(hub))
+
     def test_the_writer_sends_only_funding_start_date_once(self):
         from core.hubspot import HubSpotDealWriter
         writer = HubSpotDealWriter.__new__(HubSpotDealWriter)

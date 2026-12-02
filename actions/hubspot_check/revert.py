@@ -42,9 +42,16 @@ def _date(value):
 def plan_for(deal: dict, history: dict) -> tuple[str, str, str] | None:
     """(status, current ISO, restore ISO) for a deal our fix moved, or None when the fix did not touch it."""
     entries = history.get("funding_start_date", [])          # newest first
-    start = _date(deal.get("actual_start_date_1"))
+    start_entries = history.get("actual_start_date_1", [])
+    start_now = _date(deal.get("actual_start_date_1"))
+
+    def start_at(stamp):                                     # the child's start date when the nightly run wrote
+        raw = runner._value_at(start_entries, stamp) if start_entries else ""
+        return _date(raw) if raw else start_now
+
     ours = next((i for i, (stamp, value) in enumerate(entries)
-                 if WINDOW[0] <= stamp <= WINDOW[1] and start is not None and _date(value) == start), None)
+                 if WINDOW[0] <= stamp <= WINDOW[1] and start_at(stamp) is not None
+                 and _date(value) == start_at(stamp)), None)
     if ours is None:
         return None
     moved_to = _date(entries[ours][1])
