@@ -131,6 +131,7 @@ _STATIC: dict[str, tuple[str, str]] = {
     "bill_payer_scan_failed": (NOT_DONE, "Famly's bill payers could not be read, so none was created or linked. Run the job again later."),
     "bill_payer_differs": (CHECK, "The bill payer already in Famly has different details from HubSpot (the fields are in the codes below). Nothing was changed. Check the bill payer in Famly."),
     "bill_payer_chosen": (CHECK, "More than one contact has the Bill Payer label, so one was chosen as the bill payer (one already a bill payer in Famly, else the oldest contact with an email and full name). The others are invoice recipients."),
+    "bill_payer_assumed": (CHECK, "No contact has the Bill Payer label, so one was picked as the bill payer (the oldest contact with an email and full name). The others are invoice recipients."),
     "start_date_from_first_session": (CHECK, "The deal has no start date, so the child's start date is the deal's first ad hoc session date."),
     "registry_same_child_exists": (NOT_DONE, "A person said this child is already in Famly (the registry same-child question), so nothing was created. Check the child in Famly."),
     "contact_outcomes": (INFO, ""),

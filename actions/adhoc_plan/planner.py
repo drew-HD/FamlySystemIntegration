@@ -363,21 +363,8 @@ def build_plan(deal: dict, stage: str | None, contacts, index, deps: Deps, today
     return plan
 
 
-BILL_PAYER_ASSUMED = "bill_payer_assumed"
-
-
-def assume_bill_payer(contacts) -> bool:
-    """Ad hoc only (Drew, 2026-12-02): when NO contact carries the Bill Payer label, one is picked (it does not matter
-    which): the lowest-id contact with an email and a first and last name, else the lowest id. Deterministic, so the
-    worker's write-time re-read picks the same contact as the approved plan. Returns True when one was picked."""
-    if not contacts or any(c.is_bill_payer for c in contacts):
-        return False
-    ordered = sorted(contacts, key=lambda c: links.id_sort_key(c.hubspot_id))
-    complete = [c for c in ordered if str(c.email or "").strip() and c.has_first_and_last_name]
-    chosen = (complete or ordered)[0]
-    for contact in contacts:
-        contact.is_bill_payer = contact is chosen
-    return True
+BILL_PAYER_ASSUMED = links.BILL_PAYER_ASSUMED
+assume_bill_payer = links.assume_bill_payer     # shared with onboarding
 
 
 def _contacts_section(plan: dict, contacts, deps: Deps) -> None:

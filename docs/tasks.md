@@ -2,6 +2,7 @@
 
 | Task | Branch | Status |
 |---|---|---|
+| Onboarding: no Bill Payer label picks one contact (same rule as ad hoc), for all onboarding jobs incl. child_creation | onboard-assume-bill-payer | Built, fakes only. Next: merge, restart famly-onboard-worker, re-enqueue 65739697525. |
 | `child_creation` webhook action (child, contacts, bill payer for any pipeline/stage, e.g. old ad hoc deal 65739697525) + one bill payer per child with every parent as invoice recipient | child-creation, child-creation-followups | Merged (no allow-list at all, Drew 2026-12-02), pulled in prod. Next: run `child-creation-enqueue --deal-id 65739697525` in prod and approve Gate A; HubSpot workflow webhook `child_creation`. |
 | Ad hoc invoice after booking (like deposits: following Sunday, preview must equal the approved total, never resent; plan approval covers it) + deal to Invoice Sent | adhoc-invoice, adhoc-invoice-period | Done: merged (1018352); City probe 2026-12-02 previewed £86 = the £75 booking + an older £11 item on the test payer (period correct). Last step: Drew sets ADHOC_INVOICE=on in prod .env and restarts famly-adhoc-worker; watch the first real deal. |
 | Ad hoc: no Bill Payer label → pick one contact; `adhoc-invoice-send` for done jobs without an invoice (deal 68863200157) | adhoc-sole-bill-payer | Merged, reviewed (approve; minors fixed). Next: Drew restarts famly-adhoc-worker; `adhoc-invoice-send --deal-id 68863200157` dry run then --confirm (approval). |

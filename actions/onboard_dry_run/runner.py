@@ -574,6 +574,8 @@ class DryRun:
                       else None)
             links.choose_bill_payer(deal_contacts, {p.email for p in payers or []})
             warnings.append(links.BILL_PAYER_CHOSEN)
+        elif links.assume_bill_payer(deal_contacts):
+            warnings.append(links.BILL_PAYER_ASSUMED)      # no label: one contact picked (Drew, 2026-12-02)
 
         bill_payers = sum(1 for c in deal_contacts if c.is_bill_payer)
         if bill_payers != 1:
