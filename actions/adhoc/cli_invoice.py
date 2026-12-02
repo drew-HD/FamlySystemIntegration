@@ -8,7 +8,7 @@ import argparse
 import logging
 from datetime import date, timedelta
 
-from . import invoice, store
+from . import config, deal_writeback, invoice, store
 
 logger = logging.getLogger(__name__)
 
@@ -26,7 +26,6 @@ def _clients():
     from core.client import GraphQLClient
     from core.hubspot import HubSpotDealWriter
 
-    from . import deal_writeback
     gql = GraphQLClient()
     return gql, _public_client(), invoice.InvoiceWriter(gql), deal_writeback.DealWriter(HubSpotDealWriter())
 
@@ -41,6 +40,8 @@ def run(deal_id: str, confirm: bool, *, gql, public, writer, deal_writer, today:
     if job.invoice_state is not None:
         return {**out, "result": "refused_invoice_already", "invoiceState": job.invoice_state,
                 "invoiceId": job.invoice_id}
+    if confirm and config.mode() != "live":
+        return {**out, "result": "refused_mode_not_live"}       # the invoice is a live-mode write, like the worker
     if not confirm:
         from actions.deposit import config as deposit_config
         from actions.deposit import famly as deposit_famly
@@ -65,6 +66,10 @@ def run(deal_id: str, confirm: bool, *, gql, public, writer, deal_writer, today:
         out["stage"] = deal_writer.set_invoice_sent(deal_id)
         outcomes.append(f"hubspot:{out['stage']}")
     store.update(job.id, outcomes=outcomes)
+    problem = (res.code if res.code in invoice.PROBLEMS
+               else out.get("stage") if out.get("stage") == deal_writeback.STAGE_WRITE_FAILED else None)
+    if problem:                                                 # status tooling flags it; never resent
+        store.set_status(job.id, store.NEEDS_REVIEW, last_error_code=problem)
     logger.info("adhoc-invoice-send: deal=%s job=%s result=%s", deal_id, job.id, res.code)
     return out
 

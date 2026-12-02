@@ -247,6 +247,14 @@ class ManualSendTests(InvoiceCase):
         out = self.send(True, gql=FakeGql(preview_total="86.00"))
         self.assertEqual(out["result"], invoice.MISMATCH)
         self.assertEqual((self.gql2.modes(), self.dw2.moved), (["Preview"], []))
+        job = store.latest_for_deal("1")
+        self.assertEqual((job.status, job.last_error_code), (store.NEEDS_REVIEW, invoice.MISMATCH))
+
+    def test_confirm_needs_live_mode(self):
+        self.done_without_invoice()
+        with mock.patch.dict(os.environ, {"ADHOC_MODE": "dry"}):
+            self.assertEqual(self.send(True)["result"], "refused_mode_not_live")
+        self.assertEqual(self.gql2.calls, [])
 
     def test_refuses_a_job_that_is_not_done_or_missing(self):
         self.assertEqual(self.send(True)["result"], "no_job")
