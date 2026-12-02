@@ -454,14 +454,54 @@ class PlannerNewChildTests(unittest.TestCase):
 
     def test_holds_never_guess(self):
         self.assertIn("group_missing", self.build(group=None)[0]["holds"])
-        self.assertIn("bill_payer_missing", self.build(cs=[DealContact("h2", "d@x.org", False, props={"firstname": "a", "lastname": "b"},
-                                                         has_first_and_last_name=True)])[0]["holds"])
+        self.assertIn("bill_payer_missing", self.build(cs=[])[0]["holds"])          # no contact at all
         no_email = [DealContact("h1", "", True, props={"firstname": "a", "lastname": "b"}, has_first_and_last_name=True)]
         self.assertIn("contact_email_missing", self.build(cs=no_email)[0]["holds"])
         self.assertIn("birthday_missing", self.build(child_date_of_birth="")[0]["holds"])
         off = self.build(urn=lambda d, s: {"status": "generation_off"})[0]
         self.assertIn("urn_generation_off", off["holds"])
         self.assertNotIn("urn", self.build(group=None)[0])          # a number is never reserved for a held plan
+
+
+class AssumedBillPayerTests(NewChildCase):
+    """Drew, 2026-12-02: with no contact marked Bill Payer, one is picked (it does not matter which)."""
+
+    @staticmethod
+    def unlabelled():
+        mk = lambda hid, email, full: DealContact(hid, email, False, props={"firstname": "a", "lastname": "b"},  # noqa: E731
+                                                   has_first_and_last_name=full)
+        return [mk("h9", "n@x.org", True), mk("h3", "", True), mk("h5", "m@x.org", True), mk("h1", "o@x.org", False)]
+
+    def test_the_lowest_id_complete_contact_is_picked_and_flagged(self):
+        out, _ = PlannerNewChildTests.build(self, cs=self.unlabelled())
+        self.assertNotIn("bill_payer_missing", out["holds"])
+        self.assertIn(planner.BILL_PAYER_ASSUMED, out["flags"])
+        self.assertEqual([c["hubspotContactId"] for c in out["contacts"] if c["isBillPayer"]], ["h5"])
+        one = [DealContact("h2", "d@x.org", False, props={"firstname": "a", "lastname": "b"}, has_first_and_last_name=True)]
+        self.assertEqual(PlannerNewChildTests.build(self, cs=one)[0]["contacts"], [{"hubspotContactId": "h2", "isBillPayer": True}])
+        self.assertIn("Bill payer: no contact is marked Bill Payer", messages.gate_text(out, "d" * 64, "live"))
+
+    def test_a_labelled_contact_is_never_overridden(self):
+        out, _ = PlannerNewChildTests.build(self)
+        self.assertNotIn(planner.BILL_PAYER_ASSUMED, out["flags"])
+        self.assertEqual(out["contacts"][0], {"hubspotContactId": "h1", "isBillPayer": True})
+
+    def test_the_worker_rereads_unlabelled_contacts_and_writes_the_picked_bill_payer(self):
+        def mk(hid, email):
+            return DealContact(hid, email, False, props={"firstname": "a", "lastname": "b"}, has_first_and_last_name=True)
+        p = new_plan()
+        p["contacts"] = [{"hubspotContactId": "h1", "isBillPayer": True}, {"hubspotContactId": "h2", "isBillPayer": False}]
+        p["flags"] = list(p["flags"]) + [planner.BILL_PAYER_ASSUMED]
+        store.enqueue("1", "live")
+        deps = self.deps(p)
+        deps.deal_context = lambda deal_id: (deal(id=deal_id), [mk("h2", "dad@x.org"), mk("h1", "mum@x.org")])
+        worker.run_once(deps)
+        approval.handle_click(slack.ACTION_ADHOC_APPROVE, self.notifier.value(), "u")
+        worker.run_once(deps)
+        job = store.latest_for_deal("1")
+        self.assertEqual((job.status, job.last_error_code), (store.DONE, None))     # not plan_changed
+        self.assertIn("billpayer:bill_payer_created", job.outcomes)
+        self.assertEqual([p["externalSystemsReferences"][0]["foreignId"] for _, p in self.sent[1:]], ["h1", "h2"])
 
 
 class UrnAllocatorTests(unittest.TestCase):

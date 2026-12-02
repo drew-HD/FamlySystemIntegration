@@ -541,6 +541,8 @@ def _resume_contacts(job, deps, plan, outcomes: list, problems: list, child_id: 
         _end(job, deps, store.NEEDS_REVIEW, "plan_changed")   # the approval was for a child with no contacts yet
         return False
     deal, contacts = deps.deal_context(job.deal_id)       # names and emails: memory only, for this call
+    if contacts:
+        planner.assume_bill_payer(contacts)                 # the same pick as the approved plan (no label)
     if not _deal_unchanged(job, deps, plan, deal, contacts):
         return False
     famly = deps.famly_factory()
@@ -564,6 +566,8 @@ def _create_new_child(job, deps, plan, outcomes: list, problems: list) -> str | 
             or deps.deal_writer is None):
         raise RuntimeError("no Famly create client configured")
     deal, contacts = deps.deal_context(job.deal_id)       # names and emails: memory only, for this call
+    if contacts:
+        planner.assume_bill_payer(contacts)                 # the same pick as the approved plan (no label)
     if not _deal_unchanged(job, deps, plan, deal, contacts):
         return None                                         # nothing was sent
     if not new_child.deal_matches_plan(deal, plan):         # the child's data must be what was approved

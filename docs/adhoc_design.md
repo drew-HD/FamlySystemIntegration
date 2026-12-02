@@ -160,3 +160,10 @@ Re-running a done deal (2026-11-25): the webhook never re-queues a done deal; it
 - Then the deal moves Approved -> Invoice Sent (stage ids looked up by name; one PATCH; failure is a problem code).
 - Switch ADHOC_INVOICE=on (default off). Probe: `adhoc-probe-write --confirm --step invoice-preview` (books one
   Monday on the test child, previews, deletes the booking) to confirm the booking lands on a one-Sunday invoice.
+
+## Bill payer with no label, manual invoice (Drew, 2026-12-02)
+- A NEW child's deal with no contact labelled Bill Payer is no longer held: one contact is picked (lowest-id contact
+  with an email and full name, else the lowest id; `planner.assume_bill_payer`, flag `bill_payer_assumed`, a line in
+  the approval). The worker applies the same pick to its write-time re-read so the approved plan still matches.
+- `adhoc-invoice-send --deal-id ID [--confirm]`: for a `done` job with no invoice (booked before ADHOC_INVOICE was
+  on). Dry run previews only; --confirm runs `invoice.send` (same guards) and moves the deal to Invoice Sent.

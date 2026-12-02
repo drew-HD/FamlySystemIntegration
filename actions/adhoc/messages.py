@@ -202,6 +202,9 @@ def gate_text(plan: dict, digest: str, mode: str, changed: bool = False, child_n
     if invoice_on and Decimal(str(plan["totalAfterDiscount"])) > 0:
         lines.append(f"Invoice: {_money(plan['totalAfterDiscount'])} will be sent to the bill payer after booking, "
                      "then the deal moves to Invoice Sent.")
+    if "bill_payer_assumed" in plan["flags"]:
+        lines.append("Bill payer: no contact is marked Bill Payer on the deal, so one contact was picked as the bill "
+                     "payer.")
     if "conflicts_not_checked_new_child" in plan["flags"]:
         lines.append("Conflicts: not checked (the child does not exist yet).")
     if plan.get("skippedPast"):
