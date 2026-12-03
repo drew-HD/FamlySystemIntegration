@@ -1,5 +1,5 @@
 """Famly -> HubSpot contact sync: parental filter, contact match (reference, email, never guess), field diff, blanks,
-modes, Bill Payer label move (single payer only, add then remove, read back), several payers flag, writer guards."""
+modes, Bill Payer label move (single payer only, remove then add, read back), several payers flag, writer guards."""
 
 import csv
 import logging
@@ -104,6 +104,8 @@ class FakeHub:
         self.calls.append(("add", cid))
         if "add" in self.fail:
             raise HubSpotError("boom", status_code=500)
+        if any(c != cid and any(t["typeId"] == BP["typeId"] for t in ts) for c, ts in self.links.items()):
+            raise HubSpotError("failed with HTTP 207", status_code=207)   # HubSpot: one Bill Payer per deal
         self.links[cid] = list(self.links[cid]) + [BP]
 
     def remove_bill_payer_label(self, deal_id, cid, label):
@@ -216,11 +218,11 @@ class FieldSyncTests(Base):
 
 
 class BillPayerTests(Base):
-    def test_label_moves_to_famly_payer_add_then_remove_read_back(self):
+    def test_label_moves_to_famly_payer_remove_then_add_read_back(self):
         famly, hub, links = self.default()
         links[HS_MUM], links[HS_DAD] = [PRIMARY], [PRIMARY, BP]
         out = self.run_sync(famly, hub, links)
-        self.assertEqual(self.hub.calls, [("add", HS_MUM), ("remove", HS_DAD)])
+        self.assertEqual(self.hub.calls, [("remove", HS_DAD), ("add", HS_MUM)])   # one Bill Payer per deal
         self.assertTrue(out[MUM][1].endswith("bp:bill_payer_label_moved"))
         self.assertEqual(len(self.posts), 1)
         self.assertIn("Jane Smith", self.posts[0])
@@ -234,20 +236,28 @@ class BillPayerTests(Base):
         self.assertEqual((self.hub.calls, self.posts), ([], []))
         self.assertTrue(out[MUM][1].endswith("bp:dry:bill_payer_label"))
 
-    def test_add_failure_removes_nothing(self):
+    def test_removal_failure_adds_nothing_and_add_failure_after_removal_is_flagged_once(self):
         famly, hub, links = self.default()
         links[HS_MUM], links[HS_DAD] = [PRIMARY], [PRIMARY, BP]
-        out = self.run_sync(famly, hub, links, fail={"add"})
-        self.assertEqual(self.hub.calls, [("add", HS_MUM)])
+        out = self.run_sync(famly, hub, links, fail={"remove"})
+        self.assertEqual(self.hub.calls, [("remove", HS_DAD)])       # never retried, nothing added
         self.assertTrue(out[MUM][1].endswith("bp:bill_payer_label_write_failed"))
-        self.assertEqual(self.posts, [])
+        self.assertEqual(self.posts, [])                             # the old payer still has it
         famly, hub, links = self.default()
         links[HS_MUM], links[HS_DAD] = [PRIMARY], [PRIMARY, BP]
-        out = self.run_sync(famly, hub, links, fail={"remove"})     # added, old not removed: a person is told
-        self.assertEqual(self.hub.calls, [("add", HS_MUM), ("remove", HS_DAD)])
+        out = self.run_sync(famly, hub, links, fail={"add"})        # removed, not added: no payer now
+        self.assertEqual(self.hub.calls, [("remove", HS_DAD), ("add", HS_MUM)])
         self.assertTrue(out[MUM][1].endswith("bp:bill_payer_label_write_failed"))
         self.assertEqual(len(self.posts), 1)
-        self.assertIn("partly moved", self.posts[0])
+        self.assertIn("removed but not set", self.posts[0])
+        self.assertIn("Alice Smith", self.posts[0])
+
+    def test_add_without_an_old_payer_failing_posts_nothing(self):
+        famly, hub, links = self.default()
+        links[HS_MUM], links[HS_DAD] = [PRIMARY], [PRIMARY]
+        out = self.run_sync(famly, hub, links, fail={"add"})
+        self.assertEqual((self.hub.calls, self.posts), ([("add", HS_MUM)], []))
+        self.assertTrue(out[MUM][1].endswith("bp:bill_payer_label_write_failed"))
 
     def test_duplicate_famly_parent_matching_one_hubspot_contact_is_refused(self):
         famly, hub, links = self.default(firstname="Janet")
@@ -421,7 +431,7 @@ class ContactProbeTests(Base):
         self.assertEqual(self.hub.calls, [("patch", HS_DAD, {"work_number": "+442079460000"})])
         self.assertTrue(out["readBackMatches"])
         out = self.probe("label-move", HS_DAD, confirm=True)
-        self.assertEqual(self.hub.calls, [("add", HS_DAD), ("remove", HS_MUM)])
+        self.assertEqual(self.hub.calls, [("remove", HS_MUM), ("add", HS_DAD)])
         self.assertEqual((out["labelOnlyOnTarget"], out["otherLabelsKept"]), (True, True))
         self.assertNotIn("7700", Path(out["report"]).read_text())
 
