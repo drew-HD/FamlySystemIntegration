@@ -270,6 +270,7 @@ def slack_interactivity():
         slack.ACTION_ADJUST,
         *slack.ONBOARD_ACTIONS,
         *slack.ADHOC_ACTIONS,
+        *slack.DEPOSIT_ACTIONS,
     ):
         logger.warning(
             "SLACK INTERACTION ignored: unrecognised action=%s preview_id=%s",
