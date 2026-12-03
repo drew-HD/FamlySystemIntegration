@@ -4,7 +4,8 @@ before branch 4 is merged (Drew 2026-12-03). Nothing is sent to Famly.
     list           the deal's contacts: ids, whether each carries the Bill Payer label and has a work_number.
     contact-patch  PATCH `work_number` on one contact on the deal (`write_contact_details`), read it back.
     label-move     put the Bill Payer label on one contact on the deal and take it off the others
-                   (`add_bill_payer_label` then `remove_bill_payer_label`), read the links back: the label must be on
+                   (`remove_bill_payer_label` then `add_bill_payer_label`: HubSpot allows one Bill Payer per deal),
+                   read the links back: the label must be on
                    that contact only and every other label must still be there.
 Without --confirm a write step only says what it would send. Each call is sent once, never retried. Prints ids and
 yes/no only (never numbers) and writes reports/famly_sync_contact_probe_<stamp>.csv. Each live run is approved by
@@ -64,12 +65,12 @@ def run(deal_id: str, step: str, *, hubspot, test_deals, contact_id: str | None 
     elif step == "label-move":
         others = [c for c in _labelled(before, label["typeId"]) if c != contact_id]
         if not confirm:
-            out(f"would add Bill Payer to {contact_id} and remove it from {others or 'none'} (no --confirm)")
-        else:
-            if contact_id not in _labelled(before, label["typeId"]):
-                hubspot.add_bill_payer_label(deal_id, contact_id, label, keep_types=before[contact_id])
+            out(f"would remove Bill Payer from {others or 'none'} and add it to {contact_id} (no --confirm)")
+        else:   # one Bill Payer per deal in HubSpot: the old one comes off first, as in the sync
             for other in others:
                 hubspot.remove_bill_payer_label(deal_id, other, label)
+            if contact_id not in _labelled(before, label["typeId"]):
+                hubspot.add_bill_payer_label(deal_id, contact_id, label, keep_types=before[contact_id])
             after = _links(hubspot, deal_id)
             only = _labelled(after, label["typeId"]) == [contact_id]
             kept = all({t.get("typeId") for t in before[c]} - {label["typeId"]}

@@ -2,8 +2,9 @@
 `work_contact_number` into the new phone-number property `work_number`, so the old one can be deleted by hand.
 
     * reads every contact with `work_contact_number` set (contact search, read-only);
-    * `work_number` empty: copy (UK numbers as +44 E.164 when they normalise confidently, else the text as it is,
-      marked `copied_unnormalised`);
+    * `work_number` empty: copy, as +44 E.164, only numbers that normalise confidently. The rest are NOT sent
+      (`skipped_unnormalised`, ids only, for a person to fix in HubSpot): a batch update is all or nothing, and the
+      2026-12-03 run failed every batch while they were in it;
     * `work_number` already the same number: nothing to do;
     * `work_number` set to a DIFFERENT number: left alone and listed (`conflict`) for a person to check.
 Writes are batches of up to 100 (`HubSpotDealWriter.write_work_numbers`), each sent once, never retried. Dry run
@@ -24,7 +25,7 @@ logger = logging.getLogger(__name__)
 REPORTS_DIR = Path("reports")
 BATCH = 100
 WOULD_COPY, COPIED, FAILED, SAME, CONFLICT = "would_copy", "copied", "failed", "already_same", "conflict"
-UNNORMALISED = "_unnormalised"
+SKIPPED_UNNORMALISED = "skipped_unnormalised"
 
 
 def _value(raw: str) -> tuple[str, bool]:
@@ -47,8 +48,11 @@ def plan(contacts: list) -> tuple[list, dict]:
         if new:
             rows.append([cid, SAME if _value(new)[0] == value else CONFLICT])
             continue
+        if not clean:
+            rows.append([cid, SKIPPED_UNNORMALISED])
+            continue
         values[cid] = value
-        rows.append([cid, WOULD_COPY + ("" if clean else UNNORMALISED)])
+        rows.append([cid, WOULD_COPY])
     return rows, values
 
 
@@ -65,11 +69,12 @@ def run(hubspot, *, confirm: bool = False, writer=None, reports_dir=None) -> dic
             try:
                 updated = writer.write_work_numbers(chunk)           # one batch, never retried
             except Exception as exc:  # noqa: BLE001 - one batch must not stop the run
-                logger.warning("work-number-migrate: batch at %d failed (%s)", start, type(exc).__name__)
+                logger.warning("work-number-migrate: batch at %d failed (%s, HTTP %s)", start, type(exc).__name__,
+                               getattr(exc, "status_code", None))
                 updated = set()
             for cid in chunk:
                 row = status[cid]
-                row[1] = row[1].replace(WOULD_COPY, COPIED) if cid in updated else FAILED
+                row[1] = COPIED if cid in updated else FAILED
     target_dir = Path(reports_dir or REPORTS_DIR)
     target_dir.mkdir(parents=True, exist_ok=True)
     tag = "" if confirm else "_dryrun"

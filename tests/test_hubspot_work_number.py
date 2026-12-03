@@ -45,7 +45,7 @@ class MigrateTests(unittest.TestCase):
                        contact("5", "  ")])
         result = runner.run(hub, reports_dir=self.dir)
         self.assertEqual(hub.batches, [])
-        self.assertEqual(self.report(result), {"1": "would_copy", "2": "would_copy_unnormalised",
+        self.assertEqual(self.report(result), {"1": "would_copy", "2": "skipped_unnormalised",
                                                "3": "already_same", "4": "conflict"})
         self.assertEqual(hub.searches[0][0], [{"propertyName": "work_contact_number", "operator": "HAS_PROPERTY"}])
         self.assertIn("_dryrun_", result["report"])
@@ -53,8 +53,20 @@ class MigrateTests(unittest.TestCase):
     def test_confirm_copies_only_empty_ones_normalised_never_overwrites(self):
         hub = FakeHub([contact("1", "020 7946 0000"), contact("2", "ext 5"), contact("4", "02079460000", "0770")])
         result = runner.run(hub, confirm=True, reports_dir=self.dir)
-        self.assertEqual(hub.batches, [{"1": "+442079460000", "2": "ext 5"}])
-        self.assertEqual(self.report(result), {"1": "copied", "2": "copied_unnormalised", "4": "conflict"})
+        self.assertEqual(hub.batches, [{"1": "+442079460000"}])        # unnormalised never sent
+        self.assertEqual(self.report(result), {"1": "copied", "2": "skipped_unnormalised", "4": "conflict"})
+
+    def test_only_unnormalised_numbers_sends_nothing(self):
+        hub = FakeHub([contact("1", "ext 5"), contact("2", "0207")])
+        result = runner.run(hub, confirm=True, reports_dir=self.dir)
+        self.assertEqual(hub.batches, [])
+        self.assertEqual(set(self.report(result).values()), {"skipped_unnormalised"})
+
+    def test_a_failed_batch_logs_its_http_status(self):
+        hub = FakeHub([contact("1", "020 7946 0000")], fail_batches={1})
+        with self.assertLogs("actions.hubspot_work_number.runner", logging.WARNING) as logs:
+            runner.run(hub, confirm=True, reports_dir=self.dir)
+        self.assertIn("HTTP 500", "\n".join(logs.output))
 
     def test_batches_of_100_each_sent_once_failures_and_partial_answers_marked(self):
         hub = FakeHub([contact(str(i), "020 7946 0000") for i in range(250)], fail_batches={2}, drop={"7"})

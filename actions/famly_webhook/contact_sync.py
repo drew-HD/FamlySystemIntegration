@@ -23,8 +23,9 @@ Famly (the webhook is only a hint) and finds the child's ONE operations deal exa
   * dry runs (Drew 2026-12-03, as for the child sync): a contact that would be patched, or a label that would move,
     leaves the events queued (note `dry:...`) for the first live run; later dry runs skip them.
 Then once per child, the bill payer: the ONE Famly bill payer billing the child (multiplier above 0) is matched to a
-parental contact by email, and the HubSpot Bill Payer label on the deal is moved to that contact (added first, then
-removed from the others, one call each, never retried, read back). Several Famly payers = a Slack flag only (once
+parental contact by email, and the HubSpot Bill Payer label on the deal is moved to that contact (removed from the others
+first, then added: HubSpot allows one Bill Payer per deal; one call each, never retried, read back; an add that fails
+after a removal leaves no Bill Payer and posts one Slack flag). Several Famly payers = a Slack flag only (once
 per child until it is a single payer again). The label moves only with FAMLY_SYNC_MODE=live AND
 FAMLY_SYNC_BILL_PAYER=on; otherwise the note says what would move.
 
@@ -385,8 +386,8 @@ def partial_text(child, deal_id: str) -> str:
     from integrations import slack
 
     name = slack._slack_safe_name(child.full_name) or "a child"
-    return (f":warning: *Bill Payer label only partly moved* in HubSpot for {name} (deal "
-            f"{notifier.deal_ref(deal_id)}): more than one contact may now carry it. Please remove the old one.")
+    return (f":warning: *Bill Payer label removed but not set* in HubSpot for {name} (deal "
+            f"{notifier.deal_ref(deal_id)}): the deal has no Bill Payer now. Please set it on Famly's bill payer.")
 
 
 def moved_text(child, famly: FamlyContact, deal_id: str) -> str:
@@ -444,21 +445,28 @@ def bill_payer(child, deal_id: str, deal: dict, famly_contacts: dict, matcher: M
         logger.info("FAMLY SYNC child=%s deal=%s would move bill payer label to hubspot=%s (from %s)",
                     child.id, deal_id, target.id, ",".join(c.id for c in others) or "none")
         return PAYER_WOULD_MOVE
-    added = False
+    # HubSpot allows ONE Bill Payer contact per deal (the label's maxToObjectIds is 1, seen live 2026-12-03), so the
+    # old payer's label comes off FIRST, then the new payer's goes on. One call each, never retried.
+    removed = 0
+    try:
+        for other in others:
+            hubspot.remove_bill_payer_label(deal_id, other.id, label)
+            removed += 1
+    except Exception as exc:  # noqa: BLE001 - a removal failed: nothing is added
+        logger.warning("FAMLY SYNC child=%s deal=%s bill payer label removal failed (%s) removed=%d",
+                       child.id, deal_id, type(exc).__name__, removed)
+        return "bill_payer_label_write_failed"
     try:
         if not target.has_type(label["typeId"]):
             hubspot.add_bill_payer_label(deal_id, target.id, label, keep_types=target.types)
-            added = True
-        for other in others:
-            hubspot.remove_bill_payer_label(deal_id, other.id, label)
-    except Exception as exc:  # noqa: BLE001 - one call each, never retried
-        logger.warning("FAMLY SYNC child=%s deal=%s bill payer label write failed (%s) partial=%s",
-                       child.id, deal_id, type(exc).__name__, added or not others)
-        if added or target.has_type(label["typeId"]):
-            try:   # the new payer has the label but an old one may still have it too: a person checks
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("FAMLY SYNC child=%s deal=%s bill payer label add failed (%s) removed=%d",
+                       child.id, deal_id, type(exc).__name__, removed)
+        if removed:
+            try:   # the old payer lost the label and the new one did not get it: a person sets it
                 post(partial_text(child, deal_id))
             except Exception as post_exc:  # noqa: BLE001
-                logger.warning("FAMLY SYNC child=%s partial flag not posted (%s)", child.id,
+                logger.warning("FAMLY SYNC child=%s unset flag not posted (%s)", child.id,
                                type(post_exc).__name__)
         return "bill_payer_label_write_failed"
     try:
