@@ -17,6 +17,8 @@ from pathlib import Path
 
 DEFAULT_STORE_PATH = Path(__file__).resolve().parents[2] / "var" / "famly_sync.sqlite3"
 QUEUED, DONE, SKIPPED, FAILED = "queued", "done", "skipped", "failed"
+DRY_CHECKED = "dry_checked"   # a sync_child result only, never a stored status: the events stay queued
+DRY_NOTE_PREFIX = "dry:"
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS famly_events (
@@ -78,14 +80,37 @@ def counts(path: Path | None = None) -> dict:
     return out
 
 
-def queued_events(object_type: str, limit: int = 200, path: Path | None = None) -> list[dict]:
-    """Queued events of one object type (case-insensitive), oldest first: event id and child/contact ids only."""
+def queued_events(object_type: str, limit: int = 200, path: Path | None = None,
+                  unchecked_only: bool = False) -> list[dict]:
+    """Queued events of one object type (case-insensitive), oldest first: event id and child/contact ids only.
+    `unchecked_only` (dry runs) leaves out queued events a dry run already checked (note `dry:...`)."""
+    sql = ("SELECT event_id, site, child_id, contact_id FROM famly_events WHERE status = ?"
+           " AND lower(object_type) = lower(?)")
+    params: list = [QUEUED, object_type]
+    if unchecked_only:
+        sql += " AND (note IS NULL OR substr(note, 1, ?) != ?)"
+        params += [len(DRY_NOTE_PREFIX), DRY_NOTE_PREFIX]
     with connect(path) as conn:
-        rows = conn.execute(
-            "SELECT event_id, site, child_id, contact_id FROM famly_events WHERE status = ?"
-            " AND lower(object_type) = lower(?) ORDER BY received_at, event_id LIMIT ?",
-            (QUEUED, object_type, int(limit))).fetchall()
+        rows = conn.execute(sql + " ORDER BY received_at, event_id LIMIT ?", (*params, int(limit))).fetchall()
     return [dict(row) for row in rows]
+
+
+def mark_dry_checked(event_ids, note: str, path: Path | None = None) -> None:
+    """A dry run that would have patched: the events STAY queued for the first live run (Drew 2026-12-03).
+    Only the note (`dry:<property names>`) and updated_at change, so later dry runs skip them."""
+    if not note.startswith(DRY_NOTE_PREFIX):
+        raise ValueError("a dry-checked note must start with 'dry:'")
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    with connect(path) as conn:
+        conn.executemany("UPDATE famly_events SET note = ?, updated_at = ? WHERE event_id = ? AND status = ?",
+                         [(note[:200], now, e, QUEUED) for e in event_ids])
+
+
+def dry_checked_count(path: Path | None = None) -> int:
+    """Queued events a dry run would have patched (they wait for live)."""
+    with connect(path) as conn:
+        return conn.execute("SELECT COUNT(*) FROM famly_events WHERE status = ? AND substr(note, 1, ?) = ?",
+                            (QUEUED, len(DRY_NOTE_PREFIX), DRY_NOTE_PREFIX)).fetchone()[0]
 
 
 def finish(event_ids, status: str, note: str = "", path: Path | None = None) -> None:

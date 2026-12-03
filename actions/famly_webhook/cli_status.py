@@ -13,4 +13,5 @@ def add_args(parser: argparse.ArgumentParser) -> None:
 
 
 def handle(args: argparse.Namespace):
-    return {"mode": web.sync_mode(), "store": str(store.store_path()), "events": store.counts()}
+    return {"mode": web.sync_mode(), "store": str(store.store_path()), "events": store.counts(),
+            "dryChecked": store.dry_checked_count()}
