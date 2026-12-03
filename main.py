@@ -40,6 +40,8 @@ from actions.plan_update import probe_cli as plan_update_probe
 from actions.famly_webhook import cli as famly_webhook_summary
 from actions.famly_webhook import cli_status as famly_sync_status
 from actions.famly_webhook import cli_sync as famly_sync_run
+from actions.famly_webhook import cli_contact_probe as famly_sync_contact_probe
+from actions.hubspot_work_number import cli as hubspot_work_number_migrate
 from actions.deposit import cli_probe as deposit_probe
 from actions.deposit.cli import Backfill as deposit_backfill
 from actions.deposit.cli import Enqueue as deposit_enqueue
@@ -102,6 +104,7 @@ ACTIONS = [
     famly_webhook_summary,
     famly_sync_status,
     famly_sync_run,
+    famly_sync_contact_probe,
     contact_lookup,
     onboard_dry_run,
     onboard_enqueue,
@@ -130,6 +133,7 @@ ACTIONS = [
     registry_refresh,
     hubspot_nightly_check,
     hubspot_funding_start_revert,
+    hubspot_work_number_migrate,
     registry_stats,
     testchild_seed,
     plan_check,

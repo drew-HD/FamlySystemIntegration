@@ -823,9 +823,9 @@ class HubSpotClientTests(unittest.TestCase):
         self.assertEqual(sent[0], list(hubspot.DEAL_PROPERTIES))
         self.assertEqual(sent[1], list(hubspot.CONTACT_PROPERTIES))
         for needed in ("email", "hs_additional_emails", "firstname", "lastname", "mobilephone", "phone",
-                       "address", "city", "zip", "state", "country"):
+                       "work_number", "address", "city", "zip", "state", "country"):
             self.assertIn(needed, sent[1])
-        self.assertEqual(len(sent[1]), 12)  # those eleven plus the WhatsApp property
+        self.assertEqual(len(sent[1]), 13)  # those twelve plus the WhatsApp property
         self.assertEqual(sent[2], list(hubspot.QUOTE_PROPERTIES))
         for props in sent:
             self.assertNotIn("all", [p.lower() for p in props])
@@ -1160,9 +1160,10 @@ class ContactFieldTests(DryRunTestCase):
     def test_phone_order_is_mobile_then_work_then_whatsapp(self):
         wa = hubspot.WHATSAPP_PROPERTY
         cases = [
-            (dict(mobilephone="07700900123", phone="02070000000", **{wa: "07700900555"}),
-             "mobile", "MOBILE"),
-            (dict(mobilephone="  ", phone="02070000000", **{wa: "07700900555"}),
+            (dict(phone="07700900123", mobilephone="07700900999", work_number="02070000000",
+                  **{wa: "07700900555"}), "mobile", "MOBILE"),
+            (dict(phone=" ", mobilephone="07700900999", work_number="02070000000"), "mobilephone", "MOBILE"),
+            (dict(phone="  ", mobilephone="", work_number="02070000000", **{wa: "07700900555"}),
              "work", "WORK"),
             (dict(**{wa: "07700900555"}), "whatsapp", "MOBILE"),
             (dict(), "none", None),

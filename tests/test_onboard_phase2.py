@@ -72,7 +72,7 @@ class FakeHub(FakeHubSpot):
                    "mobilephone": "07700 900123", "address": "1 Mill Lane", "zip": "E1 1AA",
                    "city": "London", "country": "United Kingdom"},
             "c2": {"email": "ben.b@example.org", "firstname": "Ben", "lastname": "Babbage",
-                   "phone": "07700 900456"},
+                   "work_number": "07700 900456"},
         }
         self.defs = {name: {"type": "string", "fieldType": "text", "options": []}
                      for name in ("famly_childid", "famly_sync_status", "famly_sync_note",
@@ -1093,15 +1093,20 @@ class ContactTests(Phase2Case):
 
     def test_phone_order_and_unnormalised_or_missing_phones_warn(self):
         wa = hubspot.WHATSAPP_PROPERTY
-        self.assertEqual(phone.pick_phone({"mobilephone": "07700 900123", "phone": "02079460000"}),
+        # Drew 2026-12-03: `phone` (mobile), then `mobilephone`, then `work_number` (work), then WhatsApp.
+        self.assertEqual(phone.pick_phone({"phone": "07700 900123", "mobilephone": "07700 900999",
+                                           "work_number": "02079460000"}),
                          ("mobile", "MOBILE", "+447700900123"))
-        self.assertEqual(phone.pick_phone({"phone": "02079460000", wa: "07700 900123"}),
+        self.assertEqual(phone.pick_phone({"mobilephone": "07700 900999", "work_number": "02079460000"}),
+                         ("mobilephone", "MOBILE", "+447700900999"))
+        self.assertEqual(phone.pick_phone({"work_number": "02079460000", wa: "07700 900123"}),
                          ("work", "WORK", "+442079460000"))
         self.assertEqual(phone.pick_phone({wa: "07700 900123"}),
                          ("whatsapp", "MOBILE", "+447700900123"))
+        self.assertEqual(phone.pick_phone({"work_contact_number": "02079460000"}), ("none", None, None))
         self.assertEqual(phone.pick_phone({}), ("none", None, None))
         # An unusable first choice is omitted, not swapped for a later property.
-        self.assertEqual(phone.pick_phone({"mobilephone": "garbage", "phone": "02079460000"}),
+        self.assertEqual(phone.pick_phone({"phone": "garbage", "work_number": "02079460000"}),
                          ("mobile", "MOBILE", None))
 
         def contact(**props):
@@ -1658,7 +1663,7 @@ class ExistingChildRuleTests(Phase2Case):
         self.approve(job)
         # A change the plan can see (the plan JSON holds presence flags and codes,
         # never an email, so an email edit alone would not change the hash).
-        self.hub.contacts["c2"]["phone"] = ""
+        self.hub.contacts["c2"]["work_number"] = ""
         result = self.run_worker()
         self.assertEqual(result["status"], store.AWAITING_APPROVAL)
         self.assertEqual(len(self.notify.gates), 2)

@@ -19,9 +19,12 @@ _E164 = re.compile(r"^\+[1-9]\d{7,14}$")
 
 # Properties in the order a phone is chosen, with the Famly type each becomes.
 # (source code, HubSpot property, Famly PhoneType)
+# Drew 2026-12-03: HubSpot `phone` holds the mobile (the Famly sync writes Famly MOBILE to `phone` and
+# `mobilephone`) and `work_number` the work phone (Famly WORK), the same mapping both ways.
 PHONE_ORDER = (
-    ("mobile", "mobilephone", "MOBILE"),
-    ("work", "phone", "WORK"),
+    ("mobile", "phone", "MOBILE"),
+    ("mobilephone", "mobilephone", "MOBILE"),
+    ("work", hubspot.WORK_NUMBER_PROPERTY, "WORK"),
     ("whatsapp", hubspot.WHATSAPP_PROPERTY, "MOBILE"),
 )
 
