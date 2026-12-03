@@ -6,13 +6,10 @@ amount or date charges a parent the wrong money.
 Rules (Drew, 2026-11-27):
 - `deposit_preference` "Full Deposit Payment": one deposit of `deposit_amount`
   dated the run day, invoiced at once.
-- "50 / 25 / 25": three deposits. The first (`n1st_deposit_installment_50`) is
-  dated the run day and invoiced at once. The second
-  (`n2nd_and_3rd_deposit_installments`) is dated the 1st of next month if that
-  is MORE than 14 days after the run day, else the 1st of the month after. The
-  third (same amount) is dated the 1st of the month after the second.
-- The three installments must add up to `deposit_amount` to the penny, and the
-  first must be exactly half of it, else HOLD.
+- "50 / 25 / 25": three deposits, amounts always worked out from `deposit_amount` (Drew 2026-12-03; the deal's
+  installment fields are not read; see `split_amounts`). The first is dated the run day and invoiced at once.
+  The second is dated the 1st of next month if that is MORE than 14 days after the run day, else the 1st of the
+  month after. The third is dated the 1st of the month after the second.
 - An installment dated D needs its own invoice only if Famly's regular run on
   the 1st of D's month does not already invoice the child, i.e. the child's
   first plan starts in a LATER month than D (assumption, flagged to Drew:
@@ -22,7 +19,7 @@ Rules (Drew, 2026-11-27):
 
 from dataclasses import dataclass
 from datetime import date
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any
 
 FULL = "Full Deposit Payment"
@@ -34,8 +31,8 @@ AMOUNT_MISSING = "deposit_amount_missing"
 AMOUNT_INVALID = "deposit_amount_invalid"
 PREFERENCE_MISSING = "deposit_preference_missing"  # no longer raised (empty = FULL, 2026-12-03); kept for older holds
 PREFERENCE_UNKNOWN = "deposit_preference_unknown"
-INSTALLMENT_MISSING = "deposit_installment_missing"
-INSTALLMENTS_MISMATCH = "deposit_installments_mismatch"
+INSTALLMENT_MISSING = "deposit_installment_missing"      # no longer raised (2026-12-03); kept for older holds
+INSTALLMENTS_MISMATCH = "deposit_installments_mismatch"  # no longer raised (2026-12-03); kept for older holds
 START_DATE_MISSING = "plan_start_missing"
 
 PENNY = Decimal("0.01")
@@ -87,6 +84,20 @@ def regular_run_covers(on: date, plan_start: date) -> bool:
     return (plan_start.year, plan_start.month) <= (on.year, on.month)
 
 
+def split_amounts(total: Decimal) -> list[Decimal]:
+    """The three 50 / 25 / 25 amounts, ALWAYS worked out from the total (Drew 2026-12-03: the deal's installment
+    fields are not used). The extra penny goes on the 50%: first = half rounded half-up, second = half of the
+    rest rounded half-up, third = what is left, so they always add up to the total exactly
+    (1,439.25 -> 719.63 / 359.81 / 359.81; 2,056.75 -> 1,028.38 / 514.19 / 514.18). A total too small to give
+    every payment at least a penny: AMOUNT_INVALID."""
+    first = (total / 2).quantize(PENNY, rounding=ROUND_HALF_UP)
+    second = ((total - first) / 2).quantize(PENNY, rounding=ROUND_HALF_UP)
+    amounts = [first, second, total - first - second]
+    if min(amounts) <= 0:
+        raise Hold(AMOUNT_INVALID)
+    return amounts
+
+
 def preference_of(deal: dict) -> tuple[str, bool]:
     """(the preference to use, defaulted). An empty Deposit Preference is a Full Deposit Payment (Drew
     2026-12-03); anything else is used as written, so an unknown value still holds."""
@@ -104,18 +115,15 @@ def plan(deal: dict, run_day: date, plan_start: date | None) -> list[Installment
     if pref != " ".join(SPLIT.split()):
         raise Hold(PREFERENCE_UNKNOWN)
 
-    first = parse_amount(deal.get("n1st_deposit_installment_50"), INSTALLMENT_MISSING)
-    later = parse_amount(deal.get("n2nd_and_3rd_deposit_installments"), INSTALLMENT_MISSING)
-    if first * 2 != total or first + later * 2 != total:
-        raise Hold(INSTALLMENTS_MISMATCH, total=str(total), first=str(first), later=str(later))
+    first, second, third = split_amounts(total)
     if plan_start is None:
         raise Hold(START_DATE_MISSING)
 
     second_on = second_installment_date(run_day)
     third_on = first_of_next_month(second_on)
     out = [Installment(1, first, run_day, run_day)]
-    for number, on in ((2, second_on), (3, third_on)):
-        out.append(Installment(number, later, on, None if regular_run_covers(on, plan_start) else on))
+    for number, amount, on in ((2, second, second_on), (3, third, third_on)):
+        out.append(Installment(number, amount, on, None if regular_run_covers(on, plan_start) else on))
     return out
 
 

@@ -167,9 +167,7 @@ class WaitingTests(Base):
     def test_gaps_hold_without_a_gate(self):
         for over, code in (({"dealstage": "s-sales"}, "stage_not_eligible"),
                            ({"dealstage": "s-left"}, "stage_not_eligible"),
-                           ({"deposit_amount": "1500.001"}, "deposit_amount_invalid"),
-                           ({"deposit_preference": "50 / 25 / 25", "n1st_deposit_installment_50": "700",
-                             "n2nd_and_3rd_deposit_installments": "400"}, "deposit_installments_mismatch")):
+                           ({"deposit_amount": "1500.001"}, "deposit_amount_invalid")):
             with self.subTest(code=code):
                 store._reset_for_tests()
                 self.hub.deals[DEAL] = deal(**over)
@@ -525,6 +523,39 @@ class RetryAndDefaultTests(Base):
         self.run_at(2026, 11, 5)
         self.assertEqual((self.job().status, self.job().approval_nonce), (store.HELD, None))
         self.assertIn("deposit-status --resume", self.note.notices[-1])
+
+
+class AutoSplitTests(Base):
+    """50 / 25 / 25 with both installment fields empty: amounts worked out from the total (Drew 2026-12-03)."""
+
+    def setUp(self):
+        super().setUp()
+        self.hub.deals[DEAL] = deal(deposit_preference="50 / 25 / 25", deposit_amount="2056.75")
+        self.rest.start = "2027-03-01"             # starts in March: both later ones get their own invoice
+
+    def test_odd_penny_split_end_to_end(self):
+        store.enqueue(DEAL)
+        self.run_at(2026, 12, 3)
+        text = self.note.gates[0][0]
+        self.assertIn("amounts worked out from the total", text)
+        for shown in ("£2,056.75", "£1,028.38", "£514.19", "£514.18"):
+            self.assertIn(shown, text)
+        self.assertEqual([(i.number, i.amount, i.on_date) for i in store.installments(self.job().id)],
+                         [(1, Decimal("1028.38"), "2026-12-03"), (2, Decimal("514.19"), "2027-01-01"),
+                          (3, Decimal("514.18"), "2027-02-01")])
+        self.assertEqual(self.approve(), approval.MSG_APPROVED)
+        self.preview_matches("1028.38")
+        self.run_at(2026, 12, 3, hour=11)
+        self.assertEqual(self.rest.posts[0][1]["deposits"][0]["amount"], 1028.38)
+        self.run_at(2026, 12, 31)
+        self.assertEqual(self.rest.posts[1][1]["deposits"][0]["amount"], 514.19)
+        self.preview_matches("514.19")
+        self.run_at(2027, 1, 1, hour=9)
+        self.run_at(2027, 1, 31)
+        self.assertEqual(self.rest.posts[2][1]["deposits"][0]["amount"], 514.18)
+        self.preview_matches("514.18")
+        self.run_at(2027, 2, 1, hour=9)
+        self.assertEqual((len(self.rest.posts), len(self.gql.persists()), self.job().status), (3, 3, store.DONE))
 
 
 class SlackRouteTests(Base):
