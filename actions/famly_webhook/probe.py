@@ -105,7 +105,19 @@ def body_shape(obj) -> dict:
                 walk(item, f"{path}[]")
 
     walk(obj, "")
-    return {"paths": sorted(set(paths)), "ids": ids, "event": events[0] if events else None}
+    event = events[0] if events else None
+    if isinstance(obj, dict):
+        kind, op = obj.get("objectType"), obj.get("operation")
+        if all(isinstance(v, str) and _EVENT_VALUE.match(v) for v in (kind, op)):
+            event = f"{kind}.{op}"
+    return {"paths": sorted(set(paths)), "ids": ids, "event": event}
+
+
+def verify(headers: dict, raw: bytes, secret: str) -> bool:
+    """Famly's signature: X-Famly-Hmac = hex HMAC-SHA256 of the raw body with the site's secret."""
+    sent = next((str(v) for k, v in headers.items() if k.lower() == "x-famly-hmac"), "").strip().lower()
+    expected = hmac.new(secret.encode("utf-8"), raw, hashlib.sha256).hexdigest()
+    return bool(sent) and hmac.compare_digest(sent.encode("utf-8"), expected.encode("utf-8"))
 
 
 def record(site: str, headers: dict, raw: bytes, secret: str, now: datetime | None = None) -> dict:
