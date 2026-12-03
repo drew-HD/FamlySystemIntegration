@@ -401,8 +401,9 @@ def moved_text(child, famly: FamlyContact, deal_id: str) -> str:
 
 
 def bill_payer(child, deal_id: str, deal: dict, famly_contacts: dict, matcher: Matcher, mode: str, hubspot,
-               scan_payers, post, store_path) -> str:
-    """A code for the child's bill payer label. Raises nothing for a Famly/HubSpot problem: it becomes a code."""
+               scan_payers, post, store_path, move_label: bool = True) -> str:
+    """A code for the child's bill payer label. Raises nothing for a Famly/HubSpot problem: it becomes a code.
+    `move_label` False (the one-off backfill, Drew 2026-12-03): never moves the label, only says what would."""
     from actions.onboard_dry_run import bill_payers as payers_mod
     from actions.onboard_dry_run.derive import Hold, site_for_location
     from actions.onboard_dry_run.famly_reads import normalise_email
@@ -441,7 +442,7 @@ def bill_payer(child, deal_id: str, deal: dict, famly_contacts: dict, matcher: M
     others = [c for c in matcher.contacts if c is not target and c.has_type(label["typeId"])]
     if target.has_type(label["typeId"]) and not others:
         return "bill_payer_label_ok"
-    if mode != "live" or not bill_payer_enabled():
+    if mode != "live" or not bill_payer_enabled() or not move_label:
         logger.info("FAMLY SYNC child=%s deal=%s would move bill payer label to hubspot=%s (from %s)",
                     child.id, deal_id, target.id, ",".join(c.id for c in others) or "none")
         return PAYER_WOULD_MOVE
@@ -491,8 +492,9 @@ def bill_payer(child, deal_id: str, deal: dict, famly_contacts: dict, matcher: M
 # One child, then the drain
 # --------------------------------------------------------------------------- #
 def sync_child_contacts(child_id: str, contact_ids: list, mode: str, gql, hubspot, registry_deals, scan_payers,
-                        post, store_path, blanks_path) -> dict:
-    """{contact id: (status, note)}. One child read, one contacts read, one deal read for every queued contact."""
+                        post, store_path, blanks_path, move_label: bool = True) -> dict:
+    """{contact id: (status, note)}. One child read, one contacts read, one deal read for every queued contact.
+    `move_label` False: the Bill Payer label is never moved (the backfill)."""
     def every(status, note):
         return {c: (status, note) for c in contact_ids}
 
@@ -524,7 +526,7 @@ def sync_child_contacts(child_id: str, contact_ids: list, mode: str, gql, hubspo
            for c in contact_ids}
     try:
         payer_code = bill_payer(child, deal_id, deal, famly_contacts, matcher, mode, hubspot, scan_payers, post,
-                                store_path)
+                                store_path, move_label=move_label)
     except Exception as exc:  # noqa: BLE001
         logger.warning("FAMLY SYNC child=%s bill payer check failed (%s)", child_id, type(exc).__name__)
         payer_code = "bill_payer_check_failed"

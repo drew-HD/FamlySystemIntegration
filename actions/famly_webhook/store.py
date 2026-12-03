@@ -91,11 +91,12 @@ def counts(path: Path | None = None) -> dict:
 
 def queued_events(object_type: str, limit: int = 200, path: Path | None = None,
                   unchecked_only: bool = False) -> list[dict]:
-    """Queued events of one object type (case-insensitive), oldest first: event id and child/contact ids only.
+    """Queued events of one object type (case-insensitive, with or without Famly's `Event` suffix: Famly sends
+    `ChildEvent` / `ContactEvent`, seen live 2026-12-03), oldest first: event id and child/contact ids only.
     `unchecked_only` (dry runs) leaves out queued events a dry run already checked (note `dry:...`)."""
     sql = ("SELECT event_id, site, child_id, contact_id FROM famly_events WHERE status = ?"
-           " AND lower(object_type) = lower(?)")
-    params: list = [QUEUED, object_type]
+           " AND lower(object_type) IN (lower(?), lower(?) || 'event')")
+    params: list = [QUEUED, object_type, object_type]
     if unchecked_only:
         sql += " AND (note IS NULL OR substr(note, 1, ?) != ?)"
         params += [len(DRY_NOTE_PREFIX), DRY_NOTE_PREFIX]

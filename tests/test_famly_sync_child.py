@@ -162,6 +162,19 @@ class SyncChildTests(unittest.TestCase):
         self.assertEqual(status["e3"][0], store.QUEUED)         # contacts are the next branch's
         self.assertEqual(child_sync.run(mode="off", store_path=self.db), {"mode": "off", "children": 0})
 
+    def test_famly_event_names_with_the_event_suffix_are_picked_up(self):
+        # Seen live 2026-12-03: Famly sends objectType ChildEvent / ContactEvent; nothing was drained.
+        for eid, obj in (("c1", "ChildEvent"), ("c2", "Child"), ("k1", "ContactEvent"), ("b1", "BillpayerEvent"),
+                         ("x1", "ChildEventual")):
+            store.enqueue(eid, "hdwest", obj, "Updated", CHILD, "k" if obj.startswith("Contact") else None,
+                          path=self.db)
+        self.assertEqual({e["event_id"] for e in store.queued_events("Child", path=self.db)}, {"c1", "c2"})
+        self.assertEqual({e["event_id"] for e in store.queued_events("Contact", path=self.db)}, {"k1"})
+        out = child_sync.run(mode="live", gql=FakeGql(node()), hubspot=FakeHub({OPS: ops_deal(child_first_name="Al")}),
+                             registry_deals=lambda c: [], post=self.posts.append, store_path=self.db,
+                             blanks_path=self.blanks)
+        self.assertEqual((out["children"], out[store.DONE]), (1, 1))
+
     def test_store_from_the_intake_branch_gains_the_note_column(self):
         import sqlite3
         conn = sqlite3.connect(self.db)
