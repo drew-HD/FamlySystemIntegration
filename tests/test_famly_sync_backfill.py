@@ -93,6 +93,10 @@ class SelectionTests(Base):
         self.assertEqual(errors, [])
         chosen, errors = backfill.select({"a": famly_child("a")}, backfill.AdhocTags(Rest(fail=True)), TODAY)
         self.assertEqual((chosen, [e["note"] for e in errors]), ([], ["adhoc_tag_read_failed"]))
+        rest = Rest()
+        rest.get = lambda path, params=None: Rest().get(path, params) if path == "/v2/tags" else {}
+        chosen, errors = backfill.select({"a": famly_child("a")}, backfill.AdhocTags(rest), TODAY)
+        self.assertEqual((chosen, [e["note"] for e in errors]), ([], ["adhoc_tag_read_failed"]))
 
 
 class RunTests(Base):

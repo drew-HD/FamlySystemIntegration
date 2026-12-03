@@ -56,8 +56,10 @@ class AdhocTags:
         return self._by_site[site_id]
 
     def child_tags(self, child_id: str) -> set:
-        summary = self.rest.get(f"/v2/children/{child_id}/summary") or {}
-        return {str(t.get("tagId")) for t in summary.get("tags") or [] if isinstance(t, dict) and t.get("tagId")}
+        summary = self.rest.get(f"/v2/children/{child_id}/summary")
+        if not isinstance(summary, dict) or not isinstance(summary.get("tags"), list):
+            raise ValueError("adhoc_tag_read_failed")   # an unreadable summary is never taken as "no tags"
+        return {str(t.get("tagId")) for t in summary["tags"] if isinstance(t, dict) and t.get("tagId")}
 
 
 def select(children: dict, tags: AdhocTags, today: str) -> tuple[list, list]:
