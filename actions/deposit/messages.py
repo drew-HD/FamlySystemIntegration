@@ -36,10 +36,11 @@ HOLD_TEXT = {
     planner.AMOUNT_INVALID: "The deal's deposit amount is not a positive amount in pounds and pence.",
     planner.PREFERENCE_MISSING: "The deal has no Deposit Preference.",
     planner.PREFERENCE_UNKNOWN: "The deal's Deposit Preference is not Full Deposit Payment or 50 / 25 / 25.",
-    planner.INSTALLMENT_MISSING: "Only one of the two installment amounts is filled on the deal. Fill both, or "
-                                 "clear both to have them worked out from the total.",
-    planner.INSTALLMENTS_MISMATCH: "The installments on the deal do not add up to the Total Deposit Amount (1st "
-                                   "+ 2 x the 2nd and 3rd). Clear both fields to have them worked out.",
+    # Older holds only: the 50 / 25 / 25 amounts are now always worked out from the total (2026-12-03).
+    planner.INSTALLMENT_MISSING: "An installment amount was missing on the deal. Press Retry: the amounts are now "
+                                 "worked out from the total.",
+    planner.INSTALLMENTS_MISMATCH: "The installments on the deal did not add up. Press Retry: the amounts are now "
+                                   "worked out from the total.",
     planner.START_DATE_MISSING: "The child has no start date in Famly.",
 }
 
@@ -56,8 +57,7 @@ def preference_label(deal: dict) -> str:
     pref, defaulted = planner.preference_of(deal)
     if defaulted:
         return f"{pref} (no preference on the deal, so full payment)"
-    if pref == planner.SPLIT and all(planner._blank(deal.get(k)) for k in
-                                     ("n1st_deposit_installment_50", "n2nd_and_3rd_deposit_installments")):
+    if pref == planner.SPLIT:
         return f"{pref} (amounts worked out from the total)"
     return pref
 

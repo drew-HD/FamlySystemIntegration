@@ -167,9 +167,7 @@ class WaitingTests(Base):
     def test_gaps_hold_without_a_gate(self):
         for over, code in (({"dealstage": "s-sales"}, "stage_not_eligible"),
                            ({"dealstage": "s-left"}, "stage_not_eligible"),
-                           ({"deposit_amount": "1500.001"}, "deposit_amount_invalid"),
-                           ({"deposit_preference": "50 / 25 / 25", "n1st_deposit_installment_50": "700",
-                             "n2nd_and_3rd_deposit_installments": "350"}, "deposit_installments_mismatch")):
+                           ({"deposit_amount": "1500.001"}, "deposit_amount_invalid")):
             with self.subTest(code=code):
                 store._reset_for_tests()
                 self.hub.deals[DEAL] = deal(**over)

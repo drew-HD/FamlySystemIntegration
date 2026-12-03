@@ -44,15 +44,6 @@ class AmountTests(unittest.TestCase):
                 self.assertEqual(p.preference_of({"deposit_preference": pref}), (p.FULL, True))
         self.assertEqual(p.preference_of({"deposit_preference": "50 / 25 / 25"}), ("50 / 25 / 25", False))
 
-    def test_split_amounts_must_add_up_to_the_penny(self):
-        out = p.plan(split_deal(), date(2026, 11, 10), date(2027, 6, 1))
-        self.assertEqual([i.amount for i in out], [Decimal("750.00"), Decimal("375.00"), Decimal("375.00")])
-        self.assertEqual(p.total_of(out), Decimal("1500.00"))
-        for bad in (split_deal(first="700"), split_deal(later="374.99"), split_deal(total="1500.01")):
-            with self.subTest(bad=bad), self.assertRaises(p.Hold) as cm:
-                p.plan(bad, date(2026, 11, 10), date(2027, 6, 1))
-            self.assertEqual(cm.exception.reason, p.INSTALLMENTS_MISMATCH)
-
     def test_split_worked_out_from_the_total_extra_penny_on_the_50(self):
         cases = {"1439.25": ("719.63", "359.81", "359.81"), "2056.75": ("1028.38", "514.19", "514.18"),
                  "1500": ("750.00", "375.00", "375.00"), "1500.01": ("750.01", "375.00", "375.00"),
@@ -65,36 +56,21 @@ class AmountTests(unittest.TestCase):
                                  date(2027, 6, 1))
                     self.assertEqual([i.amount for i in out], [Decimal(w) for w in want])
                     self.assertEqual(p.total_of(out), Decimal(total).quantize(Decimal("0.01")))
-                    self.assertTrue(p.split_amounts(split_deal(total=total, first=blank, later=blank),
-                                                    Decimal(total))[1])
+                    self.assertEqual(p.split_amounts(Decimal(total)), [Decimal(w) for w in want])
+
+    def test_the_deal_installment_fields_are_ignored(self):
+        for first, later in (("750", "375"), ("700", "400"), ("1", ""), ("", "999"), ("abc", "-5")):
+            with self.subTest(first=first, later=later):
+                out = p.plan(split_deal(total="1439.25", first=first, later=later), date(2026, 11, 10),
+                             date(2027, 6, 1))
+                self.assertEqual([i.amount for i in out],
+                                 [Decimal("719.63"), Decimal("359.81"), Decimal("359.81")])
 
     def test_a_total_too_small_to_split_holds(self):
         for total in ("0.01", "0.02", "0.03"):
             with self.subTest(total=total), self.assertRaises(p.Hold) as cm:
                 p.plan(split_deal(total=total, first="", later=""), date(2026, 11, 10), date(2027, 6, 1))
             self.assertEqual(cm.exception.reason, p.AMOUNT_INVALID)
-
-    def test_split_fields_used_when_they_add_up_exactly(self):
-        out = p.plan(split_deal(total="1439.25", first="719.65", later="359.80"), date(2026, 11, 10),
-                     date(2027, 6, 1))
-        self.assertEqual([i.amount for i in out], [Decimal("719.65"), Decimal("359.80"), Decimal("359.80")])
-        out = p.plan(split_deal(total="1439.25", first="719.63", later="359.81"), date(2026, 11, 10),
-                     date(2027, 6, 1))
-        self.assertEqual(p.total_of(out), Decimal("1439.25"))
-        for first, later in (("719.62", "359.81"), ("719.64", "359.81"), ("719.625", "359.81")):
-            with self.subTest(first=first, later=later):
-                with self.assertRaises(p.Hold) as cm:          # 1p short, 1p over, sub-penny
-                    p.plan(split_deal(total="1439.25", first=first, later=later), date(2026, 11, 10),
-                           date(2027, 6, 1))
-                self.assertIn(cm.exception.reason, (p.INSTALLMENTS_MISMATCH, p.AMOUNT_INVALID))
-
-    def test_split_installment_missing_holds(self):
-        with self.assertRaises(p.Hold) as cm:
-            p.plan(split_deal(later=""), date(2026, 11, 10), date(2027, 6, 1))
-        self.assertEqual(cm.exception.reason, p.INSTALLMENT_MISSING)
-        with self.assertRaises(p.Hold) as cm:
-            p.plan(split_deal(first=""), date(2026, 11, 10), date(2027, 6, 1))
-        self.assertEqual(cm.exception.reason, p.INSTALLMENT_MISSING)
 
     def test_split_without_a_plan_start_holds(self):
         with self.assertRaises(p.Hold) as cm:
