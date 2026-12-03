@@ -203,12 +203,9 @@ def email_set(primary, additional) -> frozenset:
     return frozenset(found)
 
 
-# Phone order: first one present wins. (source code, HubSpot property, Famly type)
-PHONE_ORDER = (
-    ("mobile", "mobilephone", "MOBILE"),
-    ("work", "phone", "WORK"),
-    ("whatsapp", hubspot.WHATSAPP_PROPERTY, "MOBILE"),
-)
+# Phone order: first one present wins. (source code, HubSpot property, Famly type). One list, shared with the
+# onboarding writer (Drew 2026-12-03: `phone` is the mobile, `work_number` the work phone).
+from actions.onboard.phone import PHONE_ORDER  # noqa: E402
 
 
 def _present(properties: dict, name: str) -> bool:

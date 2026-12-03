@@ -266,12 +266,12 @@ class PhoneNormaliserTests(unittest.TestCase):
         self.assertIsNone(phone.normalise_uk("‪07700 900123"))
 
     def test_the_pick_prefers_mobile_then_work_and_never_falls_through(self):
-        self.assertEqual(phone.pick_phone({"mobilephone": "07700 900123", "phone": "020 7946 0000"}),
+        self.assertEqual(phone.pick_phone({"phone": "07700 900123", "work_number": "020 7946 0000"}),
                          ("mobile", "MOBILE", "+447700900123"))
-        self.assertEqual(phone.pick_phone({"phone": "020 7946 0000"}),
+        self.assertEqual(phone.pick_phone({"work_number": "020 7946 0000"}),
                          ("work", "WORK", "+442079460000"))
         # A bad mobile is NOT replaced by the work number: the caller warns instead.
-        self.assertEqual(phone.pick_phone({"mobilephone": "bad", "phone": "020 7946 0000"}),
+        self.assertEqual(phone.pick_phone({"phone": "bad", "work_number": "020 7946 0000"}),
                          ("mobile", "MOBILE", None))
         self.assertEqual(phone.pick_phone({}), ("none", None, None))
 

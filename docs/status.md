@@ -37,7 +37,7 @@ Add new entries as one or two lines. When this file passes 8 KB, move the oldest
 
 - Famly webhook probe (branch famly-webhook-probe, fakes only): `POST /famly/webhook/<site>` records shapes only; `famly-webhook-summary`. Step 1 of the Famly <-> HubSpot sync (docs/plans/famly-hubspot-sync.md). Merged. Branch famly-sync-intake: X-Famly-Hmac check (401), id queue var/famly_sync.sqlite3 (FAMLY_SYNC_MODE off|dry|live, FAMLY_SYNC_STORE_PATH), `famly-sync-status`. Branch famly-sync-child: `famly-sync-run` (cron, not installed) syncs Child events to the operations deal (names, DOB, URN; one PATCH; blanks to reports/famly_sync_blanks.csv; DOB change = Slack flag).
 
-- Famly contact sync (branch famly-sync-contact, fakes only): `famly-sync-run` also syncs parental contacts (name, email, phones, address) to the HubSpot contact on the operations deal and moves the deal's Bill Payer label to Famly's one payer (FAMLY_SYNC_BILL_PAYER=on); several payers = Slack flag.
+- Famly contact sync (branch famly-sync-contact, fakes only): `famly-sync-run` also syncs parental contacts (name, email, phones, address) to the HubSpot contact on the operations deal and moves the deal's Bill Payer label to Famly's one payer (FAMLY_SYNC_BILL_PAYER=on); several payers = Slack flag. 2026-12-03: Famly MOBILE -> phone + mobilephone, WORK -> new `work_number` (onboarding reads the same); sibling conflicts skipped + flagged; `famly-sync-contact-probe` (test deals); one-off `hubspot-work-number-migrate`. Branch 3 (child sync) merged 2026-12-03.
 
 ## .env switches (names only; values live in .env)
 - COMMIT_ENABLED (master switch for Approve commits; dev false) and COMMIT_ALLOWED_CHILD_IDS (allow-list, `*` = all).

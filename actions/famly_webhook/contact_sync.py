@@ -11,10 +11,17 @@ Famly (the webhook is only a hint) and finds the child's ONE operations deal exa
     create. Anything else (Grandparent, Nanny, blank) is skipped.
   * the HubSpot contact is one of the contacts ON THE DEAL: the one whose HUBSPOT reference in Famly is this Famly
     contact, else the one whose email (primary or additional) is this contact's email. Exactly one, never a guess.
-  * first name, last name, email, mobile (Famly MOBILE <-> `mobilephone`), work phone (WORK <-> `phone`) and
-    address (street, city, postcode) are compared and ONLY the differing ones PATCHed, in ONE request, never retried
-    (HubSpotDealWriter.write_contact_details). Equal values send nothing (our own writes echo back as webhooks).
+  * first name, last name, email, mobile (Famly MOBILE -> `phone` and `mobilephone`), work phone (WORK ->
+    `work_number`) and address (street, city, postcode; never state or country) are compared and ONLY the differing
+    ones PATCHed, in ONE request, never retried (HubSpotDealWriter.write_contact_details). Equal values send nothing
+    (our own writes echo back as webhooks).
     Blank in Famly = never cleared: listed in reports/famly_sync_contact_blanks.csv (ids and property names).
+  * siblings (Drew 2026-12-03): when the HubSpot contact is also on another child's operations deal, that child's
+    Famly contact for the same parent is read too. A field where the two Famly values differ is NOT patched (note
+    `sibling_conflict:<properties>`) and, in live mode, Slack gets one flag (child names, deal links, property names;
+    never values). The other fields are patched as usual.
+  * dry runs (Drew 2026-12-03, as for the child sync): a contact that would be patched, or a label that would move,
+    leaves the events queued (note `dry:...`) for the first live run; later dry runs skip them.
 Then once per child, the bill payer: the ONE Famly bill payer billing the child (multiplier above 0) is matched to a
 parental contact by email, and the HubSpot Bill Payer label on the deal is moved to that contact (added first, then
 removed from the others, one call each, never retried, read back). Several Famly payers = a Slack flag only (once
@@ -43,11 +50,16 @@ MAX_PAGES = 20
 PARENTAL_RELATIONS = frozenset({"mother", "father", "parent"})
 BILL_PAYER_ENV = "FAMLY_SYNC_BILL_PAYER"
 SEVERAL_PAYERS = "several_famly_payers"
+PAYER_WOULD_MOVE = "dry:bill_payer_label"
 DEAL_PROPS = child_sync.PROPS + ("location_of_interest",)
 # (HubSpot property, FamlyContact attribute)
+# Drew 2026-12-03: Famly MOBILE -> `phone` and `mobilephone`; Famly WORK -> `work_number` (never the old text
+# property `work_phone_number`). Onboarding reads the same properties the other way (actions/onboard/phone.py).
+WORK_NUMBER = "work_number"
 FIELDS = (("firstname", "first_name"), ("lastname", "last_name"), ("email", "email"),
-          ("mobilephone", "mobile"), ("phone", "work"), ("address", "street"), ("city", "city"), ("zip", "zip"))
-PHONES = ("mobilephone", "phone")
+          ("phone", "mobile"), ("mobilephone", "mobile"), (WORK_NUMBER, "work"),
+          ("address", "street"), ("city", "city"), ("zip", "zip"))
+PHONES = ("phone", "mobilephone", WORK_NUMBER)
 
 
 def bill_payer_enabled() -> bool:
@@ -212,8 +224,91 @@ def record_blanks(famly_id: str, hubspot_id: str, props: list, path: Path = BLAN
             writer.writerow([date.today().isoformat(), famly_id, hubspot_id, prop])
 
 
-def sync_contact(famly: FamlyContact | None, matcher: Matcher, mode: str, hubspot, blanks_path: Path):
-    """(status, note) for one queued contact."""
+def _famly_same(prop: str, one: str, other: str) -> bool:
+    """Two Famly values for the same HubSpot property, compared as the sync compares them with HubSpot."""
+    from actions.onboard_dry_run.famly_reads import normalise_email
+
+    if prop == "email":
+        return normalise_email(one) == normalise_email(other)
+    if prop in PHONES:
+        return _phone(one) == _phone(other)
+    if prop == "zip":
+        return one.replace(" ", "").casefold() == other.replace(" ", "").casefold()
+    return one == other
+
+
+def sibling_conflict_text(child, deal_id: str, siblings: list, props: list) -> str:
+    from actions.onboard import notifier
+    from integrations import slack
+
+    name = slack._slack_safe_name(child.full_name) or "a child"
+    others = ", ".join(f"{slack._slack_safe_name(c.full_name) or 'a sibling'} (deal {notifier.deal_ref(d)})"
+                       for c, d in siblings)
+    return (f":warning: *Siblings' Famly contacts differ* for a parent of {name} (deal {notifier.deal_ref(deal_id)})"
+            f" and {others}: {', '.join(props)}. HubSpot was left as it is for these; please correct Famly.")
+
+
+class SiblingCheck:
+    """Drew 2026-12-03: a HubSpot contact shared by siblings is only patched where every sibling's Famly contact
+    for that parent agrees. Reads the contact's other operations deals (`famly_childid`), each sibling child and its
+    contacts; the sibling's Famly contact is the one matching the same HubSpot contact (HUBSPOT reference, else
+    email). Raises on a read error (the caller patches nothing). Values stay in memory."""
+
+    def __init__(self, child, deal_id: str, gql, hubspot, mode: str, post, store_path):
+        self.child, self.deal_id, self.gql, self.hubspot = child, deal_id, gql, hubspot
+        self.mode, self.post, self.store_path = mode, post, store_path
+        self._stages = None
+
+    def _sibling_child_ids(self, contact) -> list:
+        from actions.onboard_dry_run.derive import norm_stage
+
+        if self._stages is None:
+            self._stages = self.hubspot.stage_names()
+        out = []
+        for item in self.hubspot.associations("contact", contact.id, "deal"):
+            other_deal = str(item.get("id") or "")
+            if not other_deal or other_deal == str(self.deal_id):
+                continue
+            deal = self.hubspot.get_deal(other_deal, extra_properties=child_sync.PROPS)
+            pipeline = self._stages.get(str(deal.get("dealstage") or ""), ("", ""))[0]
+            sibling = _text(deal.get("famly_childid"))
+            if norm_stage(pipeline) == child_sync.OPERATIONS_PIPELINE and sibling and sibling != self.child.id:
+                out.append((sibling, other_deal))
+        return out
+
+    def __call__(self, famly: FamlyContact, contact, changes: dict) -> list:
+        """The changed properties a sibling's Famly contact disagrees with (sorted)."""
+        attrs = dict(FIELDS)
+        conflicts, siblings = set(), []
+        for sibling_id, sibling_deal in self._sibling_child_ids(contact):
+            sibling_contacts = read_contacts(self.gql, sibling_id)
+            matcher = Matcher(self.gql, sibling_id, [contact], sibling_contacts)
+            same_parent = [c for c in sibling_contacts.values() if contact in matcher._find(c)]
+            found = {prop for c in same_parent for prop, value in changes.items()
+                     if getattr(c, attrs[prop]) and not _famly_same(prop, value, getattr(c, attrs[prop]))}
+            if found:
+                conflicts |= found
+                siblings.append((sibling_id, sibling_deal))
+        props = sorted(conflicts)
+        if props and self.mode == "live" and store.flag_once(self.child.id, f"sibling_conflict:{famly.id}",
+                                                             path=self.store_path):
+            try:
+                named = [(child_sync.read_child(self.gql, s) or _Unnamed(), d) for s, d in siblings]
+                self.post(sibling_conflict_text(self.child, self.deal_id, named, props))
+            except Exception as exc:  # noqa: BLE001 - Slack never fails the sync
+                logger.warning("FAMLY SYNC child=%s sibling flag not posted (%s)", self.child.id, type(exc).__name__)
+        elif not props:
+            store.clear_flag(self.child.id, f"sibling_conflict:{famly.id}", path=self.store_path)
+        return props
+
+
+class _Unnamed:
+    full_name = ""
+
+
+def sync_contact(famly: FamlyContact | None, matcher: Matcher, mode: str, hubspot, blanks_path: Path,
+                 siblings=None):
+    """(status, note) for one queued contact. `siblings`: a SiblingCheck (None = no sibling check, tests only)."""
     if famly is None:
         return store.SKIPPED, "contact_not_on_child"
     if not famly.parental:
@@ -228,14 +323,30 @@ def sync_contact(famly: FamlyContact | None, matcher: Matcher, mode: str, hubspo
             record_blanks(famly.id, contact.id, blanks, blanks_path)
         except OSError as exc:
             logger.warning("FAMLY SYNC contact=%s blanks list not written (%s)", famly.id, type(exc).__name__)
-    fields = ",".join(sorted(changes))
     blank_note = (" blank:" + ",".join(sorted(blanks))) if blanks else ""
     if not changes:
         logger.info("FAMLY SYNC contact=%s hubspot=%s no change%s", famly.id, contact.id, blank_note)
         return store.DONE, "no_change" + blank_note
+    conflict_note = ""
+    if siblings is not None:
+        try:
+            conflicts = siblings(famly, contact, changes)
+        except Exception as exc:  # noqa: BLE001 - a sibling we cannot read: patch nothing
+            logger.warning("FAMLY SYNC contact=%s hubspot=%s sibling check failed (%s)", famly.id, contact.id,
+                           type(exc).__name__)
+            return store.FAILED, "sibling_check_failed"
+        if conflicts:
+            conflict_note = " sibling_conflict:" + ",".join(conflicts)
+            logger.info("FAMLY SYNC contact=%s hubspot=%s sibling conflict=%s", famly.id, contact.id,
+                        ",".join(conflicts))
+            changes = {k: v for k, v in changes.items() if k not in conflicts}
+            if not changes:
+                return store.DONE, ("no_change" + conflict_note + blank_note).strip()
+    fields = ",".join(sorted(changes))
+    blank_note = conflict_note + blank_note
     if mode != "live":
         logger.info("FAMLY SYNC contact=%s hubspot=%s dry would patch=%s%s", famly.id, contact.id, fields, blank_note)
-        return store.DONE, f"dry:{fields}{blank_note}"
+        return store.DRY_CHECKED, f"{store.DRY_NOTE_PREFIX}{fields}{blank_note}"   # stays queued for live
     try:
         hubspot.write_contact_details(contact.id, changes)
     except Exception as exc:  # noqa: BLE001 - one PATCH, never retried
@@ -330,7 +441,7 @@ def bill_payer(child, deal_id: str, deal: dict, famly_contacts: dict, matcher: M
     if mode != "live" or not bill_payer_enabled():
         logger.info("FAMLY SYNC child=%s deal=%s would move bill payer label to hubspot=%s (from %s)",
                     child.id, deal_id, target.id, ",".join(c.id for c in others) or "none")
-        return "dry:bill_payer_label"
+        return PAYER_WOULD_MOVE
     added = False
     try:
         if not target.has_type(label["typeId"]):
@@ -398,7 +509,9 @@ def sync_child_contacts(child_id: str, contact_ids: list, mode: str, gql, hubspo
         logger.warning("FAMLY SYNC child=%s contacts read failed (%s)", child_id, type(exc).__name__)
         return every(store.FAILED, "contacts_read_failed")
 
-    out = {c: sync_contact(famly_contacts.get(c), matcher, mode, hubspot, blanks_path) for c in contact_ids}
+    siblings = SiblingCheck(child, deal_id, gql, hubspot, mode, post, store_path)
+    out = {c: sync_contact(famly_contacts.get(c), matcher, mode, hubspot, blanks_path, siblings)
+           for c in contact_ids}
     try:
         payer_code = bill_payer(child, deal_id, deal, famly_contacts, matcher, mode, hubspot, scan_payers, post,
                                 store_path)
@@ -406,7 +519,15 @@ def sync_child_contacts(child_id: str, contact_ids: list, mode: str, gql, hubspo
         logger.warning("FAMLY SYNC child=%s bill payer check failed (%s)", child_id, type(exc).__name__)
         payer_code = "bill_payer_check_failed"
     logger.info("FAMLY SYNC child=%s deal=%s bill payer=%s", child_id, deal_id, payer_code)
-    return {c: (status, f"{note} bp:{payer_code}"[:200]) for c, (status, note) in out.items()}
+    # A dry run where the label would move keeps the child's finished contacts queued for live too (Drew
+    # 2026-12-03). In live with FAMLY_SYNC_BILL_PAYER off the label never moves, so the events finish.
+    hold = mode != "live" and payer_code == PAYER_WOULD_MOVE
+    results = {}
+    for c, (status, note) in out.items():
+        if hold and status == store.DONE:
+            status, note = store.DRY_CHECKED, f"{store.DRY_NOTE_PREFIX}{note}"
+        results[c] = (status, f"{note} bp:{payer_code}"[:200])
+    return results
 
 
 class _DealProps:
@@ -426,7 +547,7 @@ class _DealProps:
 def drain(limit: int = 200, mode: str = "dry", gql=None, hubspot=None, registry_deals=None, scan_payers=None,
           post=None, store_path=None, blanks_path: Path = BLANKS_CSV) -> dict:
     """Queued Contact events once (the caller holds the sync lock). Counts by status."""
-    events = store.queued_events(CONTACT_OBJECT, limit=limit, path=store_path)
+    events = store.queued_events(CONTACT_OBJECT, limit=limit, path=store_path, unchecked_only=(mode != "live"))
     by_child: dict = {}
     missing = []
     for event in events:
@@ -459,6 +580,9 @@ def drain(limit: int = 200, mode: str = "dry", gql=None, hubspot=None, registry_
                                       post, store_path, blanks_path)
         for contact_id, event_ids in by_contact.items():
             status, note = results[contact_id]
-            store.finish(event_ids, status, note, path=store_path)
+            if status == store.DRY_CHECKED:
+                store.mark_dry_checked(event_ids, note, path=store_path)
+            else:
+                store.finish(event_ids, status, note, path=store_path)
             counts[status] = counts.get(status, 0) + 1
     return {"contacts": sum(len(c) for c in by_child.values()), "no_ids": len(missing), **counts}

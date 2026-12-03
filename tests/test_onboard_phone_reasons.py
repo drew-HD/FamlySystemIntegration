@@ -42,24 +42,24 @@ class ReasonCodeTests(unittest.TestCase):
     def test_what_is_accepted_is_unchanged_and_a_success_has_no_reason(self):
         self.assertEqual(phone.explain("0" + D), ("+44" + D, None))
         self.assertEqual(phone.explain("+1" + D), ("+1" + D, None))
-        self.assertEqual(phone.pick_phone({"mobilephone": "0" + D}), ("mobile", "MOBILE", "+44" + D))
-        self.assertEqual(phone.pick_phone({"mobilephone": D}), ("mobile", "MOBILE", None))
+        self.assertEqual(phone.pick_phone({"phone": "0" + D}), ("mobile", "MOBILE", "+44" + D))
+        self.assertEqual(phone.pick_phone({"phone": D}), ("mobile", "MOBILE", None))
 
     def test_pick_phone_detail_names_the_property_and_the_reason(self):
-        self.assertEqual(phone.pick_phone_detail({"phone": D}),
-                         ("work", "WORK", None, phone.REASON_PREFIX, "phone"))
+        self.assertEqual(phone.pick_phone_detail({"work_number": D}),
+                         ("work", "WORK", None, phone.REASON_PREFIX, "work_number"))
         self.assertEqual(phone.pick_phone_detail({}), ("none", None, None, None, None))
 
 
 class LogLineTests(Phase2Case):
     def test_the_log_line_carries_the_code_slot_and_property_and_no_digits_of_the_number(self):
         bad = "09876543"                                        # 0 + 7 digits: wrong length
-        self.hub.contacts["c2"]["mobilephone"] = bad
+        self.hub.contacts["c2"]["phone"] = bad
         self.run_through()
         lines = [l for l in self.logs if "phone not normalised" in l]
         self.assertEqual(len(lines), 1)
         self.assertIn("reason=phone_wrong_length", lines[0])
-        self.assertIn("property=mobilephone", lines[0])
+        self.assertIn("property=phone", lines[0])
         self.assertIn("slot=1", lines[0])
         self.assertIn(f"deal={DEAL}", lines[0])
         for chunk in ("98765", "9876543", bad):

@@ -95,6 +95,10 @@ if CHILD_FULL_NAME_PROPERTY not in DEAL_PROPERTIES:
 # the plan never carries them. The WhatsApp property name is HubSpot's standard
 # one ("WhatsApp phone number"); override with HUBSPOT_WHATSAPP_PROPERTY.
 WHATSAPP_PROPERTY = os.environ.get("HUBSPOT_WHATSAPP_PROPERTY", "hs_whatsapp_phone_number")
+# Drew 2026-12-03: the work phone lives in `work_number` (a phone-number property); the old text property
+# `work_phone_number` is copied over once by `hubspot-work-number-migrate`, then deleted by hand.
+WORK_NUMBER_PROPERTY = "work_number"
+OLD_WORK_NUMBER_PROPERTY = "work_phone_number"
 CONTACT_PROPERTIES = (
     "email",
     # The contact's other email addresses, semicolon separated: a parent's Famly email may be one of
@@ -104,6 +108,7 @@ CONTACT_PROPERTIES = (
     "lastname",
     "mobilephone",
     "phone",
+    WORK_NUMBER_PROPERTY,
     WHATSAPP_PROPERTY,
     "address",
     "city",
@@ -304,6 +309,25 @@ class HubSpotClient:
                 return found
         raise HubSpotError("deal search did not end")
 
+    def search_contacts(self, filters: list[dict], properties: list[str], limit: int = 100) -> list[dict]:
+        """READ-ONLY contact search (a POST that only reads), like `search_deals`: ONE filter group (ANDed);
+        every match's `{"id", **properties}` over all pages. Used by `hubspot-work-number-migrate`."""
+        found: list[dict] = []
+        after = None
+        for _ in range(500):                                  # a runaway cursor must end
+            body = {"filterGroups": [{"filters": filters}], "properties": list(properties), "limit": limit,
+                    "sorts": [{"propertyName": "hs_object_id", "direction": "ASCENDING"}]}
+            if after:
+                body["after"] = after
+            page = self._call("POST", "/crm/v3/objects/contacts/search", json_body=body)
+            for row in page.get("results") or []:
+                if isinstance(row, dict):
+                    found.append({"id": str(row.get("id")), **(row.get("properties") or {})})
+            after = ((page.get("paging") or {}).get("next") or {}).get("after")
+            if not after:
+                return found
+        raise HubSpotError("contact search did not end")
+
     def get_contact(self, contact_id: str) -> dict:
         body = self._get(
             f"/crm/v3/objects/contacts/{contact_id}",
@@ -437,7 +461,8 @@ CHILD_DOB_PROPERTY = "child_date_of_birth"
 # The Famly -> HubSpot contact sync (actions/famly_webhook/contact_sync.py, Drew 2026-12-02). NOT in
 # WRITABLE_DEAL_PROPERTIES: only `HubSpotDealWriter.write_contact_details` sends them, one PATCH of the differing
 # fields on one HubSpot contact, never retried. Values are never logged.
-CONTACT_SYNC_PROPERTIES = ("firstname", "lastname", "email", "mobilephone", "phone", "address", "city", "zip")
+CONTACT_SYNC_PROPERTIES = ("firstname", "lastname", "email", "phone", "mobilephone", WORK_NUMBER_PROPERTY,
+                           "address", "city", "zip")
 
 # A follow-up for the CS team on an OPERATIONS deal (Drew, 2026-11-25: active segments and a dashboard). A dropdown
 # Drew creates in HubSpot; only `write_followup` writes it, with exactly these values. Nothing creates notes on deals.
@@ -553,6 +578,25 @@ class HubSpotDealWriter(HubSpotClient):
             raise ValueError("refusing to write a blank contact property")
         self._call("PATCH", f"/crm/v3/objects/contacts/{contact_id}",
                    json_body={"properties": {k: v.strip() for k, v in properties.items()}}, attempts=1)
+
+    def write_work_numbers(self, values: dict) -> set:
+        """ONE-OFF (`hubspot-work-number-migrate --confirm`, Drew 2026-12-03): set `work_number` on up to 100
+        contacts in ONE batch update, never retried. Returns the contact ids HubSpot reports as updated (a 207
+        partial answer leaves the others out). Values are never logged.
+
+        Raises:
+            ValueError: more than 100, none, or a blank value (nothing sent).
+            HubSpotError: the request failed.
+        """
+        if not values or len(values) > 100:
+            raise ValueError("write_work_numbers takes 1 to 100 contacts")
+        if any(not isinstance(v, str) or not v.strip() for v in values.values()):
+            raise ValueError("refusing to write a blank work_number")
+        body = self._call("POST", "/crm/v3/objects/contacts/batch/update",
+                          json_body={"inputs": [{"id": str(cid), "properties": {WORK_NUMBER_PROPERTY: v.strip()}}
+                                                for cid, v in values.items()]},
+                          attempts=1, ok_statuses=(200, 207))
+        return {str(r.get("id")) for r in body.get("results") or [] if isinstance(r, dict)}
 
     @staticmethod
     def _bill_payer_type(label_type: dict) -> dict:

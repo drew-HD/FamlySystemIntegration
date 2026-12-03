@@ -18,7 +18,7 @@ MUM, DAD, GRAN = "aaaaaaaa-0000-0000-0000-000000000001", "aaaaaaaa-0000-0000-000
     "aaaaaaaa-0000-0000-0000-000000000003"
 OPS = "5001"
 HS_MUM, HS_DAD = "701", "702"
-STAGES = {"s_ops": ("Operations", "Enrolled")}
+STAGES = {"s_ops": ("Operations", "Enrolled"), "s_adhoc": ("Ad Hoc", "Approved")}
 BP = {"typeId": 91, "label": "Bill Payer", "category": "USER_DEFINED"}
 PRIMARY = {"typeId": 3, "label": None, "category": "HUBSPOT_DEFINED"}
 
@@ -32,23 +32,33 @@ def contact_node(cid, first, last, email, relation="Mother", phones=(("07700 900
 
 
 def hs_props(first, last, mail, **over):
-    base = {"firstname": first, "lastname": last, "email": mail, "mobilephone": "+447700900123",
+    base = {"firstname": first, "lastname": last, "email": mail, "phone": "+447700900123",
+            "mobilephone": "+447700900123",
             "address": "1 High St", "zip": "ec1a1bb", "city": "London"}
     base.update(over)
     return base
 
 
+SIB, SIB_OPS = "sib-child", "6001"
+
+
 class FakeGql:
-    def __init__(self, contacts, refs=None):
-        self.contacts, self.refs = contacts, refs or {}
+    """`siblings`: {child id: [contact nodes]} for a sibling child; `refs`: {hubspot id: [famly ids]}."""
+
+    def __init__(self, contacts, refs=None, siblings=None):
+        self.contacts, self.refs, self.siblings = contacts, refs or {}, siblings or {}
 
     def execute(self, query_path, variables, operation_name):
+        child = (variables.get("childIds") or [CHILD])[0]
         if operation_name == child_sync.OPERATION:
+            name = {"firstName": "Alice", "lastName": "Smith"} if child == CHILD else \
+                {"firstName": "Bob", "lastName": "Smith"}
             return {"data": {"children": {"listByChildIds": {"result": [{
-                "id": CHILD, "name": {"firstName": "Alice", "lastName": "Smith"},
+                "id": child, "name": name,
                 "externalSystemsReferences": [{"system": "HUBSPOT", "foreignId": OPS}]}]}}}}
         if operation_name == contact_sync.OPERATION:
-            return {"data": {"contacts": {"list": {"result": self.contacts, "next": None}}}}
+            result = self.contacts if child == CHILD else self.siblings.get(child, [])
+            return {"data": {"contacts": {"list": {"result": result, "next": None}}}}
         if operation_name == "OnboardContactByReference":
             ids = self.refs.get(variables["foreignId"], [])
             return {"data": {"contacts": {"listByExternalSystemReference": {
@@ -57,13 +67,18 @@ class FakeGql:
 
 
 class FakeHub:
-    def __init__(self, contacts, links, fail=None):
+    """`contact_deals`: {hubspot contact id: [other deal ids]}; `deals`: {deal id: deal props} for those."""
+
+    def __init__(self, contacts, links, fail=None, contact_deals=None, deals=None):
         self.contacts, self.links, self.fail, self.calls = contacts, links, fail or set(), []
+        self.contact_deals, self.deals = contact_deals or {}, deals or {}
 
     def stage_names(self):
         return STAGES
 
     def get_deal(self, deal_id, extra_properties=()):
+        if deal_id in self.deals:
+            return dict(self.deals[deal_id])
         assert "location_of_interest" in extra_properties
         return {"dealstage": "s_ops", "famly_childid": CHILD, "location_of_interest": "City"}
 
@@ -71,6 +86,9 @@ class FakeHub:
         return dict(self.contacts[cid])
 
     def associations(self, from_type, from_id, to_type):
+        if from_type == "contact":
+            assert to_type == "deal"
+            return [{"id": d, "types": []} for d in [OPS, *self.contact_deals.get(from_id, [])]]
         assert (from_type, from_id, to_type) == ("deal", OPS, "contact")
         return [{"id": cid, "types": [dict(t) for t in types]} for cid, types in self.links.items()]
 
@@ -109,17 +127,19 @@ class Base(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
 
-    def run_sync(self, famly, hub_contacts, links, contact_ids=(MUM,), mode="live", refs=None, fail=None):
-        self.hub = FakeHub(hub_contacts, links, fail)
+    def run_sync(self, famly, hub_contacts, links, contact_ids=(MUM,), mode="live", refs=None, fail=None,
+                 contact_deals=None, deals=None, siblings=None):
+        self.hub = FakeHub(hub_contacts, links, fail, contact_deals, deals)
         return contact_sync.sync_child_contacts(
-            CHILD, list(contact_ids), mode, FakeGql(famly, refs), self.hub, lambda c: [],
+            CHILD, list(contact_ids), mode, FakeGql(famly, refs, siblings), self.hub, lambda c: [],
             lambda site: list(self.payers), self.posts.append, self.db, self.blanks)
 
     def default(self, **mum_over):
         famly = [contact_node(MUM, "Jane", "Smith", "mum@example.com"),
                  contact_node(DAD, "John", "Smith", "dad@example.com", relation="Father", phones=())]
         hub = {HS_MUM: hs_props("Jane", "Smith", "mum@example.com", **mum_over),
-               HS_DAD: hs_props("John", "Smith", "dad@example.com", mobilephone="", address="", zip="", city="")}
+               HS_DAD: hs_props("John", "Smith", "dad@example.com", phone="", mobilephone="", address="", zip="",
+                                city="")}
         links = {HS_MUM: [PRIMARY, BP], HS_DAD: [PRIMARY]}
         return famly, hub, links
 
@@ -146,13 +166,13 @@ class FieldSyncTests(Base):
         self.assertTrue(note.startswith("patched:address,email,firstname,mobilephone"))
 
     def test_blank_in_famly_is_never_cleared_and_listed_once(self):
-        famly, hub, links = self.default(phone="020 7946 0000")
+        famly, hub, links = self.default(work_number="020 7946 0000")
         famly[0]["name"]["lastName"] = ""
         famly[0]["address"] = None
         for _ in range(2):
             status, note = self.run_sync(famly, hub, links)[MUM]
         self.assertEqual((status, self.patches()), (store.DONE, []))
-        self.assertIn("blank:address,city,lastname,zip", note)       # `phone` not blank: Famly has a mobile
+        self.assertIn("blank:address,city,lastname,zip", note)   # `work_number` not blank: Famly has a mobile
         rows = list(csv.DictReader(self.blanks.read_text().splitlines()))
         self.assertEqual(sorted(r["property"] for r in rows), ["address", "city", "lastname", "zip"])
         self.assertNotIn("Smith", self.blanks.read_text())
@@ -186,7 +206,7 @@ class FieldSyncTests(Base):
         famly, hub, links = self.default(firstname="Janet")
         links[HS_MUM], links[HS_DAD] = [PRIMARY], [PRIMARY, BP]
         out = self.run_sync(famly, hub, links, mode="dry")
-        self.assertEqual(out[MUM], (store.DONE, "dry:firstname bp:dry:bill_payer_label"))
+        self.assertEqual(out[MUM], (store.DRY_CHECKED, "dry:firstname bp:dry:bill_payer_label"))
         self.assertEqual(self.hub.calls, [])
         famly, hub, links = self.default(firstname="Janet")
         out = self.run_sync(famly, hub, links, fail={"patch"})
@@ -265,6 +285,142 @@ class BillPayerTests(Base):
                 out = self.run_sync(famly, hub, links, contact_ids=(DAD,))
                 self.assertTrue(out[DAD][1].endswith("bp:" + code))
                 self.assertEqual([c for c in self.hub.calls if c[0] != "patch"], [])
+
+
+SIB_MUM = "aaaaaaaa-0000-0000-0000-000000000009"
+
+
+class PhoneAndSiblingTests(Base):
+    """Drew 2026-12-03: Famly MOBILE -> phone + mobilephone, WORK -> work_number; sibling conflicts skipped."""
+
+    def test_mobile_goes_to_phone_and_mobilephone_work_to_work_number(self):
+        famly, hub, links = self.default(phone="", mobilephone="+447700900999", work_number="")
+        famly[0]["phoneNumbers"].append({"value": "020 7946 0000", "phoneType": "WORK"})
+        self.run_sync(famly, hub, links)
+        self.assertEqual(self.patches(), [("patch", HS_MUM, {"phone": "07700 900123", "mobilephone": "07700 900123",
+                                                              "work_number": "020 7946 0000"})])
+        self.assertNotIn("work_phone_number", [p for p, _ in contact_sync.FIELDS])
+
+    def sibling(self, email="mum@example.com", first="Jane", stage="s_ops"):
+        return {"contact_deals": {HS_MUM: [SIB_OPS]},
+                "deals": {SIB_OPS: {"dealstage": stage, "famly_childid": SIB}},
+                "siblings": {SIB: [contact_node(SIB_MUM, first, "Smith", email)]}}
+
+    def test_sibling_disagreeing_field_is_not_patched_and_flagged_once(self):
+        famly, hub, links = self.default(firstname="Janet", address="2 Low Rd")
+        for _ in range(2):
+            out = self.run_sync(famly, hub, links, **self.sibling(first="Janey"))
+            self.assertEqual(self.patches(), [("patch", HS_MUM, {"address": "1 High St"})])
+        self.assertIn("sibling_conflict:firstname", out[MUM][1])
+        flags = [p for p in self.posts if "Siblings" in p]
+        self.assertEqual(len(flags), 1)
+        self.assertIn("Bob Smith", flags[0])
+        self.assertIn("firstname", flags[0])
+        self.assertNotIn("Janey", flags[0])
+
+    def test_sibling_that_agrees_or_is_not_an_operations_deal_does_not_block(self):
+        famly, hub, links = self.default(firstname="Janet")
+        self.run_sync(famly, hub, links, **self.sibling())
+        self.assertEqual(self.patches(), [("patch", HS_MUM, {"firstname": "Jane"})])
+        famly, hub, links = self.default(firstname="Janet")
+        self.run_sync(famly, hub, links, **self.sibling(first="Janey", stage="s_adhoc"))
+        self.assertEqual(self.patches(), [("patch", HS_MUM, {"firstname": "Jane"})])
+
+    def test_sibling_without_a_matching_famly_contact_does_not_block(self):
+        famly, hub, links = self.default(firstname="Janet")
+        self.run_sync(famly, hub, links, **self.sibling(email="someone@example.com", first="Janey"))
+        self.assertEqual(self.patches(), [("patch", HS_MUM, {"firstname": "Jane"})])
+
+    def test_all_fields_conflicting_patches_nothing_and_dry_posts_nothing(self):
+        famly, hub, links = self.default(firstname="Janet")
+        out = self.run_sync(famly, hub, links, mode="dry", **self.sibling(first="Janey"))
+        self.assertEqual(out[MUM][0], store.DONE)
+        self.assertTrue(out[MUM][1].startswith("no_change sibling_conflict:firstname"))
+        self.assertEqual((self.hub.calls, self.posts), ([], []))
+
+    def test_sibling_read_failure_patches_nothing(self):
+        famly, hub, links = self.default(firstname="Janet")
+        with mock.patch.object(contact_sync, "read_contacts", side_effect=[
+                {c["id"]: contact_sync.FamlyContact(c) for c in famly}, RuntimeError("down")]):
+            out = self.run_sync(famly, hub, links, **self.sibling())
+        self.assertEqual(out[MUM][0], store.FAILED)
+        self.assertTrue(out[MUM][1].startswith("sibling_check_failed"))
+        self.assertEqual(self.patches(), [])
+
+
+class ContactDryQueueTests(Base):
+    def drain(self, mode, famly, hub, links):
+        self.fake = FakeHub(hub, links)
+        return contact_sync.drain(limit=200, mode=mode, gql=FakeGql(famly), hubspot=self.fake,
+                                  registry_deals=lambda c: [], scan_payers=lambda s: list(self.payers),
+                                  post=self.posts.append, store_path=self.db, blanks_path=self.blanks)
+
+    def rows(self):
+        with store.connect(self.db) as conn:
+            return {r["event_id"]: (r["status"], r["note"]) for r in conn.execute("SELECT * FROM famly_events")}
+
+    def test_dry_would_patch_stays_queued_skipped_by_dry_then_patched_once_live(self):
+        famly, hub, links = self.default(firstname="Janet")
+        store.enqueue("e1", "hdcity", "Contact", "Updated", CHILD, MUM, path=self.db)
+        self.drain("dry", famly, hub, links)
+        self.assertEqual(self.rows()["e1"][0], store.QUEUED)
+        self.assertTrue(self.rows()["e1"][1].startswith("dry:firstname"))
+        self.assertEqual(self.drain("dry", famly, hub, links), {"contacts": 0, "no_ids": 0})
+        self.drain("live", famly, hub, links)
+        self.assertEqual(self.fake.calls, [("patch", HS_MUM, {"firstname": "Jane"})])
+        self.assertEqual(self.rows()["e1"][0], store.DONE)
+
+    def test_dry_label_move_keeps_an_unchanged_contact_queued_but_live_with_switch_off_finishes(self):
+        famly, hub, links = self.default()
+        links[HS_MUM], links[HS_DAD] = [PRIMARY], [PRIMARY, BP]
+        store.enqueue("e1", "hdcity", "Contact", "Updated", CHILD, MUM, path=self.db)
+        self.drain("dry", famly, hub, links)
+        self.assertEqual(self.rows()["e1"], (store.QUEUED, "dry:no_change bp:dry:bill_payer_label"))
+        with mock.patch.dict(os.environ, {"FAMLY_SYNC_BILL_PAYER": "off"}):
+            self.drain("live", famly, hub, links)
+        self.assertEqual(self.rows()["e1"][0], store.DONE)
+        self.assertEqual(self.fake.calls, [])
+
+
+class ContactProbeTests(Base):
+    """famly-sync-contact-probe: test deals only; one PATCH / one label move, each read back."""
+
+    def probe(self, step, contact_id=None, confirm=False, deal=OPS, fail=None):
+        from actions.famly_webhook import contact_probe
+
+        famly, hub, links = self.default()
+        self.hub = FakeHub(hub, links, fail)
+        self.hub.get_contact = lambda cid: dict(self.hub.contacts[cid])
+        orig = self.hub.write_contact_details
+
+        def write(cid, props):
+            orig(cid, props)
+            self.hub.contacts[cid].update(props)
+        self.hub.write_contact_details = write
+        return contact_probe.run(deal, step, hubspot=self.hub, test_deals={OPS}, contact_id=contact_id,
+                                 confirm=confirm, out=lambda s: None, reports_dir=self.tmp)
+
+    def test_refuses_a_deal_not_on_the_test_list_and_a_contact_not_on_the_deal(self):
+        from actions.adhoc_probe.runner import ProbeRefused
+        with self.assertRaises(ProbeRefused):
+            self.probe("list", deal="9999")
+        with self.assertRaises(ProbeRefused):
+            self.probe("contact-patch", contact_id="nope", confirm=True)
+        self.assertEqual(self.hub.calls, [])
+
+    def test_without_confirm_nothing_is_sent(self):
+        self.probe("contact-patch", HS_DAD)
+        self.probe("label-move", HS_DAD)
+        self.assertEqual(self.hub.calls, [])
+
+    def test_contact_patch_and_label_move_are_read_back(self):
+        out = self.probe("contact-patch", HS_DAD, confirm=True)
+        self.assertEqual(self.hub.calls, [("patch", HS_DAD, {"work_number": "+442079460000"})])
+        self.assertTrue(out["readBackMatches"])
+        out = self.probe("label-move", HS_DAD, confirm=True)
+        self.assertEqual(self.hub.calls, [("add", HS_DAD), ("remove", HS_MUM)])
+        self.assertEqual((out["labelOnlyOnTarget"], out["otherLabelsKept"]), (True, True))
+        self.assertNotIn("7700", Path(out["report"]).read_text())
 
 
 class RunAndWriterTests(Base):
