@@ -13,7 +13,10 @@ reports/famly_sync_blanks.csv (ids and property names only) for a future data-cl
 birth posts a Slack flag (child name + deal link; never the date).
 
 FAMLY_SYNC_MODE: off = nothing runs; dry = read and compare, log the property names that would change, no PATCH,
-no Slack; live = PATCH. Logs and the events table carry ids, codes and property names only.
+no Slack; live = PATCH. A dry run that WOULD patch leaves the child's events queued (note `dry:<properties>`) so
+the first live run syncs them (Drew 2026-12-03); later dry runs skip those events and look only at new ones. No
+change, skips and failures finish in dry exactly as in live. `child_full_name` is not synced (may hold a middle
+name, Drew 2026-12-03); the deal's `child_date_of_birth` is still written (Drew 2026-12-03). Logs and the events table carry ids, codes and property names only.
 """
 
 import csv
@@ -207,7 +210,7 @@ def sync_child(child_id: str, mode: str, gql, hubspot, registry_deals, post, bla
         return store.DONE, "no_change" + blank_note
     if mode != "live":
         logger.info("FAMLY SYNC child=%s deal=%s dry would patch=%s%s", child_id, deal_id, fields, blank_note)
-        return store.DONE, f"dry:{fields}{blank_note}"
+        return store.DRY_CHECKED, f"{store.DRY_NOTE_PREFIX}{fields}{blank_note}"   # stays queued for live
     try:
         hubspot.write_child_details(deal_id, changes)
     except Exception as exc:  # noqa: BLE001 - one PATCH, never retried
@@ -247,7 +250,7 @@ def run(limit: int = 200, mode: str | None = None, gql=None, hubspot=None, regis
 
 
 def _drain(limit, mode, gql, hubspot, registry_deals, post, store_path, blanks_path) -> dict:
-    events = store.queued_events(CHILD_OBJECT, limit=limit, path=store_path)
+    events = store.queued_events(CHILD_OBJECT, limit=limit, path=store_path, unchecked_only=(mode != "live"))
     by_child: dict = {}
     no_child = []
     for event in events:
@@ -274,6 +277,9 @@ def _drain(limit, mode, gql, hubspot, registry_deals, post, store_path, blanks_p
     counts: dict = {}
     for child_id, event_ids in by_child.items():
         status, note = sync_child(child_id, mode, gql, hubspot, registry_deals, post, blanks_path)
-        store.finish(event_ids, status, note, path=store_path)
+        if status == store.DRY_CHECKED:
+            store.mark_dry_checked(event_ids, note, path=store_path)
+        else:
+            store.finish(event_ids, status, note, path=store_path)
         counts[status] = counts.get(status, 0) + 1
     return {"mode": mode, "children": len(by_child), "no_child_id": len(no_child), **counts}

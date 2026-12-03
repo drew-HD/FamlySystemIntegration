@@ -110,7 +110,8 @@ class SyncChildTests(unittest.TestCase):
 
     def test_dry_mode_never_patches_or_posts(self):
         status, note = self.sync(node(), {OPS: ops_deal(child_date_of_birth="2020-01-01")}, mode="dry")
-        self.assertEqual((status, note, self.hub.writes, self.posts), (store.DONE, "dry:child_date_of_birth", [], []))
+        self.assertEqual((status, note, self.hub.writes, self.posts),
+                         (store.DRY_CHECKED, "dry:child_date_of_birth", [], []))
 
     def test_registry_fallback_when_no_operations_reference(self):
         row = node(externalSystemsReferences=[{"system": "HUBSPOT", "foreignId": ADHOC}])
@@ -182,6 +183,96 @@ class SyncChildTests(unittest.TestCase):
             out = child_sync.run(mode="live", gql=FakeGql(node()), hubspot=FakeHub({}), store_path=self.db)
         self.assertTrue(out["locked"])
         self.assertEqual(len(store.queued_events("Child", path=self.db)), 1)
+
+
+class DryRunQueueTests(unittest.TestCase):
+    """Drew 2026-12-03: a dry run that would patch leaves the events queued for the first live run."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.db = self.tmp / "sync.sqlite3"
+        self.posts = []
+
+    def run_sync(self, mode, deals, gql=None):
+        self.hub = FakeHub(deals)
+        self.gql = gql or FakeGql(node())
+        return child_sync.run(mode=mode, gql=self.gql, hubspot=self.hub, registry_deals=lambda c: [],
+                              post=self.posts.append, store_path=self.db, blanks_path=self.tmp / "blanks.csv")
+
+    def rows(self):
+        with store.connect(self.db) as conn:
+            return {r["event_id"]: (r["status"], r["note"]) for r in conn.execute("SELECT * FROM famly_events")}
+
+    def test_dry_would_patch_stays_queued_with_note_and_sends_nothing(self):
+        store.enqueue("e1", "hdcity", "Child", "Updated", CHILD, None, path=self.db)
+        out = self.run_sync("dry", {OPS: ops_deal(child_first_name="Al")})
+        self.assertEqual(out[store.DRY_CHECKED], 1)
+        self.assertEqual(self.rows()["e1"], (store.QUEUED, "dry:child_first_name"))
+        self.assertEqual((self.hub.writes, self.posts), ([], []))
+        self.assertEqual(store.dry_checked_count(self.db), 1)
+
+    def test_second_dry_run_does_not_reread_a_checked_child(self):
+        store.enqueue("e1", "hdcity", "Child", "Updated", CHILD, None, path=self.db)
+        self.run_sync("dry", {OPS: ops_deal(child_first_name="Al")})
+        out = self.run_sync("dry", {OPS: ops_deal(child_first_name="Al")})
+        self.assertEqual((out["children"], self.gql.calls), (0, 0))
+        self.assertEqual(self.rows()["e1"][0], store.QUEUED)
+
+    def test_new_event_for_the_same_child_is_checked_again_in_dry(self):
+        store.enqueue("e1", "hdcity", "Child", "Updated", CHILD, None, path=self.db)
+        self.run_sync("dry", {OPS: ops_deal(child_first_name="Al")})
+        store.enqueue("e2", "hdcity", "Child", "Updated", CHILD, None, path=self.db)
+        out = self.run_sync("dry", {OPS: ops_deal(child_first_name="Al")})
+        self.assertEqual((out["children"], self.gql.calls, len(self.hub.writes)), (1, 1, 0))
+        self.assertEqual({k: v[0] for k, v in self.rows().items()}, {"e1": store.QUEUED, "e2": store.QUEUED})
+
+    def test_live_after_dry_patches_once_and_finishes_every_event(self):
+        store.enqueue("e1", "hdcity", "Child", "Updated", CHILD, None, path=self.db)
+        self.run_sync("dry", {OPS: ops_deal(child_first_name="Al")})
+        store.enqueue("e2", "hdcity", "Child", "Updated", CHILD, None, path=self.db)
+        out = self.run_sync("live", {OPS: ops_deal(child_first_name="Al")})
+        self.assertEqual((out["children"], out[store.DONE], self.gql.calls), (1, 1, 1))
+        self.assertEqual(self.hub.writes, [(OPS, {"child_first_name": "Alice"})])
+        self.assertEqual(self.rows(), {"e1": (store.DONE, "patched:child_first_name"),
+                                       "e2": (store.DONE, "patched:child_first_name")})
+        self.assertEqual(store.dry_checked_count(self.db), 0)
+        again = self.run_sync("live", {OPS: ops_deal(child_first_name="Al")})
+        self.assertEqual((again["children"], len(self.hub.writes)), (0, 0))
+
+    def test_checked_event_waits_for_live_when_a_later_dry_result_is_no_change(self):
+        store.enqueue("e1", "hdcity", "Child", "Updated", CHILD, None, path=self.db)
+        self.run_sync("dry", {OPS: ops_deal(child_first_name="Al")})
+        store.enqueue("e2", "hdcity", "Child", "Updated", CHILD, None, path=self.db)
+        self.run_sync("dry", {OPS: ops_deal()})
+        self.assertEqual(self.rows(), {"e1": (store.QUEUED, "dry:child_first_name"), "e2": (store.DONE, "no_change")})
+        out = self.run_sync("live", {OPS: ops_deal()})
+        self.assertEqual((out["children"], len(self.hub.writes), self.rows()["e1"]), (1, 0, (store.DONE, "no_change")))
+
+    def test_dry_no_change_skip_and_failure_finish_as_in_live(self):
+        store.enqueue("e1", "hdcity", "Child", "Updated", CHILD, None, path=self.db)
+        self.run_sync("dry", {OPS: ops_deal()})
+        self.assertEqual(self.rows()["e1"], (store.DONE, "no_change"))
+        store.enqueue("e2", "hdcity", "Child", "Updated", CHILD, None, path=self.db)
+        self.run_sync("dry", {}, gql=FakeGql(node(externalSystemsReferences=[])))
+        self.assertEqual(self.rows()["e2"][0], store.SKIPPED)
+        store.enqueue("e3", "hdcity", "Child", "Updated", CHILD, None, path=self.db)
+        self.run_sync("dry", {}, gql=FakeGql(error=RuntimeError("down")))
+        self.assertEqual(self.rows()["e3"], (store.FAILED, "famly_read_failed"))
+
+    def test_store_guards_dry_notes_and_status_command_counts_them(self):
+        from actions.famly_webhook import cli_status
+        store.enqueue("e1", "hdcity", "Child", "Updated", CHILD, None, path=self.db)
+        with self.assertRaises(ValueError):
+            store.mark_dry_checked(["e1"], "patched:x", path=self.db)
+        with self.assertRaises(ValueError):
+            store.finish(["e1"], store.DRY_CHECKED, "dry:x", path=self.db)
+        store.mark_dry_checked(["e1"], "dry:child_urn", path=self.db)
+        self.assertEqual(store.queued_events("Child", path=self.db, unchecked_only=True), [])
+        self.assertEqual(len(store.queued_events("Child", path=self.db)), 1)
+        import os
+        from unittest import mock
+        with mock.patch.dict(os.environ, {"FAMLY_SYNC_STORE_PATH": str(self.db)}):
+            self.assertEqual(cli_status.handle(None)["dryChecked"], 1)
 
 
 class WriterTests(unittest.TestCase):
