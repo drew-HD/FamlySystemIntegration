@@ -1,0 +1,242 @@
+"""Plan changes, step 5 (read only): read and check the three HubSpot change groups on a deal.
+
+    change of hours        change_of_hours=Yes, change_of_hours_start_date, monday..saturday__change_of_hours_,
+                           change_of_hours_approval (Yes/No)
+    funding reconfirmation funding_reconfirmation_received=Yes, _new_grace_period_end, _new_end_date, _approval
+                           (the grace period end is the end date that counts, Drew 2026-12-03: the new grace
+                           period end is compared with grace_period_end_date; the new funding end is shown only)
+    advanced fee extension advanced_fee_extension_requested=Yes, _new_end_date, _approval
+                           (compared with advanced_fee_discount_end_date)
+
+Change of hours becomes a `plan_update.UpdateRequest`: the plan in force on the change date is read from Famly
+(read-only), the ONE session-catalogue node (institution + funded branch/variant) holding all of its sessions is
+found, and each new day's slot is mapped through that same node. Nothing is guessed: any doubt is a hard error.
+The two end-date groups are checked and summarised only (plan_update cannot extend a plan yet). A new end date may
+be earlier than the current one (Drew 2026-12-03): shown as shortened; the same date = nothing to change.
+
+Nothing here writes to Famly or HubSpot, and nothing calls a preview. Output carries ids, codes and dates only
+(never names).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import date, datetime, timezone
+from typing import Any, Callable
+
+from actions.plan_update import runner as plan_update
+
+WEEKDAYS = (("monday", "MONDAY"), ("tuesday", "TUESDAY"), ("wednesday", "WEDNESDAY"),
+            ("thursday", "THURSDAY"), ("friday", "FRIDAY"))
+SATURDAY = "saturday__change_of_hours_"
+CHANGE_OF_HOURS_DAYS = tuple(f"{key}__change_of_hours_" for key, _ in WEEKDAYS)
+# HubSpot option values (lowercased) -> session-catalogue slot; "none" = not attending that day.
+SLOTS = {"morning": "morning", "afternoon": "afternoon", "full day": "full_day", "none": None}
+
+PROPS = (
+    "change_of_hours", "change_of_hours_start_date", "change_of_hours_approval",
+    *CHANGE_OF_HOURS_DAYS, SATURDAY,
+    "funding_reconfirmation_received", "funding_reconfirmation_new_end_date",
+    "funding_reconfirmation_new_grace_period_end", "funding_reconfirmation_approval", "grace_period_end_date",
+    "advanced_fee_extension_requested", "advanced_fee_extension_new_end_date",
+    "advanced_fee_extension_approval", "advanced_fee_discount_end_date",
+)
+ADHOC_PIPELINE = "ad hoc"
+
+
+@dataclass
+class ChangeSet:
+    kind: str
+    status: str = "none"          # none (not asked for) | ok | no_change | error
+    approval: str | None = None
+    errors: list[str] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)
+    data: dict = field(default_factory=dict)
+    request: plan_update.UpdateRequest | None = None
+
+    def fail(self, code: str) -> "ChangeSet":
+        self.errors.append(code)
+        self.status = "error"
+        return self
+
+    def as_dict(self) -> dict:
+        out = {"kind": self.kind, "status": self.status, "approval": self.approval}
+        for key in ("errors", "notes", "data"):
+            if getattr(self, key):
+                out[key] = getattr(self, key)
+        if self.request is not None:
+            out["request"] = {
+                "child_id": self.request.child_id,
+                "effective_date": self.request.effective_date.isoformat(),
+                "sessions": [{"session_id": s.session_id, "day": s.day} for s in self.request.sessions or []],
+            }
+        return out
+
+
+def _s(value: Any) -> str:
+    return "" if value is None else str(value).strip()
+
+
+def _yes(value: Any) -> bool:
+    return _s(value).lower() == "yes"
+
+
+def parse_date(value: Any) -> date | None:
+    """A HubSpot date property: 'YYYY-MM-DD' (or a longer ISO string) or epoch milliseconds. Empty = None.
+    Raises ValueError when it is neither."""
+    text = _s(value)
+    if not text:
+        return None
+    if text.isdigit():
+        return datetime.fromtimestamp(int(text) / 1000, tz=timezone.utc).date()
+    return date.fromisoformat(text[:10])
+
+
+def _date_or_fail(change: ChangeSet, deal: dict, prop: str, code: str) -> date | None:
+    try:
+        return parse_date(deal.get(prop))
+    except ValueError:
+        change.fail(f"{code}_unreadable")
+        return None
+
+
+# --------------------------------------------------------------------------- session catalogue
+def catalogue_nodes(catalogue: dict) -> list[tuple[str, dict]]:
+    """(label, slot -> session id) for every institution's non-funded branch and funded variant."""
+    out = []
+    for code, entry in sorted((catalogue.get("institutions") or {}).items()):
+        if not isinstance(entry, dict):
+            continue
+        if isinstance(entry.get("non_funded"), dict):
+            out.append((f"{code}/non_funded", entry["non_funded"]))
+        for variant, node in sorted((entry.get("funded") or {}).items()):
+            if isinstance(node, dict):
+                out.append((f"{code}/funded/{variant}", node))
+    return out
+
+
+def node_for_sessions(catalogue: dict, session_ids: set[str]) -> tuple[str, dict]:
+    """The ONE catalogue node holding every one of the plan's sessions, else PlanUpdateError."""
+    found = [(label, node) for label, node in catalogue_nodes(catalogue)
+             if session_ids <= {str(v) for v in node.values() if v}]
+    if not found:
+        raise plan_update.PlanUpdateError("sessions_not_in_catalogue", "no catalogue node holds the plan's sessions")
+    if len(found) > 1:
+        raise plan_update.PlanUpdateError("sessions_in_several_nodes", ", ".join(label for label, _ in found))
+    return found[0]
+
+
+def _booked(plan) -> list:
+    bookings = [b for part in plan.plan_parts for b in part.session_bookings]
+    return bookings or list(plan.session_bookings)
+
+
+# --------------------------------------------------------------------------- the three groups
+def change_of_hours(deal: dict, child_id: str | None, today: date, plans_reader: Callable,
+                    catalogue: Callable[[], dict]) -> ChangeSet:
+    change = ChangeSet("change_of_hours", approval=_s(deal.get("change_of_hours_approval")) or None)
+    if not _yes(deal.get("change_of_hours")):
+        return change
+    change.status = "ok"
+    start = _date_or_fail(change, deal, "change_of_hours_start_date", "start_date")
+    if start is None and not change.errors:
+        change.fail("start_date_missing")
+    elif start is not None and start < today:
+        change.fail("start_date_past")
+    slots: dict[str, str | None] = {}
+    for (key, day), prop in zip(WEEKDAYS, CHANGE_OF_HOURS_DAYS):
+        raw = _s(deal.get(prop)).lower()
+        if not raw:
+            change.fail(f"{key}_missing")
+        elif raw not in SLOTS:
+            change.fail(f"{key}_unknown_value")
+        else:
+            slots[day] = SLOTS[raw]
+    if _s(deal.get(SATURDAY)).lower() not in ("", "none"):
+        change.fail("saturday_not_supported")
+    if len(slots) == len(WEEKDAYS) and not any(slots.values()):
+        change.fail("no_days_booked")
+    if not child_id:
+        change.fail("no_famly_childid")
+    if start is not None:
+        change.data["start_date"] = start.isoformat()
+    change.data["days"] = {day: slot or "none" for day, slot in slots.items()}
+    if change.errors:
+        return change
+    try:
+        plan, _ = plan_update.select_plans(plans_reader(child_id).plans, start)
+        current = {str(b.session_id) for b in _booked(plan) if b.session_id}
+        if not current:
+            raise plan_update.PlanUpdateError("plan_without_sessions", f"plan {plan.id} books no session")
+        label, node = node_for_sessions(catalogue(), current)
+        sessions = []
+        for day, slot in slots.items():
+            if slot is None:
+                continue
+            session_id = _s(node.get(slot))
+            if not session_id:
+                raise plan_update.PlanUpdateError("slot_not_in_catalogue", f"{label} has no {slot}")
+            sessions.append(plan_update.SessionChoice(session_id, day))
+    except plan_update.PlanUpdateError as exc:
+        return change.fail(exc.code)
+    change.data.update(plan_in_force=str(plan.id), catalogue_node=label)
+    change.request = plan_update.UpdateRequest(child_id, start, sessions=sessions)
+    return change
+
+
+def end_date_change(kind: str, deal: dict, flag: str, new_prop: str, current_prop: str, approval_prop: str,
+                    extra_dates: tuple[str, ...] = ()) -> ChangeSet:
+    change = ChangeSet(kind, approval=_s(deal.get(approval_prop)) or None)
+    if not _yes(deal.get(flag)):
+        return change
+    change.status = "ok"
+    new = _date_or_fail(change, deal, new_prop, "new_end_date")
+    current = _date_or_fail(change, deal, current_prop, "current_end_date")
+    for prop in extra_dates:
+        if (value := _date_or_fail(change, deal, prop, prop)) is not None:
+            change.data[prop] = value.isoformat()
+    if new is None:
+        return change if change.errors else change.fail("new_end_date_missing")
+    change.data["new_end_date"] = new.isoformat()
+    if change.errors:
+        return change
+    if current is None:
+        change.notes.append("no_current_end_date")
+        return change
+    change.data["current_end_date"] = current.isoformat()
+    if new == current:
+        change.status = "no_change"
+    else:
+        change.notes.append("extended" if new > current else "shortened")
+    return change
+
+
+# --------------------------------------------------------------------------- one deal
+def read_deal(deal_id: str, hubspot, *, plans_reader: Callable | None = None,
+              catalogue: Callable[[], dict] | None = None, today: date | None = None) -> dict:
+    """Every change group on one deal, checked. Read-only (HubSpot deal + Famly plans)."""
+    from actions.onboard_dry_run.derive import norm_stage
+    from actions.read_child_plans import runner as read_child_plans
+    from integrations import session_catalogue
+
+    plans_reader = plans_reader or (lambda child_id: read_child_plans.run(child_id, version=plan_update.PLAN_VERSION))
+    catalogue = catalogue or session_catalogue._read
+    today = today or date.today()
+    deal = hubspot.get_deal(deal_id, extra_properties=PROPS)
+    child_id = _s(deal.get("famly_childid")) or None
+    out = {"deal_id": str(deal_id), "child_id": child_id}
+    pipeline = hubspot.stage_names().get(_s(deal.get("dealstage")), ("", ""))[0]
+    if norm_stage(pipeline) == ADHOC_PIPELINE:
+        out["error"] = "adhoc_deal"
+        return out
+    changes = [
+        change_of_hours(deal, child_id, today, plans_reader, catalogue),
+        end_date_change("funding_reconfirmation", deal, "funding_reconfirmation_received",
+                        "funding_reconfirmation_new_grace_period_end", "grace_period_end_date",
+                        "funding_reconfirmation_approval", extra_dates=("funding_reconfirmation_new_end_date",)),
+        end_date_change("advanced_fee_extension", deal, "advanced_fee_extension_requested",
+                        "advanced_fee_extension_new_end_date", "advanced_fee_discount_end_date",
+                        "advanced_fee_extension_approval"),
+    ]
+    out["changes"] = [c.as_dict() for c in changes]
+    return out
