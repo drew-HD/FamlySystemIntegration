@@ -425,6 +425,12 @@ DEPOSIT_STATUS_VALUES = (DEPOSIT_STATUS_ADDED, DEPOSIT_STATUS_NEEDS_ATTENTION)
 # empty. The `+` is for a "+N" count of further sub-codes (`a,b,c,+2`).
 PLAN_NOTE_PATTERN = re.compile(r"^[a-z0-9_:.,+-]{0,100}$")
 
+# The Famly -> HubSpot child sync (actions/famly_webhook/child_sync.py, Drew 2026-12-02: Famly owns the child's
+# personal data). NOT in WRITABLE_DEAL_PROPERTIES: only `HubSpotDealWriter.write_child_details` sends them, one
+# PATCH of the differing fields on the child's operations deal, never retried. Values are never logged.
+CHILD_SYNC_PROPERTIES = ("child_first_name", "child_last_name", "child_date_of_birth", "child_urn")
+CHILD_DOB_PROPERTY = "child_date_of_birth"
+
 # A follow-up for the CS team on an OPERATIONS deal (Drew, 2026-11-25: active segments and a dashboard). A dropdown
 # Drew creates in HubSpot; only `write_followup` writes it, with exactly these values. Nothing creates notes on deals.
 FOLLOWUP_PROPERTY = "famly_followup"
@@ -493,6 +499,34 @@ class HubSpotDealWriter(HubSpotClient):
             "PATCH",
             f"/crm/v3/objects/deals/{deal_id}",
             json_body={"properties": {FUNDING_START_PROPERTY: value}},
+            attempts=1,
+        )
+
+    def write_child_details(self, deal_id: str, properties: dict) -> None:
+        """PATCH the child's name, date of birth and URN on an operations deal: ONE request, never retried here.
+        Called only by the Famly child sync (FAMLY_SYNC_MODE=live). Values are never logged.
+
+        Raises:
+            ValueError: a property outside CHILD_SYNC_PROPERTIES, no properties, a blank value or a date of birth
+                that is not an ISO date (nothing sent).
+            HubSpotError: the request failed.
+        """
+        from datetime import date as _date
+
+        extra = set(properties or {}) - set(CHILD_SYNC_PROPERTIES)
+        if extra or not properties:
+            raise ValueError(f"refusing to write child properties: {sorted(extra) or 'none given'}")
+        if any(not isinstance(v, str) or not v.strip() for v in properties.values()):
+            raise ValueError("refusing to write a blank child property")
+        if CHILD_DOB_PROPERTY in properties:
+            value = properties[CHILD_DOB_PROPERTY]
+            if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+                raise ValueError("child_date_of_birth must be an ISO date")
+            _date.fromisoformat(value)
+        self._call(
+            "PATCH",
+            f"/crm/v3/objects/deals/{deal_id}",
+            json_body={"properties": {k: v.strip() for k, v in properties.items()}},
             attempts=1,
         )
 

@@ -1,0 +1,22 @@
+# READ-ONLY, ONE CHILD (public API, the listByChildIds call child_lookup.graphql uses): what the Famly -> HubSpot
+# child sync compares with the operations deal. Values are held in memory for one comparison; never printed,
+# logged or stored.
+query FamlySyncChild($childIds: [ChildId!]!) {
+  children {
+    listByChildIds(childIds: $childIds) {
+      result {
+        id
+        externalId
+        birthday
+        name {
+          firstName
+          lastName
+        }
+        externalSystemsReferences {
+          foreignId
+          system
+        }
+      }
+    }
+  }
+}

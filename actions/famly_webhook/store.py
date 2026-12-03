@@ -5,7 +5,8 @@ Ids, event names and times only: never a name, email, phone, address or date of 
 famly_events
     event_id (unique: Famly's eventId, else a hash of the body; a resend is dropped),
     site, object_type, operation, child_id, contact_id, status, received_at, updated_at
-    status: queued | done | skipped | failed   (the sync worker in a later branch moves them on)
+    status: queued | done | skipped | failed   (the child sync worker, child_sync.py, moves Child events on)
+    note: a code and HubSpot property NAMES only (e.g. `patched:child_first_name`), never a value
 """
 
 import os
@@ -16,6 +17,8 @@ from pathlib import Path
 
 DEFAULT_STORE_PATH = Path(__file__).resolve().parents[2] / "var" / "famly_sync.sqlite3"
 QUEUED, DONE, SKIPPED, FAILED = "queued", "done", "skipped", "failed"
+DRY_CHECKED = "dry_checked"   # a sync_child result only, never a stored status: the events stay queued
+DRY_NOTE_PREFIX = "dry:"
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS famly_events (
@@ -27,7 +30,8 @@ CREATE TABLE IF NOT EXISTS famly_events (
     contact_id TEXT,
     status TEXT NOT NULL,
     received_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    note TEXT
 );
 CREATE INDEX IF NOT EXISTS famly_events_status ON famly_events (status, received_at);
 """
@@ -45,6 +49,8 @@ def connect(path: Path | None = None):
     conn.row_factory = sqlite3.Row
     try:
         conn.executescript(_SCHEMA)
+        if "note" not in {row[1] for row in conn.execute("PRAGMA table_info(famly_events)")}:
+            conn.execute("ALTER TABLE famly_events ADD COLUMN note TEXT")   # a store made by famly-sync-intake
         yield conn
         conn.commit()
     finally:
@@ -72,3 +78,46 @@ def counts(path: Path | None = None) -> dict:
             key = f"{row['site']}.{row['object_type']}.{row['operation']}"
             out.setdefault(row["status"], {})[key] = row["n"]
     return out
+
+
+def queued_events(object_type: str, limit: int = 200, path: Path | None = None,
+                  unchecked_only: bool = False) -> list[dict]:
+    """Queued events of one object type (case-insensitive), oldest first: event id and child/contact ids only.
+    `unchecked_only` (dry runs) leaves out queued events a dry run already checked (note `dry:...`)."""
+    sql = ("SELECT event_id, site, child_id, contact_id FROM famly_events WHERE status = ?"
+           " AND lower(object_type) = lower(?)")
+    params: list = [QUEUED, object_type]
+    if unchecked_only:
+        sql += " AND (note IS NULL OR substr(note, 1, ?) != ?)"
+        params += [len(DRY_NOTE_PREFIX), DRY_NOTE_PREFIX]
+    with connect(path) as conn:
+        rows = conn.execute(sql + " ORDER BY received_at, event_id LIMIT ?", (*params, int(limit))).fetchall()
+    return [dict(row) for row in rows]
+
+
+def mark_dry_checked(event_ids, note: str, path: Path | None = None) -> None:
+    """A dry run that would have patched: the events STAY queued for the first live run (Drew 2026-12-03).
+    Only the note (`dry:<property names>`) and updated_at change, so later dry runs skip them."""
+    if not note.startswith(DRY_NOTE_PREFIX):
+        raise ValueError("a dry-checked note must start with 'dry:'")
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    with connect(path) as conn:
+        conn.executemany("UPDATE famly_events SET note = ?, updated_at = ? WHERE event_id = ? AND status = ?",
+                         [(note[:200], now, e, QUEUED) for e in event_ids])
+
+
+def dry_checked_count(path: Path | None = None) -> int:
+    """Queued events a dry run would have patched (they wait for live)."""
+    with connect(path) as conn:
+        return conn.execute("SELECT COUNT(*) FROM famly_events WHERE status = ? AND substr(note, 1, ?) = ?",
+                            (QUEUED, len(DRY_NOTE_PREFIX), DRY_NOTE_PREFIX)).fetchone()[0]
+
+
+def finish(event_ids, status: str, note: str = "", path: Path | None = None) -> None:
+    """Move queued events on (done | skipped | failed). `note` is a code and property names only."""
+    if status not in (DONE, SKIPPED, FAILED):
+        raise ValueError(f"unknown status {status!r}")
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    with connect(path) as conn:
+        conn.executemany("UPDATE famly_events SET status = ?, note = ?, updated_at = ? WHERE event_id = ?"
+                         " AND status = ?", [(status, note[:200], now, e, QUEUED) for e in event_ids])

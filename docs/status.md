@@ -35,7 +35,7 @@ Add new entries as one or two lines. When this file passes 8 KB, move the oldest
 
 - child_creation (branch child-creation, fakes only): webhook action `child_creation` / `child-creation-enqueue --deal-id` queues an onboarding job (source child_creation) for any pipeline or stage: child, contacts, bill payer only; no allow-list; registry match = same-child question ("same" = hold, nothing created). One bill payer per child (several labelled: existing Famly payer wins, else oldest complete contact) and every parent contact an invoice recipient (onboarding and ad hoc).
 
-- Famly webhook probe (branch famly-webhook-probe, fakes only): `POST /famly/webhook/<site>` records shapes only; `famly-webhook-summary`. Step 1 of the Famly <-> HubSpot sync (docs/plans/famly-hubspot-sync.md). Merged. Branch famly-sync-intake: X-Famly-Hmac check (401), id queue var/famly_sync.sqlite3 (FAMLY_SYNC_MODE off|dry|live, FAMLY_SYNC_STORE_PATH), `famly-sync-status`.
+- Famly webhook probe (branch famly-webhook-probe, fakes only): `POST /famly/webhook/<site>` records shapes only; `famly-webhook-summary`. Step 1 of the Famly <-> HubSpot sync (docs/plans/famly-hubspot-sync.md). Merged. Branch famly-sync-intake: X-Famly-Hmac check (401), id queue var/famly_sync.sqlite3 (FAMLY_SYNC_MODE off|dry|live, FAMLY_SYNC_STORE_PATH), `famly-sync-status`. Branch famly-sync-child: `famly-sync-run` (cron, not installed) syncs Child events to the operations deal (names, DOB, URN; one PATCH; blanks to reports/famly_sync_blanks.csv; DOB change = Slack flag).
 
 ## .env switches (names only; values live in .env)
 - COMMIT_ENABLED (master switch for Approve commits; dev false) and COMMIT_ALLOWED_CHILD_IDS (allow-list, `*` = all).
