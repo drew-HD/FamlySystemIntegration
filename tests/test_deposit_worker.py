@@ -90,8 +90,8 @@ class FakeGql:
 
 
 class FakeNotifier:
-    def __init__(self, ref="C:1"):
-        self.gates, self.notices, self.ref = [], [], ref
+    def __init__(self, ref="C:1", hold_ok=True):
+        self.gates, self.notices, self.retries, self.ref, self.hold_ok = [], [], [], ref, hold_ok
 
     def gate(self, text, job_id, nonce):
         self.gates.append((text, job_id, nonce))
@@ -100,6 +100,12 @@ class FakeNotifier:
     def notice(self, text):
         self.notices.append(text)
         return True
+
+    def hold_notice(self, text, job_id, nonce):
+        if self.hold_ok:
+            self.notices.append(text)
+            self.retries.append((job_id, nonce))
+        return self.hold_ok
 
 
 class Base(unittest.TestCase):
@@ -426,6 +432,99 @@ class BackfillTests(Base):
         with self.assertRaises(backfill.Stop):
             self.bf(True)
         self.assertEqual(len(self.rest.posts), 1)
+
+
+class RetryAndDefaultTests(Base):
+    """Retry on a hold notice and the empty preference default (Drew 2026-12-03)."""
+
+    def retry(self, nonce=None):
+        j = self.job()
+        return approval.handle_click(slack.ACTION_DEPOSIT_RETRY, f"{j.id}:{nonce or j.approval_nonce}", "U1")
+
+    def test_empty_preference_is_a_full_payment_and_says_so(self):
+        self.hub.deals[DEAL] = deal(deposit_preference="")
+        store.enqueue(DEAL)
+        self.run_at(2026, 11, 5)
+        self.assertEqual(self.job().status, store.AWAITING_APPROVAL)
+        self.assertEqual(self.job().preference, "Full Deposit Payment")
+        self.assertIn("no preference on the deal", self.note.gates[0][0])
+        self.assertEqual(self.approve(), approval.MSG_APPROVED)
+        self.preview_matches("1500.00")
+        self.run_at(2026, 11, 6)
+        self.assertEqual((self.job().status, len(self.rest.posts), len(self.gql.persists())), (store.DONE, 1, 1))
+
+    def test_retry_after_a_fix_posts_a_new_approval_once(self):
+        self.hub.deals[DEAL] = deal(deposit_amount="")
+        store.enqueue(DEAL)
+        self.run_at(2026, 11, 5)
+        j = self.job()
+        self.assertEqual((j.status, j.hold_code), (store.HELD, "deposit_amount_missing"))
+        self.assertEqual(self.note.retries, [(j.id, j.approval_nonce)])
+        self.assertIn("press Retry", self.note.notices[-1])
+        self.assertEqual(self.retry("wrong"), approval.MSG_RETRY_HANDLED)
+        nonce = j.approval_nonce
+        self.assertEqual(self.retry(nonce), approval.MSG_RETRY_QUEUED)
+        self.assertEqual((self.job().status, self.job().hold_code), (store.WAITING, None))
+        self.assertEqual(self.retry(nonce), approval.MSG_RETRY_HANDLED)       # double press
+        self.hub.deals[DEAL] = deal()
+        self.run_at(2026, 11, 5, hour=11)
+        self.assertEqual((self.job().status, len(self.note.gates)), (store.AWAITING_APPROVAL, 1))
+        self.assertEqual(self.rest.posts, [])                                 # nothing in Famly before Approve
+        self.assertEqual(self.retry(nonce), approval.MSG_RETRY_HANDLED)       # old button on an awaiting job
+
+    def test_held_again_makes_the_old_button_stale(self):
+        self.hub.deals[DEAL] = deal(deposit_amount="")
+        store.enqueue(DEAL)
+        self.run_at(2026, 11, 5)
+        old = self.job().approval_nonce
+        self.assertEqual(self.retry(old), approval.MSG_RETRY_QUEUED)
+        self.run_at(2026, 11, 5, hour=11)                                    # still not fixed: held again
+        self.assertEqual(self.job().status, store.HELD)
+        self.assertNotEqual(self.job().approval_nonce, old)
+        self.assertEqual(self.retry(old), approval.MSG_RETRY_HANDLED)
+
+    def test_no_retry_for_an_existing_deposit(self):
+        self.rest.deposits = [{"depositId": "x", "amount": 1500, "date": "2026-01-01", "status": "PAYED_EXTERNALLY"}]
+        store.enqueue(DEAL)
+        self.run_at(2026, 11, 5)
+        self.assertEqual((self.job().hold_code, self.note.retries, self.job().approval_nonce),
+                         ("deposit_exists", [], None))
+        self.assertIn("deposit-status --resume", self.note.notices[-1])
+
+    def test_waited_too_long_retry_restarts_the_wait(self):
+        self.hub.deals[DEAL] = deal(famly_childid="")
+        store.enqueue(DEAL)
+        self.run_at(2099, 1, 1)                                              # long after the wait
+        self.assertEqual(self.job().hold_code, "waited_too_long")
+        self.assertEqual(self.retry(), approval.MSG_RETRY_QUEUED)
+        today = datetime.now(LONDON).date()                                  # the store stamps the real clock
+        self.run_at(today.year, today.month, today.day, hour=23)             # still no child: waits, not held
+        self.assertEqual(self.job().status, store.WAITING)
+
+    def test_a_cli_resume_clears_the_old_retry_button(self):
+        self.hub.deals[DEAL] = deal(deposit_amount="")
+        store.enqueue(DEAL)
+        self.run_at(2026, 11, 5)
+        old = self.job().approval_nonce
+        self.assertTrue(store.resume(self.job().id))
+        self.assertIsNone(self.job().approval_nonce)
+        self.assertEqual(self.retry(old), approval.MSG_RETRY_HANDLED)
+
+    def test_no_retry_after_approval(self):
+        self.to_approved()
+        self.preview_matches("1890.00")
+        self.run_at(2026, 11, 6)
+        j = self.job()
+        self.assertEqual((j.hold_code, self.note.retries, j.approval_nonce), ("invoice_preview_mismatch", [], None))
+        self.assertFalse(store.retry(j.id, "anything"))
+
+    def test_a_failed_retry_notice_falls_back_to_the_plain_notice(self):
+        self.note.hold_ok = False
+        self.hub.deals[DEAL] = deal(deposit_amount="")
+        store.enqueue(DEAL)
+        self.run_at(2026, 11, 5)
+        self.assertEqual((self.job().status, self.job().approval_nonce), (store.HELD, None))
+        self.assertIn("deposit-status --resume", self.note.notices[-1])
 
 
 if __name__ == "__main__":

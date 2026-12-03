@@ -30,11 +30,19 @@ class AmountTests(unittest.TestCase):
                        date(2026, 11, 27), None)
             self.assertEqual(cm.exception.reason, code)
 
-    def test_preference_missing_or_unknown_holds(self):
-        for pref, code in (("", p.PREFERENCE_MISSING), ("Monthly", p.PREFERENCE_UNKNOWN)):
-            with self.subTest(pref=pref), self.assertRaises(p.Hold) as cm:
-                p.plan({"deposit_amount": "1500", "deposit_preference": pref}, date(2026, 11, 27), None)
-            self.assertEqual(cm.exception.reason, code)
+    def test_preference_unknown_holds(self):
+        with self.assertRaises(p.Hold) as cm:
+            p.plan({"deposit_amount": "1500", "deposit_preference": "Monthly"}, date(2026, 11, 27), None)
+        self.assertEqual(cm.exception.reason, p.PREFERENCE_UNKNOWN)
+
+    def test_preference_missing_is_full_payment(self):
+        for pref in ("", None, "   "):
+            with self.subTest(pref=pref):
+                out = p.plan({"deposit_amount": "1500", "deposit_preference": pref}, date(2026, 11, 27), None)
+                self.assertEqual([(i.number, i.amount, i.on, i.invoice_on) for i in out],
+                                 [(1, Decimal("1500.00"), date(2026, 11, 27), date(2026, 11, 27))])
+                self.assertEqual(p.preference_of({"deposit_preference": pref}), (p.FULL, True))
+        self.assertEqual(p.preference_of({"deposit_preference": "50 / 25 / 25"}), ("50 / 25 / 25", False))
 
     def test_split_amounts_must_add_up_to_the_penny(self):
         out = p.plan(split_deal(), date(2026, 11, 10), date(2027, 6, 1))

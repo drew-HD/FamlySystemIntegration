@@ -87,7 +87,8 @@ ADHOC_ACTIONS = (ACTION_ADHOC_APPROVE, ACTION_ADHOC_REJECT, ACTION_ADHOC_MATCH_Y
 # The deposit pipeline's buttons (actions/deposit/approval.py). Value `<job_id>:<nonce>`.
 ACTION_DEPOSIT_APPROVE = "deposit_approve"
 ACTION_DEPOSIT_REJECT = "deposit_reject"
-DEPOSIT_ACTIONS = (ACTION_DEPOSIT_APPROVE, ACTION_DEPOSIT_REJECT)
+ACTION_DEPOSIT_RETRY = "deposit_retry"
+DEPOSIT_ACTIONS = (ACTION_DEPOSIT_APPROVE, ACTION_DEPOSIT_REJECT, ACTION_DEPOSIT_RETRY)
 
 # Interaction types Slack posts to the same endpoint.
 TYPE_BLOCK_ACTIONS = "block_actions"
@@ -948,6 +949,12 @@ def post_deposit_gate(text: str, value: str) -> str | None:
     return _post_onboard_blocks(text, _adhoc_blocks(text, [
         _button("Approve", ACTION_DEPOSIT_APPROVE, value, "primary"),
         _button("Reject", ACTION_DEPOSIT_REJECT, value, "danger")]), "deposit approval request")
+
+
+def post_deposit_hold(text: str, value: str) -> str | None:
+    """A deposit hold notice with one Retry button. Returns a message ref or None. Never raises."""
+    return _post_onboard_blocks(text, _adhoc_blocks(text, [_button("Retry", ACTION_DEPOSIT_RETRY, value)]),
+                                "deposit hold notice")
 
 
 def post_onboard_gate(text: str, value: str) -> str | None:

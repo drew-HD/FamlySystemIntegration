@@ -20,6 +20,9 @@ from core.hubspot import DEPOSIT_STATUS_ADDED, DEPOSIT_STATUS_NEEDS_ATTENTION
 from . import config, famly, messages, planner, reads, store, writes
 
 logger = logging.getLogger(__name__)
+
+# Holds a person must check in Famly (or the server) before anything runs again: no Retry button.
+NO_RETRY_HOLDS = frozenset({"deposit_exists", "not_live"})
 LONDON = ZoneInfo("Europe/London")
 
 
@@ -50,8 +53,20 @@ class Worker:
 
     def hold(self, job: store.Job, code: str) -> None:
         store.hold(job, code)
-        logger.info("DEPOSIT HELD job=%s code=%s", job.id, code)
-        self.notifier.notice(messages.hold_text(self.name(job), job.deal_id, code))
+        held = store.get(job.id)
+        # Retry only before approval (nothing in Famly yet) and not where a person must check Famly first.
+        retry = (held is not None and held.resume_status == store.WAITING and code not in NO_RETRY_HOLDS
+                 and hasattr(self.notifier, "hold_notice"))
+        logger.info("DEPOSIT HELD job=%s code=%s retry=%s", job.id, code, retry)
+        name = self.name(job)
+        if retry:
+            nonce = secrets.token_hex(8)
+            store.update(job.id, approval_nonce=nonce)
+            if not self.notifier.hold_notice(messages.hold_text(name, job.deal_id, code, retry=True), job.id, nonce):
+                store.update(job.id, approval_nonce=None)
+                self.notifier.notice(messages.hold_text(name, job.deal_id, code))
+        else:
+            self.notifier.notice(messages.hold_text(name, job.deal_id, code))
         self.status(job, DEPOSIT_STATUS_NEEDS_ATTENTION)
 
     def status(self, job: store.Job, value: str) -> None:
@@ -113,7 +128,7 @@ class Worker:
         self._save(job, facts, insts)
         nonce = secrets.token_hex(8)
         store.update(job.id, approval_nonce=nonce)
-        text = messages.gate_text(facts.child_name(), job.deal_id, facts.deal.get("deposit_preference"), insts,
+        text = messages.gate_text(facts.child_name(), job.deal_id, messages.preference_label(facts.deal), insts,
                                   dry=not config.writes_allowed(job.deal_id))
         ref = self.notifier.gate(text, job.id, nonce)
         if not ref:
@@ -124,7 +139,7 @@ class Worker:
 
     def _save(self, job, facts, insts) -> None:
         store.update(job.id, child_id=facts.child_id, institution_id=facts.institution_id,
-                     bill_payer_id=facts.bill_payer_id, preference=str(facts.deal.get("deposit_preference") or ""),
+                     bill_payer_id=facts.bill_payer_id, preference=planner.preference_of(facts.deal)[0],
                      total=str(planner.total_of(insts)), plan_start=facts.plan_start.isoformat())
         # Every installment is stored with an invoice date (its own date): whether Famly's regular run covers a
         # later one is decided again ON that date, against the child's start date then.
