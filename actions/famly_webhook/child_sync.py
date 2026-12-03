@@ -179,8 +179,10 @@ def dob_flag_text(child: FamlyChild, deal_id: str) -> str:
             "HubSpot's deal now has Famly's date. Please check the child's funding, fees and age-based plans.")
 
 
-def sync_child(child_id: str, mode: str, gql, hubspot, registry_deals, post, blanks_path: Path = BLANKS_CSV):
-    """(status, note) for one child. Never raises for a Famly/HubSpot problem: it becomes `failed` with a code."""
+def sync_child(child_id: str, mode: str, gql, hubspot, registry_deals, post, blanks_path: Path = BLANKS_CSV,
+               found: dict | None = None):
+    """(status, note) for one child. Never raises for a Famly/HubSpot problem: it becomes `failed` with a code.
+    `found` (the backfill's report): gets the deal id used, when one was found."""
     try:
         child = read_child(gql, child_id)
     except Exception as exc:  # noqa: BLE001
@@ -188,8 +190,12 @@ def sync_child(child_id: str, mode: str, gql, hubspot, registry_deals, post, bla
         return store.FAILED, "famly_read_failed"
     if child is None:
         return store.SKIPPED, "child_not_in_famly"
+    if found is not None:
+        found["name"] = child.full_name
     try:
         deal_id, deal = find_deal(child, hubspot, registry_deals)
+        if found is not None:
+            found["deal_id"] = deal_id
     except Skip as skip:
         logger.info("FAMLY SYNC child=%s skipped code=%s", child_id, skip.code)
         return store.SKIPPED, skip.code
