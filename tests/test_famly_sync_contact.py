@@ -299,7 +299,7 @@ class PhoneAndSiblingTests(Base):
         self.run_sync(famly, hub, links)
         self.assertEqual(self.patches(), [("patch", HS_MUM, {"phone": "07700 900123", "mobilephone": "07700 900123",
                                                               "work_number": "020 7946 0000"})])
-        self.assertNotIn("work_phone_number", [p for p, _ in contact_sync.FIELDS])
+        self.assertNotIn("work_contact_number", [p for p, _ in contact_sync.FIELDS])
 
     def sibling(self, email="mum@example.com", first="Jane", stage="s_ops"):
         return {"contact_deals": {HS_MUM: [SIB_OPS]},
@@ -334,9 +334,12 @@ class PhoneAndSiblingTests(Base):
     def test_all_fields_conflicting_patches_nothing_and_dry_posts_nothing(self):
         famly, hub, links = self.default(firstname="Janet")
         out = self.run_sync(famly, hub, links, mode="dry", **self.sibling(first="Janey"))
-        self.assertEqual(out[MUM][0], store.DONE)
-        self.assertTrue(out[MUM][1].startswith("no_change sibling_conflict:firstname"))
+        self.assertEqual(out[MUM][0], store.DRY_CHECKED)          # stays queued: live posts the flag
+        self.assertTrue(out[MUM][1].startswith("dry:no_change sibling_conflict:firstname"))
         self.assertEqual((self.hub.calls, self.posts), ([], []))
+        out = self.run_sync(famly, hub, links, **self.sibling(first="Janey"))
+        self.assertEqual(out[MUM][0], store.DONE)
+        self.assertEqual((self.patches(), len(self.posts)), ([], 1))
 
     def test_sibling_read_failure_patches_nothing(self):
         famly, hub, links = self.default(firstname="Janet")

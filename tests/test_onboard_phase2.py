@@ -1103,7 +1103,7 @@ class ContactTests(Phase2Case):
                          ("work", "WORK", "+442079460000"))
         self.assertEqual(phone.pick_phone({wa: "07700 900123"}),
                          ("whatsapp", "MOBILE", "+447700900123"))
-        self.assertEqual(phone.pick_phone({"work_phone_number": "02079460000"}), ("none", None, None))
+        self.assertEqual(phone.pick_phone({"work_contact_number": "02079460000"}), ("none", None, None))
         self.assertEqual(phone.pick_phone({}), ("none", None, None))
         # An unusable first choice is omitted, not swapped for a later property.
         self.assertEqual(phone.pick_phone({"phone": "garbage", "work_number": "02079460000"}),

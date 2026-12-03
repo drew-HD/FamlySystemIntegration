@@ -1,4 +1,4 @@
-"""hubspot-work-number-migrate: one-off; copy `work_phone_number` into `work_number`. Dry run unless --confirm.
+"""hubspot-work-number-migrate: one-off; copy `work_contact_number` into `work_number`. Dry run unless --confirm.
 See runner.py."""
 
 import argparse
@@ -6,7 +6,7 @@ import argparse
 from core.logging_setup import configure_logging
 
 NAME = "hubspot-work-number-migrate"
-HELP = ("One-off: copy each contact's work_phone_number into the new work_number property where it is empty "
+HELP = ("One-off: copy each contact's work_contact_number into the new work_number property where it is empty "
         "(different values listed, never overwritten). Dry run unless --confirm; CSV in reports/")
 
 

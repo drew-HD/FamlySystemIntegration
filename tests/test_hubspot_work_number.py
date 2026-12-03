@@ -1,4 +1,4 @@
-"""hubspot-work-number-migrate (Drew 2026-12-03): copy work_phone_number -> work_number where empty; never
+"""hubspot-work-number-migrate (Drew 2026-12-03): copy work_contact_number -> work_number where empty; never
 overwrite a different number; dry sends nothing; batches of 100 sent once; CSV ids only; writer guards."""
 
 import csv
@@ -29,7 +29,7 @@ class FakeHub:
 
 
 def contact(cid, old, new=""):
-    return {"id": cid, "work_phone_number": old, "work_number": new}
+    return {"id": cid, "work_contact_number": old, "work_number": new}
 
 
 class MigrateTests(unittest.TestCase):
@@ -47,7 +47,7 @@ class MigrateTests(unittest.TestCase):
         self.assertEqual(hub.batches, [])
         self.assertEqual(self.report(result), {"1": "would_copy", "2": "would_copy_unnormalised",
                                                "3": "already_same", "4": "conflict"})
-        self.assertEqual(hub.searches[0][0], [{"propertyName": "work_phone_number", "operator": "HAS_PROPERTY"}])
+        self.assertEqual(hub.searches[0][0], [{"propertyName": "work_contact_number", "operator": "HAS_PROPERTY"}])
         self.assertIn("_dryrun_", result["report"])
 
     def test_confirm_copies_only_empty_ones_normalised_never_overwrites(self):

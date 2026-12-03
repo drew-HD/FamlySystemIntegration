@@ -54,7 +54,7 @@ PAYER_WOULD_MOVE = "dry:bill_payer_label"
 DEAL_PROPS = child_sync.PROPS + ("location_of_interest",)
 # (HubSpot property, FamlyContact attribute)
 # Drew 2026-12-03: Famly MOBILE -> `phone` and `mobilephone`; Famly WORK -> `work_number` (never the old text
-# property `work_phone_number`). Onboarding reads the same properties the other way (actions/onboard/phone.py).
+# property `work_contact_number`). Onboarding reads the same properties the other way (actions/onboard/phone.py).
 WORK_NUMBER = "work_number"
 FIELDS = (("firstname", "first_name"), ("lastname", "last_name"), ("email", "email"),
           ("phone", "mobile"), ("mobilephone", "mobile"), (WORK_NUMBER, "work"),
@@ -341,6 +341,8 @@ def sync_contact(famly: FamlyContact | None, matcher: Matcher, mode: str, hubspo
                         ",".join(conflicts))
             changes = {k: v for k, v in changes.items() if k not in conflicts}
             if not changes:
+                if mode != "live":   # stays queued: the first live run re-checks and posts the sibling flag
+                    return store.DRY_CHECKED, f"{store.DRY_NOTE_PREFIX}no_change{conflict_note}{blank_note}"
                 return store.DONE, ("no_change" + conflict_note + blank_note).strip()
     fields = ",".join(sorted(changes))
     blank_note = conflict_note + blank_note

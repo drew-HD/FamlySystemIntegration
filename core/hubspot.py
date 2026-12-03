@@ -96,9 +96,9 @@ if CHILD_FULL_NAME_PROPERTY not in DEAL_PROPERTIES:
 # one ("WhatsApp phone number"); override with HUBSPOT_WHATSAPP_PROPERTY.
 WHATSAPP_PROPERTY = os.environ.get("HUBSPOT_WHATSAPP_PROPERTY", "hs_whatsapp_phone_number")
 # Drew 2026-12-03: the work phone lives in `work_number` (a phone-number property); the old text property
-# `work_phone_number` is copied over once by `hubspot-work-number-migrate`, then deleted by hand.
+# `work_contact_number` is copied over once by `hubspot-work-number-migrate`, then deleted by hand.
 WORK_NUMBER_PROPERTY = "work_number"
-OLD_WORK_NUMBER_PROPERTY = "work_phone_number"
+OLD_WORK_NUMBER_PROPERTY = "work_contact_number"
 CONTACT_PROPERTIES = (
     "email",
     # The contact's other email addresses, semicolon separated: a parent's Famly email may be one of

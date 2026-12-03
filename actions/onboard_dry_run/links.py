@@ -213,7 +213,7 @@ def _present(properties: dict, name: str) -> bool:
 
 
 def phone_source(properties: dict) -> str:
-    """Which phone would be used: mobile, work, whatsapp, or none."""
+    """Which phone would be used: mobile (`phone`), mobilephone, work (`work_number`), whatsapp, or none."""
     for source, name, _ in PHONE_ORDER:
         if _present(properties, name):
             return source

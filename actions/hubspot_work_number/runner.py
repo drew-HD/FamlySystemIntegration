@@ -1,14 +1,14 @@
 """hubspot-work-number-migrate: ONE-OFF (Drew 2026-12-03). Copy every contact's old text property
-`work_phone_number` into the new phone-number property `work_number`, so the old one can be deleted by hand.
+`work_contact_number` into the new phone-number property `work_number`, so the old one can be deleted by hand.
 
-    * reads every contact with `work_phone_number` set (contact search, read-only);
+    * reads every contact with `work_contact_number` set (contact search, read-only);
     * `work_number` empty: copy (UK numbers as +44 E.164 when they normalise confidently, else the text as it is,
       marked `copied_unnormalised`);
     * `work_number` already the same number: nothing to do;
     * `work_number` set to a DIFFERENT number: left alone and listed (`conflict`) for a person to check.
 Writes are batches of up to 100 (`HubSpotDealWriter.write_work_numbers`), each sent once, never retried. Dry run
 (default) writes nothing. CSV in reports/ with contact ids and outcomes only; numbers are never printed or logged.
-Never touches `work_phone_number` itself, any other property, or Famly.
+Never touches `work_contact_number` itself, any other property, or Famly.
 """
 
 import csv
@@ -84,5 +84,5 @@ def run(hubspot, *, confirm: bool = False, writer=None, reports_dir=None) -> dic
     mode = "live" if confirm else "dry_run"
     logger.info("work-number-migrate: mode=%s contacts=%d %s", mode, len(contacts), dict(sorted(counts.items())))
     return {"mode": mode, "contacts": len(contacts), "counts": dict(sorted(counts.items())), "report": str(report),
-            "next": "check the CSV; delete work_phone_number in HubSpot by hand once every row is copied"
+            "next": "check the CSV; delete work_contact_number in HubSpot by hand once every row is copied"
                     " or resolved" if confirm else "run again with --confirm to copy"}
