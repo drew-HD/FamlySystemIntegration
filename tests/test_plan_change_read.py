@@ -126,8 +126,8 @@ class ChangeOfHoursTests(unittest.TestCase):
 class EndDateTests(unittest.TestCase):
     def deal(self, **over):
         deal = {"dealstage": "s_ops", "famly_childid": CHILD, "funding_reconfirmation_received": "Yes",
-                "funding_end_date": "2027-03-31", "funding_reconfirmation_new_end_date": "2027-08-31",
-                "funding_reconfirmation_new_grace_period_end": "2027-09-30",
+                "grace_period_end_date": "2027-03-31", "funding_reconfirmation_new_grace_period_end": "2027-08-31",
+                "funding_reconfirmation_new_end_date": "2027-07-31",
                 "funding_reconfirmation_approval": "Pending"}
         deal.update(over)
         return deal
@@ -136,17 +136,17 @@ class EndDateTests(unittest.TestCase):
         for new, status, note in (("2027-08-31", "ok", ["extended"]), ("2027-01-31", "ok", ["shortened"]),
                                   ("2027-03-31", "no_change", None)):
             with self.subTest(new):
-                _, changes = run(self.deal(funding_reconfirmation_new_end_date=new))
+                _, changes = run(self.deal(funding_reconfirmation_new_grace_period_end=new))
                 fr = changes["funding_reconfirmation"]
                 self.assertEqual(fr["status"], status)
                 self.assertEqual(fr.get("notes"), note)
                 self.assertEqual(fr["approval"], "Pending")
         _, changes = run(self.deal())
-        self.assertEqual(changes["funding_reconfirmation"]["data"]["funding_reconfirmation_new_grace_period_end"],
-                         "2027-09-30")
+        self.assertEqual(changes["funding_reconfirmation"]["data"]["funding_reconfirmation_new_end_date"],
+                         "2027-07-31")
 
     def test_missing_new_date_is_an_error_missing_current_is_a_note(self):
-        _, changes = run(self.deal(funding_reconfirmation_new_end_date=""))
+        _, changes = run(self.deal(funding_reconfirmation_new_grace_period_end=""))
         self.assertEqual(changes["funding_reconfirmation"]["errors"], ["new_end_date_missing"])
         _, changes = run({"dealstage": "s_ops", "advanced_fee_extension_requested": "Yes",
                           "advanced_fee_extension_new_end_date": "2027-06-30"})

@@ -2,8 +2,9 @@
 
     change of hours        change_of_hours=Yes, change_of_hours_start_date, monday..saturday__change_of_hours_,
                            change_of_hours_approval (Yes/No)
-    funding reconfirmation funding_reconfirmation_received=Yes, _new_end_date, _new_grace_period_end, _approval
-                           (compared with funding_end_date)
+    funding reconfirmation funding_reconfirmation_received=Yes, _new_grace_period_end, _new_end_date, _approval
+                           (the grace period end is the end date that counts, Drew 2026-12-03: the new grace
+                           period end is compared with grace_period_end_date; the new funding end is shown only)
     advanced fee extension advanced_fee_extension_requested=Yes, _new_end_date, _approval
                            (compared with advanced_fee_discount_end_date)
 
@@ -36,7 +37,7 @@ PROPS = (
     "change_of_hours", "change_of_hours_start_date", "change_of_hours_approval",
     *CHANGE_OF_HOURS_DAYS, SATURDAY,
     "funding_reconfirmation_received", "funding_reconfirmation_new_end_date",
-    "funding_reconfirmation_new_grace_period_end", "funding_reconfirmation_approval", "funding_end_date",
+    "funding_reconfirmation_new_grace_period_end", "funding_reconfirmation_approval", "grace_period_end_date",
     "advanced_fee_extension_requested", "advanced_fee_extension_new_end_date",
     "advanced_fee_extension_approval", "advanced_fee_discount_end_date",
 )
@@ -231,8 +232,8 @@ def read_deal(deal_id: str, hubspot, *, plans_reader: Callable | None = None,
     changes = [
         change_of_hours(deal, child_id, today, plans_reader, catalogue),
         end_date_change("funding_reconfirmation", deal, "funding_reconfirmation_received",
-                        "funding_reconfirmation_new_end_date", "funding_end_date", "funding_reconfirmation_approval",
-                        extra_dates=("funding_reconfirmation_new_grace_period_end",)),
+                        "funding_reconfirmation_new_grace_period_end", "grace_period_end_date",
+                        "funding_reconfirmation_approval", extra_dates=("funding_reconfirmation_new_end_date",)),
         end_date_change("advanced_fee_extension", deal, "advanced_fee_extension_requested",
                         "advanced_fee_extension_new_end_date", "advanced_fee_discount_end_date",
                         "advanced_fee_extension_approval"),
