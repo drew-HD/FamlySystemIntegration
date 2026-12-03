@@ -22,7 +22,7 @@ Rules (Drew, 2026-11-27):
 
 from dataclasses import dataclass
 from datetime import date
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any
 
 FULL = "Full Deposit Payment"
@@ -87,6 +87,33 @@ def regular_run_covers(on: date, plan_start: date) -> bool:
     return (plan_start.year, plan_start.month) <= (on.year, on.month)
 
 
+def _blank(value: Any) -> bool:
+    return value is None or str(value).strip() == ""
+
+
+def split_amounts(deal: dict, total: Decimal) -> tuple[list[Decimal], bool]:
+    """The three 50 / 25 / 25 amounts and whether they were worked out from the total (Drew 2026-12-03).
+
+    Both installment fields empty: worked out, the extra penny on the 50% (first = half rounded half-up,
+    second = half the rest rounded half-up, third = what is left), so they always add up to the total
+    exactly (1,439.25 -> 719.63 / 359.81 / 359.81). Both filled: used as given if first + 2 x later is the
+    total exactly. One of them only: INSTALLMENT_MISSING. Any amount of zero: AMOUNT_INVALID."""
+    first_raw, later_raw = deal.get("n1st_deposit_installment_50"), deal.get("n2nd_and_3rd_deposit_installments")
+    if _blank(first_raw) and _blank(later_raw):
+        first = (total / 2).quantize(PENNY, rounding=ROUND_HALF_UP)
+        second = ((total - first) / 2).quantize(PENNY, rounding=ROUND_HALF_UP)
+        amounts, derived = [first, second, total - first - second], True
+    else:
+        first = parse_amount(first_raw, INSTALLMENT_MISSING)
+        later = parse_amount(later_raw, INSTALLMENT_MISSING)
+        if first + later * 2 != total:
+            raise Hold(INSTALLMENTS_MISMATCH, total=str(total), first=str(first), later=str(later))
+        amounts, derived = [first, later, later], False
+    if min(amounts) <= 0:
+        raise Hold(AMOUNT_INVALID)
+    return amounts, derived
+
+
 def preference_of(deal: dict) -> tuple[str, bool]:
     """(the preference to use, defaulted). An empty Deposit Preference is a Full Deposit Payment (Drew
     2026-12-03); anything else is used as written, so an unknown value still holds."""
@@ -104,18 +131,15 @@ def plan(deal: dict, run_day: date, plan_start: date | None) -> list[Installment
     if pref != " ".join(SPLIT.split()):
         raise Hold(PREFERENCE_UNKNOWN)
 
-    first = parse_amount(deal.get("n1st_deposit_installment_50"), INSTALLMENT_MISSING)
-    later = parse_amount(deal.get("n2nd_and_3rd_deposit_installments"), INSTALLMENT_MISSING)
-    if first * 2 != total or first + later * 2 != total:
-        raise Hold(INSTALLMENTS_MISMATCH, total=str(total), first=str(first), later=str(later))
+    (first, second, third), _derived = split_amounts(deal, total)
     if plan_start is None:
         raise Hold(START_DATE_MISSING)
 
     second_on = second_installment_date(run_day)
     third_on = first_of_next_month(second_on)
     out = [Installment(1, first, run_day, run_day)]
-    for number, on in ((2, second_on), (3, third_on)):
-        out.append(Installment(number, later, on, None if regular_run_covers(on, plan_start) else on))
+    for number, amount, on in ((2, second, second_on), (3, third, third_on)):
+        out.append(Installment(number, amount, on, None if regular_run_covers(on, plan_start) else on))
     return out
 
 

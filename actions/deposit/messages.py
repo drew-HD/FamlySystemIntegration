@@ -36,9 +36,10 @@ HOLD_TEXT = {
     planner.AMOUNT_INVALID: "The deal's deposit amount is not a positive amount in pounds and pence.",
     planner.PREFERENCE_MISSING: "The deal has no Deposit Preference.",
     planner.PREFERENCE_UNKNOWN: "The deal's Deposit Preference is not Full Deposit Payment or 50 / 25 / 25.",
-    planner.INSTALLMENT_MISSING: "An installment amount is missing on the deal.",
-    planner.INSTALLMENTS_MISMATCH: "The installments do not add up to the Total Deposit Amount (or the first is "
-                                   "not half).",
+    planner.INSTALLMENT_MISSING: "Only one of the two installment amounts is filled on the deal. Fill both, or "
+                                 "clear both to have them worked out from the total.",
+    planner.INSTALLMENTS_MISMATCH: "The installments on the deal do not add up to the Total Deposit Amount (1st "
+                                   "+ 2 x the 2nd and 3rd). Clear both fields to have them worked out.",
     planner.START_DATE_MISSING: "The child has no start date in Famly.",
 }
 
@@ -53,7 +54,12 @@ def _who(name: str, deal_id: str) -> str:
 
 def preference_label(deal: dict) -> str:
     pref, defaulted = planner.preference_of(deal)
-    return f"{pref} (no preference on the deal, so full payment)" if defaulted else pref
+    if defaulted:
+        return f"{pref} (no preference on the deal, so full payment)"
+    if pref == planner.SPLIT and all(planner._blank(deal.get(k)) for k in
+                                     ("n1st_deposit_installment_50", "n2nd_and_3rd_deposit_installments")):
+        return f"{pref} (amounts worked out from the total)"
+    return pref
 
 
 def gate_text(name: str, deal_id: str, preference: str, installments: list, dry: bool) -> str:
