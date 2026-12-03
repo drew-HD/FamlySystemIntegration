@@ -37,6 +37,7 @@ Add new entries as one or two lines. When this file passes 8 KB, move the oldest
 
 - Famly webhook probe (branch famly-webhook-probe, fakes only): `POST /famly/webhook/<site>` records shapes only; `famly-webhook-summary`. Step 1 of the Famly <-> HubSpot sync (docs/plans/famly-hubspot-sync.md). Merged. Branch famly-sync-intake: X-Famly-Hmac check (401), id queue var/famly_sync.sqlite3 (FAMLY_SYNC_MODE off|dry|live, FAMLY_SYNC_STORE_PATH), `famly-sync-status`. Branch famly-sync-child: `famly-sync-run` (cron, not installed) syncs Child events to the operations deal (names, DOB, URN; one PATCH; blanks to reports/famly_sync_blanks.csv; DOB change = Slack flag).
 
+- Deposit Retry + preference default (branch deposit-retry-main, fakes only): hold notices before approval carry a Retry button (held -> waiting, nonce, once; restarts the wait); not for deposit_exists / not_live or after approval. Empty Deposit Preference = Full Deposit Payment (approval says so; HubSpot not written).
 ## .env switches (names only; values live in .env)
 - COMMIT_ENABLED (master switch for Approve commits; dev false) and COMMIT_ALLOWED_CHILD_IDS (allow-list, `*` = all).
 - QUEUE_MODE off | dry_run | auto (unset = dry_run), QUEUE_AUTO_COMMIT on | off (default off: every queued plan waits for Slack Approve; QUEUE_ALLOWED_INSTITUTIONS removed 2026-11-27).

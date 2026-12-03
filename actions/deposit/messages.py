@@ -51,6 +51,11 @@ def _who(name: str, deal_id: str) -> str:
     return f"{name or 'Child'} (deal {deal_link(deal_id)})"
 
 
+def preference_label(deal: dict) -> str:
+    pref, defaulted = planner.preference_of(deal)
+    return f"{pref} (no preference on the deal, so full payment)" if defaulted else pref
+
+
 def gate_text(name: str, deal_id: str, preference: str, installments: list, dry: bool) -> str:
     lines = [f"*Deposit for {_who(name, deal_id)}*", f"{preference}, total {money(planner.total_of(installments))}"]
     for i in installments:
@@ -67,9 +72,10 @@ def gate_text(name: str, deal_id: str, preference: str, installments: list, dry:
     return "\n".join(lines)
 
 
-def hold_text(name: str, deal_id: str, code: str) -> str:
-    return (f"⚠️ Deposit held for {_who(name, deal_id)}: {HOLD_TEXT.get(code, code)}\n"
-            f"Fix it, then `deposit-status --resume JOB` or `--cancel JOB`.")
+def hold_text(name: str, deal_id: str, code: str, retry: bool = False) -> str:
+    then = ("Fix it in HubSpot or Famly, then press Retry." if retry
+            else "Fix it, then `deposit-status --resume JOB` or `--cancel JOB`.")
+    return f"⚠️ Deposit held for {_who(name, deal_id)}: {HOLD_TEXT.get(code, code)}\n{then}"
 
 
 def done_text(name: str, deal_id: str, what: str) -> str:

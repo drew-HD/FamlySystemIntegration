@@ -32,7 +32,7 @@ MIN_DAYS_TO_SECOND = 14  # the 2nd installment's 1st-of-month must be MORE than 
 # Hold reason codes.
 AMOUNT_MISSING = "deposit_amount_missing"
 AMOUNT_INVALID = "deposit_amount_invalid"
-PREFERENCE_MISSING = "deposit_preference_missing"
+PREFERENCE_MISSING = "deposit_preference_missing"  # no longer raised (empty = FULL, 2026-12-03); kept for older holds
 PREFERENCE_UNKNOWN = "deposit_preference_unknown"
 INSTALLMENT_MISSING = "deposit_installment_missing"
 INSTALLMENTS_MISMATCH = "deposit_installments_mismatch"
@@ -87,13 +87,18 @@ def regular_run_covers(on: date, plan_start: date) -> bool:
     return (plan_start.year, plan_start.month) <= (on.year, on.month)
 
 
+def preference_of(deal: dict) -> tuple[str, bool]:
+    """(the preference to use, defaulted). An empty Deposit Preference is a Full Deposit Payment (Drew
+    2026-12-03); anything else is used as written, so an unknown value still holds."""
+    pref = " ".join(str(deal.get("deposit_preference") or "").split())
+    return (pref, False) if pref else (FULL, True)
+
+
 def plan(deal: dict, run_day: date, plan_start: date | None) -> list[Installment]:
     """The deposits for a deal. `plan_start` is the child's first plan start in Famly
     (needed only for the split's invoice rule)."""
     total = parse_amount(deal.get("deposit_amount"))
-    pref = " ".join(str(deal.get("deposit_preference") or "").split())
-    if not pref:
-        raise Hold(PREFERENCE_MISSING)
+    pref, _defaulted = preference_of(deal)
     if pref == FULL:
         return [Installment(1, total, run_day, run_day)]
     if pref != " ".join(SPLIT.split()):

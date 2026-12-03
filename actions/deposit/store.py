@@ -206,14 +206,30 @@ def transition(job_id: str, from_status: str, to_status: str, **fields) -> bool:
 
 def hold(job: Job, code: str) -> None:
     resume = job.status if job.status != HELD else job.resume_status
-    update(job.id, status=HELD, hold_code=code, resume_status=resume)
+    # Clears any earlier Retry nonce in the same write, so an old button never works on the new hold.
+    update(job.id, status=HELD, hold_code=code, resume_status=resume, approval_nonce=None)
 
 
 def resume(job_id: str) -> bool:
     job = get(job_id)
     if job is None or job.status != HELD or not job.resume_status:
         return False
-    return transition(job_id, HELD, job.resume_status, hold_code=None, resume_status=None)
+    return transition(job_id, HELD, job.resume_status, hold_code=None, resume_status=None, approval_nonce=None)
+
+
+def retry(job_id: str, nonce: str) -> bool:
+    """The Retry button: a held job that had not been approved yet (resume_status waiting, nothing in Famly)
+    goes back to waiting, so the worker reads the deal again and posts a new approval. Atomic and nonce-checked:
+    only the newest notice's button works, and only once."""
+    if not nonce:
+        return False
+    # created_at restarts too, so a job held for waited_too_long gets a full DEPOSIT_WAIT_DAYS again.
+    with _open() as c:
+        now = _now()
+        cur = c.execute("UPDATE deposit_jobs SET status=?, hold_code=NULL, resume_status=NULL, approval_nonce=NULL, "
+                        "created_at=?, updated_at=? WHERE id=? AND status=? AND resume_status=? AND approval_nonce=?",
+                        (WAITING, now, now, job_id, HELD, WAITING, nonce))
+        return cur.rowcount == 1
 
 
 def cancel(job_id: str) -> bool:
