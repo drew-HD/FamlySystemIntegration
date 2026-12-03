@@ -527,5 +527,49 @@ class RetryAndDefaultTests(Base):
         self.assertIn("deposit-status --resume", self.note.notices[-1])
 
 
+class SlackRouteTests(Base):
+    """Deposit buttons arrive through the signed interactivity route (they were dropped as unrecognised)."""
+
+    SECRET = "test-signing-secret"
+
+    def press(self, action_id):
+        import hashlib
+        import hmac
+        import json
+        import time
+        from urllib.parse import urlencode
+        import server
+        j = self.job()
+        payload = {"type": "block_actions", "user": {"id": "U1"}, "response_url": "https://hooks.invalid/x",
+                   "actions": [{"action_id": action_id, "value": f"{j.id}:{j.approval_nonce}"}]}
+        body = urlencode({"payload": json.dumps(payload)})
+        stamp = str(int(time.time()))
+        digest = hmac.new(self.SECRET.encode(), f"v0:{stamp}:{body}".encode(), hashlib.sha256).hexdigest()
+        with mock.patch.dict(os.environ, {"SLACK_SIGNING_SECRET": self.SECRET}), \
+                mock.patch.object(slack, "update_message") as update:
+            response = server.app.test_client().post("/slack/interactivity", data=body, headers={
+                "X-Slack-Request-Timestamp": stamp, "X-Slack-Signature": f"v0={digest}",
+                "Content-Type": "application/x-www-form-urlencoded"})
+        self.assertEqual(response.status_code, 200)
+        return update.call_args_list[0].args[1] if update.call_args_list else response.get_json()
+
+    def test_every_deposit_button_is_routed(self):
+        self.assertTrue(set(slack.DEPOSIT_ACTIONS) >= {slack.ACTION_DEPOSIT_APPROVE, slack.ACTION_DEPOSIT_REJECT,
+                                                       slack.ACTION_DEPOSIT_RETRY})
+
+    def test_a_signed_approve_approves_the_job(self):
+        store.enqueue(DEAL)
+        self.run_at(2026, 11, 5)
+        self.assertEqual(self.press(slack.ACTION_DEPOSIT_APPROVE), approval.MSG_APPROVED)
+        self.assertEqual(self.job().status, store.APPROVED)
+
+    def test_a_signed_retry_reaches_the_held_job(self):
+        self.hub.deals[DEAL] = deal(deposit_amount="")
+        store.enqueue(DEAL)
+        self.run_at(2026, 11, 5)
+        self.assertEqual(self.press(slack.ACTION_DEPOSIT_RETRY), approval.MSG_RETRY_QUEUED)
+        self.assertEqual(self.job().status, store.WAITING)
+
+
 if __name__ == "__main__":
     unittest.main()
