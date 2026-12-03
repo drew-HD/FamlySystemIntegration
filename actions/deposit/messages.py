@@ -37,9 +37,9 @@ HOLD_TEXT = {
     planner.PREFERENCE_MISSING: "The deal has no Deposit Preference.",
     planner.PREFERENCE_UNKNOWN: "The deal's Deposit Preference is not Full Deposit Payment or 50 / 25 / 25.",
     # Older holds only: the 50 / 25 / 25 amounts are now always worked out from the total (2026-12-03).
-    planner.INSTALLMENT_MISSING: "An installment amount was missing on the deal. Press Retry: the amounts are now "
+    planner.INSTALLMENT_MISSING: "An installment amount was missing on the deal. Try again (Retry or resume): the amounts are now "
                                  "worked out from the total.",
-    planner.INSTALLMENTS_MISMATCH: "The installments on the deal did not add up. Press Retry: the amounts are now "
+    planner.INSTALLMENTS_MISMATCH: "The installments on the deal did not add up. Try again (Retry or resume): the amounts are now "
                                    "worked out from the total.",
     planner.START_DATE_MISSING: "The child has no start date in Famly.",
 }
