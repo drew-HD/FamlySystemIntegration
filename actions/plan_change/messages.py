@@ -16,6 +16,7 @@ HOLD_TEXT = {
     "adhoc_deal": "This is an ad hoc deal; plan changes are for operations deals only.",
     "deal_read_failed": "The deal could not be read from HubSpot.",
     "preview_failed": "Famly's preview of the new plan failed.",
+    "plan_update_off": "PLAN_UPDATE_MODE is off, so the change could not be previewed.",
     "slack_post_failed": "The approval message could not be posted to Slack.",
     "start_date_missing": "The deal has no change of hours start date.",
     "start_date_past": "The change of hours start date has passed.",

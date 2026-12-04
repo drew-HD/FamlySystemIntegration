@@ -17,6 +17,7 @@ from actions.plan_update import runner as plan_update
 from . import messages, reader, store
 
 logger = logging.getLogger(__name__)
+LOCK_NAME = "plan_changes.lock"
 
 
 def _name(deal: dict | None) -> str:
@@ -45,14 +46,26 @@ class Worker:
         self.notifier.notice(messages.hold_text(_name(deal), job.deal_id, job.kind, codes))
 
     def run_once(self) -> dict:
-        jobs = store.jobs((store.WAITING,))
-        for job in jobs:
+        """One pass, under a file lock next to the store: a second run at the same time does nothing."""
+        import fcntl
+        lock_path = store.store_path().with_name(LOCK_NAME)
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        with open(lock_path, "w") as lock:
             try:
-                self.process(job)
-            except Exception as exc:  # noqa: BLE001 - one job must not stop the others; type only
-                logger.error("PLAN CHANGE job=%s failed: %s", job.id, type(exc).__name__)
-                self.hold(job, ["preview_failed"])
-        return {"jobs": len(jobs)}
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                logger.info("PLAN CHANGE another run holds the lock; nothing done")
+                return {"jobs": 0, "locked": True}
+            jobs = store.jobs((store.WAITING,))
+            for job in jobs:
+                try:
+                    self.process(job)
+                except Exception as exc:  # noqa: BLE001 - one job must not stop the others; type only
+                    logger.error("PLAN CHANGE job=%s failed: %s", job.id, type(exc).__name__)
+                    fresh = store.get(job.id)
+                    if fresh is not None and fresh.status in (store.WAITING, store.AWAITING_APPROVAL):
+                        self.hold(fresh, ["preview_failed"])
+            return {"jobs": len(jobs)}
 
     def process(self, job: store.Job) -> None:
         try:
@@ -77,6 +90,8 @@ class Worker:
             proposal = self.propose(change.request, reader=self.plans_reader, today=self.today)
         except plan_update.PlanUpdateError as exc:
             return self.hold(job, [exc.code], deal)
+        except plan_update.PlanUpdateRefused:
+            return self.hold(job, ["plan_update_off"], deal)
         nonce = secrets.token_hex(8)
         if not store.transition(job.id, store.WAITING, store.AWAITING_APPROVAL, update_id=proposal.update_id,
                                 approval_nonce=nonce):

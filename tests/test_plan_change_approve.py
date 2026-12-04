@@ -170,13 +170,13 @@ class ClickTests(Base):
         job = self.posted()
         value = approval.button_value(job.id, job.approval_nonce)
         with mock.patch.object(plan_update, "approve", return_value=True) as approve:
-            self.assertEqual(approval.handle_click(slack.ACTION_PLAN_CHANGE_APPROVE, f"{job.id}:old", "belle"),
+            self.assertEqual(approval.handle_click(slack.ACTION_PLAN_CHANGE_APPROVE, f"{job.id}:old", "U1"),
                              approval.MSG_STALE)
-            self.assertEqual(approval.handle_click(slack.ACTION_PLAN_CHANGE_APPROVE, value, "belle"),
+            self.assertEqual(approval.handle_click(slack.ACTION_PLAN_CHANGE_APPROVE, value, "U1"),
                              approval.MSG_APPROVED)
-            self.assertEqual(approval.handle_click(slack.ACTION_PLAN_CHANGE_APPROVE, value, "belle"),
+            self.assertEqual(approval.handle_click(slack.ACTION_PLAN_CHANGE_APPROVE, value, "U1"),
                              approval.MSG_HANDLED)
-        approve.assert_called_once_with("upd-1", "belle")
+        approve.assert_called_once_with("upd-1", "U1")
         self.assertEqual(self.job().status, store.APPROVED)
 
     def test_expired_preview_holds_and_reject_rejects_both(self):
@@ -185,7 +185,7 @@ class ClickTests(Base):
             self.assertEqual(approval.handle_click(slack.ACTION_PLAN_CHANGE_APPROVE,
                                                    approval.button_value(job.id, job.approval_nonce), "u"),
                              approval.MSG_EXPIRED)
-        self.assertEqual((self.job().status, self.job().hold_code), (store.HELD, "preview_expired"))
+        self.assertEqual((self.job().status, self.job().hold_code), (store.HELD, "preview_missing"))  # fake saves no row
         store.enqueue("2", "change_of_hours")
         self.run_worker()
         job2 = [j for j in store.jobs() if j.deal_id == "2"][0]
@@ -194,6 +194,57 @@ class ClickTests(Base):
                                                    approval.button_value(job2.id, job2.approval_nonce), "u"),
                              approval.MSG_REJECTED)
         reject.assert_called_once_with("upd-1", "u")
+
+
+class SafetyTests(Base):
+    def test_active_jobs_block_a_second_enqueue(self):
+        store.enqueue(DEAL, "change_of_hours")
+        self.run_worker()
+        job = self.job()
+        with mock.patch.object(plan_update, "approve", return_value=True):
+            approval.handle_click(slack.ACTION_PLAN_CHANGE_APPROVE, approval.button_value(job.id, job.approval_nonce),
+                                  "U1")
+        self.assertEqual(store.enqueue(DEAL, "change_of_hours")[0], store.ALREADY_ACTIVE)
+
+    def test_approve_raising_holds_the_job(self):
+        store.enqueue(DEAL, "change_of_hours")
+        self.run_worker()
+        job = self.job()
+        with mock.patch.object(plan_update, "approve", side_effect=RuntimeError("db")):
+            text = approval.handle_click(slack.ACTION_PLAN_CHANGE_APPROVE,
+                                         approval.button_value(job.id, job.approval_nonce), "U1")
+        self.assertEqual(text, approval.MSG_EXPIRED)
+        self.assertEqual((self.job().status, self.job().hold_code), (store.HELD, "preview_missing"))
+
+    def test_garbage_click_values(self):
+        for value in (None, "", "nope", "nope:x", ":"):
+            self.assertEqual(approval.handle_click(slack.ACTION_PLAN_CHANGE_APPROVE, value, "U1"),
+                             approval.MSG_UNKNOWN)
+
+    def test_second_run_while_locked_does_nothing(self):
+        import fcntl
+        store.enqueue(DEAL, "change_of_hours")
+        lock_path = store.store_path().with_name("plan_changes.lock")
+        with open(lock_path, "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.run_worker()
+        self.assertEqual((self.job().status, self.proposed), (store.WAITING, []))
+
+    def test_error_after_posting_holds_the_fresh_job(self):
+        class Boom(FakeNotifier):
+            def gate(self, *a):
+                raise RuntimeError("slack")
+        store.enqueue(DEAL, "change_of_hours")
+        self.run_worker(notifier=Boom())
+        self.assertEqual((self.job().status, self.job().hold_code), (store.HELD, "preview_failed"))
+
+    def test_plan_update_off_is_its_own_hold(self):
+        def off(request, **_):
+            raise plan_update.PlanUpdateRefused("PLAN_UPDATE_MODE is off")
+        store.enqueue(DEAL, "change_of_hours")
+        self.run_worker(propose=off)
+        self.assertEqual(self.job().hold_code, "plan_update_off")
+        self.assertIn("Alice Smith", self.notifier.notices[0])
 
 
 class SlackRouteTests(Base):

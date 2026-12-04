@@ -16,7 +16,8 @@ logger = logging.getLogger(__name__)
 
 MSG_APPROVED = "✅ Approved. The new plan will be written to Famly by the commit step (re-checked first)."
 MSG_REJECTED = "🚫 Rejected. Nothing was written."
-MSG_EXPIRED = "⚠️ The preview has expired. Nothing was written: queue the change again for a new preview."
+MSG_EXPIRED = ("⚠️ The preview could not be approved (expired or already handled). Nothing was written: queue the "
+               "change again for a new preview.")
 MSG_HANDLED = "This request has already been handled."
 MSG_STALE = "⚠️ This request is out of date. Use the newer message."
 MSG_UNKNOWN = "⚠️ Unknown plan change job."
@@ -39,6 +40,18 @@ def handle_click(action_id: str, value: str | None, user: str | None) -> str:
     return text
 
 
+def _why_not_approved(update_id: str | None) -> str:
+    """The hold code when the plan_update row could not be approved."""
+    try:
+        from actions.plan_update import store as update_store
+        row = update_store.get(update_id) if update_id else None
+    except Exception:  # noqa: BLE001
+        return "approve_failed"
+    if row is None:
+        return "preview_missing"
+    return "preview_expired" if row.is_expired else "preview_not_pending"
+
+
 def _decide(action_id: str, value: str | None, user: str | None) -> str:
     job_id, _, nonce = (value or "").partition(":")
     job = store.get(job_id) if job_id else None
@@ -51,8 +64,13 @@ def _decide(action_id: str, value: str | None, user: str | None) -> str:
     if action_id == slack.ACTION_PLAN_CHANGE_APPROVE:
         if not store.transition(job.id, store.AWAITING_APPROVAL, store.APPROVED, approval_nonce=None):
             return MSG_HANDLED
-        if not plan_update.approve(job.update_id, user):
-            store.transition(job.id, store.APPROVED, store.HELD, hold_code="preview_expired")
+        try:
+            approved = plan_update.approve(job.update_id, user)
+        except Exception as exc:  # noqa: BLE001 - never leave the job approved without its approved update row
+            logger.error("PLAN CHANGE approve job=%s failed: %s", job.id, type(exc).__name__)
+            approved = False
+        if not approved:
+            store.transition(job.id, store.APPROVED, store.HELD, hold_code=_why_not_approved(job.update_id))
             return MSG_EXPIRED
         return MSG_APPROVED
     if action_id == slack.ACTION_PLAN_CHANGE_REJECT:
