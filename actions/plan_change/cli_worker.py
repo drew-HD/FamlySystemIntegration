@@ -1,0 +1,68 @@
+"""Plan change commands: plan-change-worker, plan-change-enqueue, plan-change-status."""
+
+import argparse
+
+from . import reader, store
+
+
+class Worker:
+    NAME = "plan-change-worker"
+    HELP = ("One pass of the plan change pipeline: preview approved changes of hours and post the Slack approval "
+            "(cron). Needs PLAN_UPDATE_MODE dry or live. Never writes")
+
+    @staticmethod
+    def add_args(parser: argparse.ArgumentParser) -> None:
+        pass
+
+    @staticmethod
+    def handle(args: argparse.Namespace):
+        from actions.plan_update import runner as plan_update
+        from core.hubspot import HubSpotClient
+        from core.logging_setup import configure_logging
+
+        from .notifier import SlackNotifier
+        from .worker import Worker as W
+        if plan_update.Settings.from_env().mode not in ("dry", "live"):
+            print("PLAN_UPDATE_MODE is off; nothing done")
+            return 0
+        configure_logging()
+        counts = W(HubSpotClient(), SlackNotifier()).run_once()
+        print(f"plan-change-worker: {counts['jobs']} job(s) looked at; {store.status_counts()}")
+        return 0
+
+
+class Enqueue:
+    NAME = "plan-change-enqueue"
+    HELP = "Queue a deal's plan change (same as the webhook)"
+
+    @staticmethod
+    def add_args(parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("--deal-id", required=True)
+        parser.add_argument("--kind", default="change_of_hours", choices=reader.KINDS)
+
+    @staticmethod
+    def handle(args: argparse.Namespace):
+        if not str(args.deal_id).isdigit():
+            print("--deal-id must be digits only")
+            return 2
+        result, job = store.enqueue(str(args.deal_id), args.kind, source="cli")
+        print(f"{result}: job {job.id} ({job.status})")
+        return 0
+
+
+class Status:
+    NAME = "plan-change-status"
+    HELP = "List plan change jobs (--all includes held and rejected)"
+
+    @staticmethod
+    def add_args(parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("--all", action="store_true")
+
+    @staticmethod
+    def handle(args: argparse.Namespace):
+        statuses = store.ACTIVE + ((store.HELD, store.REJECTED) if args.all else ())
+        for job in store.jobs(statuses):
+            print(f"{job.id}  deal {job.deal_id}  {job.kind}  {job.status}"
+                  f"{'  ' + job.hold_code if job.hold_code else ''}")
+        print(store.status_counts())
+        return 0

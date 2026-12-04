@@ -212,9 +212,12 @@ def end_date_change(kind: str, deal: dict, flag: str, new_prop: str, current_pro
 
 
 # --------------------------------------------------------------------------- one deal
-def read_deal(deal_id: str, hubspot, *, plans_reader: Callable | None = None,
-              catalogue: Callable[[], dict] | None = None, today: date | None = None) -> dict:
-    """Every change group on one deal, checked. Read-only (HubSpot deal + Famly plans)."""
+KINDS = ("change_of_hours", "funding_reconfirmation", "advanced_fee_extension")
+
+
+def check(deal: dict, stages: dict, *, plans_reader: Callable | None = None,
+          catalogue: Callable[[], dict] | None = None, today: date | None = None) -> tuple[str | None, list[ChangeSet]]:
+    """(deal error code or None, one ChangeSet per kind in KINDS) for a deal already read with PROPS."""
     from actions.onboard_dry_run.derive import norm_stage
     from actions.read_child_plans import runner as read_child_plans
     from integrations import session_catalogue
@@ -222,14 +225,11 @@ def read_deal(deal_id: str, hubspot, *, plans_reader: Callable | None = None,
     plans_reader = plans_reader or (lambda child_id: read_child_plans.run(child_id, version=plan_update.PLAN_VERSION))
     catalogue = catalogue or session_catalogue._read
     today = today or date.today()
-    deal = hubspot.get_deal(deal_id, extra_properties=PROPS)
-    child_id = _s(deal.get("famly_childid")) or None
-    out = {"deal_id": str(deal_id), "child_id": child_id}
-    pipeline = hubspot.stage_names().get(_s(deal.get("dealstage")), ("", ""))[0]
+    pipeline = stages.get(_s(deal.get("dealstage")), ("", ""))[0]
     if norm_stage(pipeline) == ADHOC_PIPELINE:
-        out["error"] = "adhoc_deal"
-        return out
-    changes = [
+        return "adhoc_deal", []
+    child_id = _s(deal.get("famly_childid")) or None
+    return None, [
         change_of_hours(deal, child_id, today, plans_reader, catalogue),
         end_date_change("funding_reconfirmation", deal, "funding_reconfirmation_received",
                         "funding_reconfirmation_new_grace_period_end", "grace_period_end_date",
@@ -238,5 +238,16 @@ def read_deal(deal_id: str, hubspot, *, plans_reader: Callable | None = None,
                         "advanced_fee_extension_new_end_date", "advanced_fee_discount_end_date",
                         "advanced_fee_extension_approval"),
     ]
-    out["changes"] = [c.as_dict() for c in changes]
+
+
+def read_deal(deal_id: str, hubspot, *, plans_reader: Callable | None = None,
+              catalogue: Callable[[], dict] | None = None, today: date | None = None) -> dict:
+    """Every change group on one deal, checked. Read-only (HubSpot deal + Famly plans)."""
+    deal = hubspot.get_deal(deal_id, extra_properties=PROPS)
+    out = {"deal_id": str(deal_id), "child_id": _s(deal.get("famly_childid")) or None}
+    error, changes = check(deal, hubspot.stage_names(), plans_reader=plans_reader, catalogue=catalogue, today=today)
+    if error:
+        out["error"] = error
+    else:
+        out["changes"] = [c.as_dict() for c in changes]
     return out

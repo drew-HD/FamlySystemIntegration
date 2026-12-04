@@ -41,6 +41,7 @@ Add new entries as one or two lines. When this file passes 8 KB, move the oldest
 
 - Deposit Retry + preference default (branch deposit-retry-main, fakes only): hold notices before approval carry a Retry button (held -> waiting, nonce, once; restarts the wait); not for deposit_exists / not_live or after approval. Empty Deposit Preference = Full Deposit Payment (approval says so; HubSpot not written).
 - Plan changes read (branch plan-change-read, fakes only): `plan-change-dry-run --deal-id|--file` checks the change of hours / funding reconfirmation / advanced fee extension properties (all exist in HubSpot) and builds the plan_update request for a change of hours; read-only. Funding reconfirmation: the grace period end is the end date (new grace period end vs `grace_period_end_date`). Step 5 of docs/plans/famly-hubspot-sync.md.
+- Plan change approval (branch plan-change-approve, fakes only): `plan_change_enqueue` webhook / `plan-change-enqueue`, `plan-change-worker` (preview + Slack Approve/Reject for an approved change of hours; other kinds held not_supported_yet), `plan-change-status`. Approve writes nothing; the commit is branch 7.
 ## .env switches (names only; values live in .env)
 - COMMIT_ENABLED (master switch for Approve commits; dev false) and COMMIT_ALLOWED_CHILD_IDS (allow-list, `*` = all).
 - QUEUE_MODE off | dry_run | auto (unset = dry_run), QUEUE_AUTO_COMMIT on | off (default off: every queued plan waits for Slack Approve; QUEUE_ALLOWED_INSTITUTIONS removed 2026-11-27).
