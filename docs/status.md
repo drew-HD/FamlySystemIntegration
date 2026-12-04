@@ -1,47 +1,14 @@
 # Status (current state, not a log)
 
-Full history: docs/archive/status_to_2026-11-18.md. Design docs in docs/: famly_onboarding_pipeline_design, onboarding_bill_payer_design, onboarding_pipeline_state_and_checks, test_suite_report, handovers, reports_2026-10-27.
-Add new entries as one or two lines. When this file passes 8 KB, move the oldest detail into the archive.
+History: docs/archive/ (status_to_2026-11-18.md, tasks_to_2026-12-04.md, old handovers and reports). Per-pipeline rules and status: docs/pipelines/<name>.md (onboarding, adhoc, deposits, billing-setup, plans, famly-sync, hubspot, registry).
+Add new entries as one or two lines, in the pipeline file when there is one. When this file passes 5 KB, move the oldest detail into the archive.
 
-## Live / built (as of 2026-10-29 entries; confirm what is deployed under "To confirm")
-- Onboarding pipeline (`actions/onboard`): HubSpot deal -> queue -> Slack Gate A approval -> Famly child, contacts and bill payer CREATES (never updates or deletes), then write-back to HubSpot. Webhook `POST /intake` action `onboard_enqueue`. End date always sent; HubSpot never blocks Famly; Retry button on hold notices.
-- Plan write: `plan_write` (preview, Slack Approve commits via `runner.commit`), `queue_timeline` (unattended queue + `queue-worker`), `create_timeline` (chains). Server owns `famly_plan_status` / `famly_plan_note` (and legacy `famly_plan_uploaded`); rejections carry stable sub-codes and post one Slack line; held queue jobs are flagged needs_attention.
+## Live / built (detail in docs/pipelines/)
 - Quality check cron: `onboard-quality-check`, read-only, Mon (digest) and Thu, 07:30 London, Slack alerts on new issues, CSV in reports/.
 - Reference refresh cron: `reference-refresh`, daily 03:10 London, needs REFERENCE_DIR, validates and backs up before replacing the five generated reference files.
 - Test suite guard: tests blank credentials and refuse real network calls (`tests/__init__.py`, `tests/network_guard.py`).
 - Prod .env (2026-11-18): COMMIT_ENABLED true, allow-list `*`, QUEUE_MODE auto, ONBOARD_MODE live, BILL_PAYER on, LEGACY_WRITE off. Queue 303 done, 0 held.
-- `onboard-audit` fees: compared on the GET estimate of the plan in force today (what Famly's screen shows; branch audit-fee-source). `--preview-estimate` (only PUT, preview-only) is information only: it came out £136-152 high on funded plans (2026-11-30). Plan dates compare the span of all plans (funding/advanced fees split plans): plan_from_differs / plan_to_differs / plan_gap_between_plans.
 
-- Ad hoc (on main unless noted): read-only `adhoc-audit`, `adhoc-dry-run`, `adhoc-probe-read`; test-children-only `create-test-children` / `adhoc-probe-write`; worker steps 1-2 (jobs table, dry mode, Slack gate; ADHOC_MODE default off, prod dry). Step 3a (live writes for an EXISTING child: book, tag, end date) on branch adhoc-writes, fakes only, NOT run live; new-child creation (3b) and the intake webhook are not built. Design: docs/adhoc_design.md.
-
-- Ad hoc invoice (branch adhoc-invoice, fakes only): after a verified booking the worker previews the bill payer's invoice for the following Sunday and sends it only if the total equals the approved to-pay amount, then moves the deal to Invoice Sent. ADHOC_INVOICE=on (default off). Probe first: `adhoc-probe-write --confirm --step invoice-preview`.
-- Ad hoc worker service (`famly-adhoc-worker`, installed and active): `run_forever` is a robust loop (drain, idle sleep 10 s, errors by type, clean SIGTERM); template `deploy/famly-adhoc-worker.service.example`, NOT installed; restart the unit after editing `.env`.
-
-- Children registry (branch children-registry, stage 1): var/children_registry.sqlite3 (CHILDREN_REGISTRY_PATH), `registry-backfill` (read-only, dry run unless --confirm), `registry-lookup`, `registry-stats`. Fakes only, not run live. Design: docs/registry_design.md.
-
-- Ad hoc + registry (branch adhoc-registry, stages 2-3): registry match before create, operations child booked without tag, registry rows, Slack and HubSpot note/`famly_followup` reports. Fakes only. Needs the HubSpot property `famly_followup` (dropdown) before live.
-
-- Registry stage 4 (branch registry-stage4, fakes only, NOT run live): a nursery deal joins an ad hoc child (registry match before create, same-child Slack question, dates/tag join writes, registry rows). ONBOARD_JOIN default off; probe steps `join-dates` / `untag` first. See docs/registry_design.md.
-
-- Registry nightly refresh (branch registry-refresh, fakes only): `registry-refresh [--dry-run]`, cron 02:30 London (line in docs/registry_design.md); nightly Slack list of every open issue (child name, deal link, how to fix, new ones marked; closed deals left out), branch registry-refresh-issues.
-
-- Gate A rewrite (branch onboard-gate-message, fakes only): names, emails, real dates, Actions/Summary/Warnings; a bill payer email match asks Same / Siblings (registry `sibling_links`) / Different (a NEW payer with the same email). Different is NOT probed live: Famly may refuse a duplicate email, and later deals with that email will flag bill_payer_ambiguous.
-
-- Deposits (`actions/deposit`; probe merged a4ab68d, worker on branch deposit-worker, fakes only): webhook `deposit_enqueue` -> job waits for child, bill payer and plan_created -> Slack Approve -> first deposit + invoice (period = the following Sunday only, due in 7 days; preview must equal the deposit, then Persist, notify on). Deal property `famly_deposit_status`: deposit_added / needs_attention (live only; no deal allow-list). Famly's own invoice run is at midnight on the 1st (Drew). 50/25/25: later deposits added the day before their date (1st of month), own invoice on that date from 08:00 London unless the regular run bills the child that month. Cron `deposit-worker` every 10 min. `deposit-backfill` (dry unless --confirm): paid stages get one PAID_EXTERN deposit, Deposit Pending is queued, 50/25/25 listed for a hand check. Probe facts (live 2026-11-27): a POST adds, decimals kept, paid reads back PAYED_EXTERNALLY, unpaid PENDING; preview leaves paid deposits out.
-
-- HubSpot nightly check (cron 03:00 London; read-only again on branch funding-start-revert): only funded deals (entitlement + funding start); checks use the effective funding start (later of funding start and child's start); lists funding/start changed since the plan, funding ending before it starts, starting after leaving. The 2026-12-02 run moved 30 funding starts; `hubspot-funding-start-revert` (dry unless --confirm) puts them back.
-
-- Automatic invoicing (branch auto-invoicing, fakes only): `billing-setup-backfill [--ids|--sites] [--confirm]` sets every bill payer to MONTHLY + send invoices automatically (`updateBillPayerSetups`, internal API, batches of 25, never retried, CSV in reports/); workers do the same after a successful bill payer stage when BILL_PAYER_AUTO_INVOICING=on (flag `bill_payer_autoinvoice_unconfirmed`, never a stop).
-
-- child_creation (branch child-creation, fakes only): webhook action `child_creation` / `child-creation-enqueue --deal-id` queues an onboarding job (source child_creation) for any pipeline or stage: child, contacts, bill payer only; no allow-list; registry match = same-child question ("same" = hold, nothing created). One bill payer per child (several labelled: existing Famly payer wins, else oldest complete contact) and every parent contact an invoice recipient (onboarding and ad hoc).
-
-- Famly webhook probe (branch famly-webhook-probe, fakes only): `POST /famly/webhook/<site>` records shapes only; `famly-webhook-summary`. Step 1 of the Famly <-> HubSpot sync (docs/plans/famly-hubspot-sync.md). Merged. Branch famly-sync-intake: X-Famly-Hmac check (401), id queue var/famly_sync.sqlite3 (FAMLY_SYNC_MODE off|dry|live, FAMLY_SYNC_STORE_PATH), `famly-sync-status`. Branch famly-sync-child: `famly-sync-run` (cron, not installed) syncs Child events to the operations deal (names, DOB, URN; one PATCH; blanks to reports/famly_sync_blanks.csv; DOB change = Slack flag).
-
-- Famly contact sync (branch famly-sync-contact, fakes only): `famly-sync-run` also syncs parental contacts (name, email, phones, address) to the HubSpot contact on the operations deal and moves the deal's Bill Payer label to Famly's one payer (FAMLY_SYNC_BILL_PAYER=on); several payers = Slack flag. 2026-12-03: Famly MOBILE -> phone + mobilephone, WORK -> new `work_number` (onboarding reads the same); sibling conflicts skipped + flagged; `famly-sync-contact-probe` (test deals); one-off `hubspot-work-number-migrate`. Branch 3 (child sync) merged 2026-12-03.
-
-- Deposit Retry + preference default (branch deposit-retry-main, fakes only): hold notices before approval carry a Retry button (held -> waiting, nonce, once; restarts the wait); not for deposit_exists / not_live or after approval. Empty Deposit Preference = Full Deposit Payment (approval says so; HubSpot not written).
-- Plan changes read (branch plan-change-read, fakes only): `plan-change-dry-run --deal-id|--file` checks the change of hours / funding reconfirmation / advanced fee extension properties (all exist in HubSpot) and builds the plan_update request for a change of hours; read-only. Funding reconfirmation: the grace period end is the end date (new grace period end vs `grace_period_end_date`). Step 5 of docs/plans/famly-hubspot-sync.md.
-- Plan change approval (branch plan-change-approve, fakes only): `plan_change_enqueue` webhook / `plan-change-enqueue`, `plan-change-worker` (preview + Slack Approve/Reject for an approved change of hours; other kinds held not_supported_yet), `plan-change-status`. Approve writes nothing; the commit is branch 7.
 ## .env switches (names only; values live in .env)
 - COMMIT_ENABLED (master switch for Approve commits; dev false) and COMMIT_ALLOWED_CHILD_IDS (allow-list, `*` = all).
 - QUEUE_MODE off | dry_run | auto (unset = dry_run), QUEUE_AUTO_COMMIT on | off (default off: every queued plan waits for Slack Approve; QUEUE_ALLOWED_INSTITUTIONS removed 2026-11-27).
