@@ -29,6 +29,8 @@ from actions.famly_webhook import web as famly_webhook_web
 from actions.adhoc import web as adhoc_web
 from actions.deposit import approval as deposit_approval
 from actions.deposit import web as deposit_web
+from actions.plan_change import approval as plan_change_approval
+from actions.plan_change import web as plan_change_web
 from actions.plan_write import approval as plan_write_approval
 from integrations import slack as _slack
 from actions.plan_write import web as plan_write_web
@@ -50,6 +52,7 @@ ACTIONS = {
     child_creation_web.ACTION_NAME: child_creation_web.handle,  # enqueue only (child, contacts, bill payer)
     adhoc_web.ACTION_NAME: adhoc_web.handle,  # enqueue only: no Famly or HubSpot call
     deposit_web.ACTION_NAME: deposit_web.handle,  # enqueue only: no Famly or HubSpot call
+    plan_change_web.ACTION_NAME: plan_change_web.handle,  # enqueue only: no Famly or HubSpot call
     delete_plans_web.ACTION_NAME: delete_plans_web.handle,  # TEMPORARY, DESTRUCTIVE clean-up utility
 }
 
@@ -82,6 +85,9 @@ def handle_slack_click(
     # Deposit approvals carry a deposit job.
     if action_id in _slack.DEPOSIT_ACTIONS:
         return deposit_approval.handle_click(action_id, preview_id, user)
+    # Plan change approvals carry a plan change job.
+    if action_id in _slack.PLAN_CHANGE_ACTIONS:
+        return plan_change_approval.handle_click(action_id, preview_id, user)
     return SLACK_CLICK_HANDLER(
         action_id, preview_id, user, trigger_id, response_url=response_url
     )

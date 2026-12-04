@@ -90,6 +90,11 @@ ACTION_DEPOSIT_REJECT = "deposit_reject"
 ACTION_DEPOSIT_RETRY = "deposit_retry"
 DEPOSIT_ACTIONS = (ACTION_DEPOSIT_APPROVE, ACTION_DEPOSIT_REJECT, ACTION_DEPOSIT_RETRY)
 
+# The plan change pipeline's buttons (actions/plan_change/approval.py). Value `<job_id>:<nonce>`.
+ACTION_PLAN_CHANGE_APPROVE = "plan_change_approve"
+ACTION_PLAN_CHANGE_REJECT = "plan_change_reject"
+PLAN_CHANGE_ACTIONS = (ACTION_PLAN_CHANGE_APPROVE, ACTION_PLAN_CHANGE_REJECT)
+
 # Interaction types Slack posts to the same endpoint.
 TYPE_BLOCK_ACTIONS = "block_actions"
 TYPE_VIEW_SUBMISSION = "view_submission"
@@ -955,6 +960,13 @@ def post_deposit_hold(text: str, value: str) -> str | None:
     """A deposit hold notice with one Retry button. Returns a message ref or None. Never raises."""
     return _post_onboard_blocks(text, _adhoc_blocks(text, [_button("Retry", ACTION_DEPOSIT_RETRY, value)]),
                                 "deposit hold notice")
+
+
+def post_plan_change_gate(text: str, value: str) -> str | None:
+    """The plan change approval request: Approve / Reject. Returns a message ref or None. Never raises."""
+    return _post_onboard_blocks(text, _adhoc_blocks(text, [
+        _button("Approve", ACTION_PLAN_CHANGE_APPROVE, value, "primary"),
+        _button("Reject", ACTION_PLAN_CHANGE_REJECT, value, "danger")]), "plan change approval request")
 
 
 def post_onboard_gate(text: str, value: str) -> str | None:

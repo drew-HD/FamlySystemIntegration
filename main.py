@@ -43,6 +43,9 @@ from actions.famly_webhook import cli_sync as famly_sync_run
 from actions.famly_webhook import cli_contact_probe as famly_sync_contact_probe
 from actions.famly_webhook import cli_backfill as famly_sync_backfill
 from actions.plan_change import cli as plan_change_dry_run
+from actions.plan_change.cli_worker import Enqueue as plan_change_enqueue
+from actions.plan_change.cli_worker import Status as plan_change_status
+from actions.plan_change.cli_worker import Worker as plan_change_worker
 from actions.hubspot_work_number import cli as hubspot_work_number_migrate
 from actions.deposit import cli_probe as deposit_probe
 from actions.deposit.cli import Backfill as deposit_backfill
@@ -109,6 +112,9 @@ ACTIONS = [
     famly_sync_contact_probe,
     famly_sync_backfill,
     plan_change_dry_run,
+    plan_change_enqueue,
+    plan_change_worker,
+    plan_change_status,
     contact_lookup,
     onboard_dry_run,
     onboard_enqueue,
