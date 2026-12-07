@@ -155,6 +155,10 @@ class RealGuardTests(CommitBase):
         self.save_row(update_store.PREVIEWED)
         self.run_pass(commit=plan_update.commit)
         self.assertEqual((store.get(job_id).status, self.hub.statuses), (store.APPROVED, []))
+        with mock.patch.object(update_store.Update, "is_expired", new_callable=mock.PropertyMock,
+                               return_value=True):          # never approved and now expired: held, not skipped
+            self.run_pass(commit=plan_update.commit)
+        self.assertEqual(store.get(job_id).hold_code, "commit_refused")
 
 
 class WriterTests(unittest.TestCase):

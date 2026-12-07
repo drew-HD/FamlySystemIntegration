@@ -175,6 +175,8 @@ class Worker:
         if not job.update_id:
             return self.commit_hold(job, "commit_refused", self._deal_for_names(job))
         row = update_store.get(job.update_id)
+        if row is not None and row.status == update_store.PREVIEWED and row.is_expired:
+            return self.commit_hold(job, "commit_refused", self._deal_for_names(job))
         if row is not None and row.status == update_store.PREVIEWED:
             # The Slack click moves the job first and the update row just after: wait for the next pass.
             logger.info("PLAN CHANGE job=%s update row not approved yet; next pass", job.id)
