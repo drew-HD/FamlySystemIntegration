@@ -5,10 +5,11 @@ Rows hold ids, codes and statuses only: never a name, email or date of birth.
 plan_change_jobs
     id, deal_id, kind, status, hold_code, update_id, approval_nonce, slack_ref, source, created_at, updated_at
     kind: change_of_hours | funding_reconfirmation | advanced_fee_extension
-    status: waiting | awaiting_approval | approved | held | rejected
+    status: waiting | awaiting_approval | approved | done | held | rejected
       waiting            queued; the worker reads the deal and previews the change
       awaiting_approval  the Slack approval is posted (update_id = the plan_update row that was previewed)
-      approved           Approve was clicked (the plan_update row is approved too); the commit step writes it
+      approved           Approve was clicked (the plan_update row is approved too); the worker's next pass commits it
+      done               the new plan was written to Famly and read back (deal famly_change_of_hours_status=applied)
       held               a person must look (hold_code says why). Not active: a new webhook makes a new job.
     ONE ACTIVE JOB PER DEAL AND KIND (unique partial index): active = waiting, awaiting_approval, approved.
 """
@@ -24,6 +25,7 @@ from pathlib import Path
 DEFAULT_STORE_PATH = Path(__file__).resolve().parents[2] / "var" / "plan_changes.sqlite3"
 
 WAITING, AWAITING_APPROVAL, APPROVED, HELD, REJECTED = "waiting", "awaiting_approval", "approved", "held", "rejected"
+DONE = "done"
 ACTIVE = (WAITING, AWAITING_APPROVAL, APPROVED)
 CREATED, ALREADY_ACTIVE = "created", "already_active"
 

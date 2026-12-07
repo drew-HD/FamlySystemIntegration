@@ -452,6 +452,15 @@ DEPOSIT_STATUS_VALUES = (DEPOSIT_STATUS_ADDED, DEPOSIT_STATUS_NEEDS_ATTENTION)
 # empty. The `+` is for a "+N" count of further sub-codes (`a,b,c,+2`).
 PLAN_NOTE_PATTERN = re.compile(r"^[a-z0-9_:.,+-]{0,100}$")
 
+# The plan change pipeline's status on the deal (actions/plan_change/worker.py; dropdown + note created by Drew).
+# NOT in WRITABLE_DEAL_PROPERTIES: only `write_change_of_hours_status` writes them, one PATCH, never retried.
+# The note is a code (PLAN_NOTE_PATTERN), never a name or free text.
+CHANGE_OF_HOURS_STATUS_PROPERTY = "famly_change_of_hours_status"
+PLAN_CHANGE_NOTE_PROPERTY = "famly_plan_change_note"
+CHANGE_OF_HOURS_PENDING, CHANGE_OF_HOURS_APPLIED = "pending", "applied"
+CHANGE_OF_HOURS_NEEDS_ATTENTION = "needs_attention"
+CHANGE_OF_HOURS_STATUS_VALUES = (CHANGE_OF_HOURS_PENDING, CHANGE_OF_HOURS_APPLIED, CHANGE_OF_HOURS_NEEDS_ATTENTION)
+
 # The Famly -> HubSpot child sync (actions/famly_webhook/child_sync.py, Drew 2026-12-02: Famly owns the child's
 # personal data). NOT in WRITABLE_DEAL_PROPERTIES: only `HubSpotDealWriter.write_child_details` sends them, one
 # PATCH of the differing fields on the child's operations deal, never retried. Values are never logged.
@@ -653,6 +662,22 @@ class HubSpotDealWriter(HubSpotClient):
             raise ValueError("famly_plan_status must be plan_created or needs_attention")
         self._call("PATCH", f"/crm/v3/objects/deals/{deal_id}",
                    json_body={"properties": {PLAN_STATUS_PROPERTY: value}}, attempts=1)
+
+    def write_change_of_hours_status(self, deal_id: str, value: str, note: str = "") -> None:
+        """PATCH `famly_change_of_hours_status` (pending | applied | needs_attention) and `famly_plan_change_note`
+        (a code, or empty to clear it): ONE request, never retried here.
+
+        Raises:
+            ValueError: any other status, or a note that is not a code (nothing sent).
+            HubSpotError: the request failed.
+        """
+        if value not in CHANGE_OF_HOURS_STATUS_VALUES:
+            raise ValueError("famly_change_of_hours_status must be pending, applied or needs_attention")
+        if not isinstance(note, str) or not PLAN_NOTE_PATTERN.fullmatch(note):
+            raise ValueError("famly_plan_change_note must be a code")
+        self._call("PATCH", f"/crm/v3/objects/deals/{deal_id}",
+                   json_body={"properties": {CHANGE_OF_HOURS_STATUS_PROPERTY: value,
+                                             PLAN_CHANGE_NOTE_PROPERTY: note}}, attempts=1)
 
     def write_deposit_status(self, deal_id: str, value: str) -> None:
         """PATCH `famly_deposit_status` to `deposit_added` or `needs_attention`: ONE request, never retried.

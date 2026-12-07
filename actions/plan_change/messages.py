@@ -31,6 +31,16 @@ HOLD_TEXT = {
     "later_plan_keeps_old_days": "A later Famly plan exists and would keep the old days. Change it by hand.",
 }
 
+# After Approve: the commit step's outcomes (nothing is retried; a person checks Famly).
+COMMIT_TEXT = {
+    "commit_refused": "A safety check stopped the write (the preview expired, the date passed or the child's plans "
+                      "changed since the preview). Nothing was written: queue the change again.",
+    "commit_failed": "Famly refused the write or it failed. Check the child's plans in Famly before trying again.",
+    "read_back_mismatch": "The new plan was sent, but Famly's plans do not read back as expected. Check them in "
+                          "Famly.",
+    "commit_interrupted": "An earlier write was interrupted. Check the child's plans in Famly.",
+}
+
 
 def _name(name: str, deal_id: str) -> str:
     return f"{name or 'Child'} (deal {deal_link(deal_id)})"
@@ -57,6 +67,20 @@ def gate_text(name: str, deal_id: str, change, proposal) -> str:
     lines += [f"Note: {n}" for n in proposal.notes] + [f"Warning: {w}" for w in proposal.warnings]
     lines.append("Approve to write the new plan to Famly from the change date.")
     return "\n".join(lines)
+
+
+def applied_text(name: str, deal_id: str) -> str:
+    return f"✅ *Change of hours* for {_name(name, deal_id)} was written to Famly and read back."
+
+
+def commit_hold_text(name: str, deal_id: str, code: str) -> str:
+    return (f"⚠️ *Change of hours* for {_name(name, deal_id)} was approved but not applied:\n"
+            f"• {COMMIT_TEXT.get(code, code)}")
+
+
+def status_failed_text(name: str, deal_id: str, value: str) -> str:
+    return (f"⚠️ Could not set the deal's Famly change of hours status to `{value}` for {_name(name, deal_id)}. "
+            "Set it by hand.")
 
 
 def hold_text(name: str, deal_id: str, kind: str, codes: list[str]) -> str:

@@ -36,13 +36,19 @@ def deal(**over):
 
 
 class FakeHub:
-    def __init__(self, d=None, error=None):
-        self.deal, self.error = d or deal(), error
+    def __init__(self, d=None, error=None, write_error=None):
+        self.deal, self.error, self.write_error = d or deal(), error, write_error
+        self.statuses = []
 
     def get_deal(self, deal_id, extra_properties=()):
         if self.error:
             raise self.error
         return dict(self.deal)
+
+    def write_change_of_hours_status(self, deal_id, value, note=""):
+        if self.write_error:
+            raise self.write_error
+        self.statuses.append((deal_id, value, note))
 
     def stage_names(self):
         return STAGES
@@ -108,9 +114,11 @@ class WebhookTests(Base):
 class WorkerTests(Base):
     def test_approved_change_is_previewed_and_posted(self):
         store.enqueue(DEAL, "change_of_hours")
-        self.run_worker()
+        hub = FakeHub()
+        self.run_worker(hub)
         job = self.job()
         self.assertEqual((job.status, job.update_id, job.slack_ref), (store.AWAITING_APPROVAL, "upd-1", "C1:1.0"))
+        self.assertEqual(hub.statuses, [(DEAL, "pending", "")])
         self.assertEqual([(s.session_id, s.day) for s in self.proposed[0].sessions],
                          [("nf-day", "MONDAY"), ("nf-am", "TUESDAY")])
         text, job_id, nonce = self.notifier.gates[0]
@@ -133,7 +141,9 @@ class WorkerTests(Base):
             with self.subTest(code):
                 job_deal = str(number)
                 store.enqueue(job_deal, kind)
-                self.run_worker(FakeHub(d))
+                hub = FakeHub(d)
+                self.run_worker(hub)
+                self.assertEqual(hub.statuses, [])          # holds before the approval leave the deal status alone
                 job = next(j for j in store.jobs((store.HELD,)) if j.deal_id == job_deal)
                 self.assertEqual(job.hold_code, code)
                 self.assertIn("Alice Smith" if code != "adhoc_deal" else "deal", self.notifier.notices[0])
