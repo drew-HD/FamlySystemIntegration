@@ -174,7 +174,8 @@ class Worker:
         status = row.status if row is not None else None
         if status == update_store.COMMITTED:
             return self.applied(job, deal, None)
-        if status == update_store.NEEDS_ATTENTION and job.kind == leave.KIND and row.detail:
+        if status == update_store.NEEDS_ATTENTION and row.detail and (
+                job.kind == leave.KIND or row.detail in messages.COMMIT_TEXT):
             return self.commit_hold(job, row.detail, deal)
         code = {update_store.NEEDS_ATTENTION: "read_back_mismatch", update_store.FAILED: "commit_failed",
                 update_store.COMMITTING: "commit_interrupted"}.get(status, default)
@@ -207,7 +208,8 @@ class Worker:
         if outcome.status == update_store.COMMITTED:
             return self.applied(job, deal, outcome.new_plan_id)
         code = "read_back_mismatch" if outcome.status == update_store.NEEDS_ATTENTION else "commit_failed"
-        if job.kind == leave.KIND and outcome.detail and outcome.status == update_store.NEEDS_ATTENTION:
+        if outcome.detail and outcome.status == update_store.NEEDS_ATTENTION and (
+                job.kind == leave.KIND or outcome.detail in messages.COMMIT_TEXT):
             code = outcome.detail
         logger.info("PLAN CHANGE COMMIT job=%s update_id=%s status=%s", job.id, job.update_id, outcome.status)
         self.commit_hold(job, code, deal)

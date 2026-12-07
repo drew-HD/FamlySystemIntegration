@@ -122,6 +122,28 @@ class ChangeOfHoursTests(unittest.TestCase):
         _, changes = run(hours_deal(), [])
         self.assertEqual(changes["change_of_hours"]["errors"], ["no_plan_in_force"])
 
+    def test_later_plans_get_the_new_days_through_their_own_node(self):
+        now = plan(("nf-am", "MONDAY"), to="2027-04-01", pid="now")
+        later = plan(("f-am", "MONDAY"), from_="2027-04-01", pid="later")       # e.g. funded once turning 3
+        _, changes = run(hours_deal(), [later, now])
+        coh = changes["change_of_hours"]
+        self.assertEqual(coh["status"], "ok", coh)
+        self.assertEqual(coh["request"]["sessions"][0], {"session_id": "nf-day", "day": "MONDAY"})
+        self.assertEqual(coh["request"]["later"], [{"plan_id": "later", "sessions": [
+            {"session_id": "f-day", "day": "MONDAY"}, {"session_id": "f-am", "day": "TUESDAY"},
+            {"session_id": "f-pm", "day": "THURSDAY"}]}])
+        self.assertEqual(coh["data"]["later_plans"],
+                         [{"plan_id": "later", "from": "2027-04-01", "catalogue_node": "HDCITY/funded/neither"}])
+
+    def test_a_later_plan_that_cannot_be_mapped_is_a_hard_error(self):
+        now = plan(("nf-am", "MONDAY"), to="2027-04-01", pid="now")
+        for later in (plan(("unknown", "MONDAY"), from_="2027-04-01", pid="later"),
+                      plan(from_="2027-04-01", pid="later")):
+            with self.subTest(later=later.plan_parts[0].session_bookings):
+                _, changes = run(hours_deal(), [now, later])
+                self.assertTrue(changes["change_of_hours"]["errors"])
+                self.assertNotIn("request", changes["change_of_hours"])
+
 
 class EndDateTests(unittest.TestCase):
     def deal(self, **over):

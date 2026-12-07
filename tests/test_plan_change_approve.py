@@ -131,6 +131,40 @@ class WorkerTests(Base):
                      "rounding adjustments"):
             self.assertIn(part, text)
 
+    def test_later_plans_are_sent_to_propose_and_listed_in_the_approval(self):
+        def two_plans(_child_id):
+            now = Plan(id="p1", from_="2026-09-01", to="2027-04-01", plan_parts=[PlanPart(session_bookings=[
+                SessionBooking(session_id="nf-am", day="MONDAY")])])
+            later = Plan(id="p2", from_="2027-04-01", plan_parts=[PlanPart(session_bookings=[
+                SessionBooking(session_id="nf-pm", day="FRIDAY")])])
+            return SimpleNamespace(plans=[now, later])
+
+        def propose(request, **_):
+            self.proposed.append(request)
+            return plan_update.Proposal("upd-1", request.child_id, "2027-01-04", "2027-04-01", "p1", 1200.0, 1500.5,
+                                        {}, later=[{"planId": "p2", "from": "2027-04-01", "to": None,
+                                                    "oldEstimate": 900.0, "newEstimate": 1100.0}])
+        store.enqueue(DEAL, "change_of_hours")
+        self.notifier = FakeNotifier()
+        Worker(FakeHub(), self.notifier, propose=propose, plans_reader=two_plans, catalogue=lambda: CATALOGUE,
+               today=TODAY).run_once()
+        self.assertEqual(self.job().status, store.AWAITING_APPROVAL)
+        self.assertEqual([(i.plan_id, [(c.session_id, c.day) for c in i.sessions]) for i in self.proposed[0].later],
+                         [("p2", [("nf-day", "MONDAY"), ("nf-am", "TUESDAY")])])
+        text = self.notifier.gates[0][0]
+        for part in ("Later plan `p2`", "01/04/2027", "£900.00", "£1,100.00", "every later plan included"):
+            self.assertIn(part, text)
+
+    def test_in_place_change_is_described_in_the_approval(self):
+        from actions.plan_change import messages
+        change = SimpleNamespace(data={"start_date": "2027-04-01", "days": {"MONDAY": "full_day"}})
+        proposal = plan_update.Proposal("u", CHILD, "2027-04-01", None, "p2", 900.0, 1100.0, {},
+                                        later=[{"planId": "p2", "from": "2027-04-01", "to": None,
+                                                "oldEstimate": 900.0, "newEstimate": 1100.0}])
+        text = messages.gate_text("Alice Smith", DEAL, change, proposal)
+        self.assertIn("(`p2`) is changed in place", text)
+        self.assertNotIn("Later plan", text)
+
     def test_holds_post_a_notice_and_never_preview(self):
         cases = [
             ("not_approved", "change_of_hours", deal(change_of_hours_approval="No")),

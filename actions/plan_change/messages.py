@@ -29,6 +29,12 @@ HOLD_TEXT = {
     "sessions_in_several_nodes": "The child's current sessions match more than one site or funding type.",
     "date_not_after_plan_start": "The change starts on or before the current plan's own start.",
     "later_plan_keeps_old_days": "A later Famly plan exists and would keep the old days. Change it by hand.",
+    "later_plans_differ": "The child's later Famly plans changed while the change was being checked. Queue it again.",
+    "later_plan_refused": "A later Famly plan cannot be given the new days (it has started, has several parts, or "
+                          "lacks an id). Change it by hand.",
+    "later_plan_preview": "Famly's preview of a later plan with the new days moved its dates or booked other days.",
+    "plan_without_sessions": "One of the child's Famly plans books no session, so the new days cannot be mapped.",
+    "slot_not_in_catalogue": "A Famly plan's session set has no session for one of the new slots.",
     "leave_date": "The Leave Date on the deal is not a date.",
     "leave_date_past": "The Leave Date has passed.",
     "child_summary_unreadable": "The child's dates could not be read from Famly.",
@@ -58,6 +64,10 @@ COMMIT_TEXT = {
     "plan_delete_failed": "A later plan could not be deleted (backups are in var/plan-backups). Check the plans.",
     "plan_delete_unreadable": "The deletes were sent, but the plans could not be read back. Check Famly.",
     "plan_delete_not_done": "A later plan is still in Famly after its delete. Check the plans.",
+    "later_plan_failed": "A plan could not be given the new days; plans before it in the approval may have been "
+                         "changed. Check the plans.",
+    "later_plan_unreadable": "A later plan's new days were sent, but the plans could not be read back. Check Famly.",
+    "later_plan_not_set": "A later plan does not read back with the new days. Later plans after it were NOT changed.",
 }
 
 
@@ -83,8 +93,16 @@ def gate_text(name: str, deal_id: str, change, proposal) -> str:
              "(Famly preview)"]
     if proposal.new_to:
         lines.append(f"The new plan ends {fmt_date(proposal.new_to)} (Famly's end date, the first day not covered).")
+    later = list(getattr(proposal, "later", None) or [])
+    if later and proposal.new_to is None and later[0].get("from") == change.data.get("start_date"):
+        first = later.pop(0)
+        lines.append(f"The plan starting on the change date (`{first['planId']}`) is changed in place.")
+    for item in later:
+        lines.append(f"Later plan `{item['planId']}` from {fmt_date(item['from'])} also gets the new days: "
+                     f"{money(item['oldEstimate'])} now, {money(item['newEstimate'])} after (Famly preview)")
     lines += [f"Note: {n}" for n in proposal.notes] + [f"Warning: {w}" for w in proposal.warnings]
-    lines.append("Approve to write the new plan to Famly from the change date.")
+    lines.append("Approve to write the new days to Famly from the change date"
+                 + (" (every later plan included)." if later else "."))
     return "\n".join(lines)
 
 

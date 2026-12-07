@@ -36,6 +36,50 @@ class FakeClient:
         return {"plan": plan}
 
 
+class NewDaysTests(unittest.TestCase):
+    def test_body_replaces_the_days_keeps_fundable_and_drops_rounding(self):
+        plan = later_plan()
+        raw_part = plan.raw["planParts"][0]
+        raw_part["totalAdjustments"] = [{"pricingGroupId": "pg", "adjustment": -0.02}]
+        old_session = raw_part["sessionBookings"][0]["sessionId"]
+        raw_part["sessionBookings"][0]["fundable"] = True
+        body = ed.build_edit_body(plan, sessions=[(old_session, "FRIDAY"), ("sess-new", "MONDAY")])
+        part = body["plan"]["planParts"][0]
+        self.assertEqual([(b["sessionId"], b["day"], b["fundable"]) for b in part["sessionBookings"]],
+                         [(old_session, "FRIDAY", True), ("sess-new", "MONDAY", None)])
+        self.assertEqual(part["totalAdjustments"], [])
+        self.assertEqual((body["plan"]["from"], body["plan"]["to"]), ("2027-04-01", None))
+        self.assertEqual(ed.booked_days(body["plan"]), {(old_session, "FRIDAY"), ("sess-new", "MONDAY")})
+
+    def test_several_parts_or_no_days_refused(self):
+        plan = later_plan()
+        plan.raw["planParts"].append(dict(plan.raw["planParts"][0], planPartId="part-2"))
+        with self.assertRaises(ed.EditRefused):
+            ed.build_edit_body(plan, sessions=[("s", "MONDAY")])
+        with self.assertRaises(ed.EditRefused):
+            ed.build_edit_body(later_plan(), sessions=[])
+
+    def test_only_a_future_plan_of_the_child(self):
+        with self.assertRaises(ed.EditRefused):
+            ed.check_days(later_plan(), date(2027, 4, 1), [later_plan()])     # starts today
+        with self.assertRaises(ed.EditRefused):
+            ed.check_days(later_plan(), TODAY, [])
+        ed.check_days(later_plan(), TODAY, [later_plan()])
+
+    def test_set_days_previews_then_saves_once_and_stops_on_a_moved_preview(self):
+        body = ed.build_edit_body(later_plan(), sessions=[("sess-new", "MONDAY")])
+        client = FakeClient()
+        ed.set_plan_days(ed.PlanEditRest(client), body, confirm=True)
+        self.assertEqual([c[2] for c in client.calls], [{"preview": "true", "version": "3"}, {"version": "3"}])
+        client = FakeClient()
+        ed.set_plan_days(ed.PlanEditRest(client), body, confirm=False)
+        self.assertEqual(len(client.calls), 1)                                # preview only
+        client = FakeClient(preview_dates=("2027-05-01", None))
+        with self.assertRaises(ed.EditRefused):
+            ed.set_plan_days(ed.PlanEditRest(client), body, confirm=True)
+        self.assertEqual(len(client.calls), 1)                                # never saved
+
+
 class EditorTests(unittest.TestCase):
     def test_move_previews_then_saves_once_with_only_from_changed(self):
         client = FakeClient()
@@ -163,6 +207,23 @@ class ProbeTests(unittest.TestCase):
         result = self.run_probe(rest, plan_id=LATER, new_from=date(2027, 5, 3), confirm=True)
         self.assertTrue(result["saved"] and result["previousPlanEndsOnNewStart"] and result["planStartsOnNewStart"])
         self.assertTrue(Path(result["report"]).exists())
+
+    def test_set_days_previews_without_confirm_and_checks_the_days_after_a_save(self):
+        rest = FakeProbeRest({"child-test-0001"})
+        result = self.run_probe(rest, step="set-days", plan_id=LATER, days=["FRIDAY"])
+        self.assertFalse(result["saved"])
+        self.assertEqual([c[2] for c in rest.calls if c[0] == "PUT"], [{"preview": "true", "version": "3"}])
+        session = later_plan().raw["planParts"][0]["sessionBookings"][0]["sessionId"]
+
+        def saved_reader(child_id):
+            plan = later_plan()
+            plan.raw["planParts"][0]["sessionBookings"] = [{"sessionId": session, "day": "FRIDAY"}]
+            return type("R", (), {"plans": [self.plans[child_id][0], plan]})()
+        self.reader = saved_reader
+        result = self.run_probe(rest, step="set-days", plan_id=LATER, days=["FRIDAY"], confirm=True)
+        self.assertTrue(result["saved"] and result["planBooksNewDays"])
+        with self.assertRaises(ed.EditRefused):                          # the plan in force is never given days
+            self.run_probe(rest, step="set-days", plan_id="plan-now-0001", days=["FRIDAY"])
 
 
 if __name__ == "__main__":
