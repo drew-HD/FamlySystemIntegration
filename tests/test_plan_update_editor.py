@@ -59,6 +59,13 @@ class NewDaysTests(unittest.TestCase):
         with self.assertRaises(ed.EditRefused):
             ed.build_edit_body(later_plan(), sessions=[])
 
+    def test_plan_on_span_needs_exactly_one_plan_with_those_dates(self):
+        one = later_plan()
+        twin = later_plan(id="plan-twin-0001")
+        self.assertIs(ed.plan_on_span([one], "2027-04-01", None), one)
+        self.assertIsNone(ed.plan_on_span([one, twin], "2027-04-01", None))
+        self.assertIsNone(ed.plan_on_span([one], "2027-04-01", "2027-09-01"))
+
     def test_only_a_future_plan_of_the_child(self):
         with self.assertRaises(ed.EditRefused):
             ed.check_days(later_plan(), date(2027, 4, 1), [later_plan()])     # starts today

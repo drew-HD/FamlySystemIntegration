@@ -463,12 +463,12 @@ def _commit_later(later: list[dict], client, reader: Callable, child_id: str, up
             logger.error("PLAN UPDATE LATER PLAN UNREADABLE update_id=%s plan_id=%s error=%s", update_id, plan_id,
                          type(exc).__name__)
             return "later_plan_unreadable"
-        now = next((p for p in plans if str(p.id) == plan_id), None)
-        if (now is None or editor.booked_days(now.raw) != editor.booked_days(item["body"]["plan"])
-                or str(now.from_ or "")[:10] != item["from"] or (str(now.to or "")[:10] or None) != item["to"]):
+        # Found by its dates: Famly gives the saved plan a new id.
+        now = editor.plan_on_span(plans, item["from"], item["to"])
+        if now is None or editor.booked_days(now.raw) != editor.booked_days(item["body"]["plan"]):
             logger.error("PLAN UPDATE LATER PLAN NOT SET update_id=%s plan_id=%s", update_id, plan_id)
             return "later_plan_not_set"
-        logger.info("PLAN UPDATE LATER PLAN SET update_id=%s plan_id=%s", update_id, plan_id)
+        logger.info("PLAN UPDATE LATER PLAN SET update_id=%s plan_id=%s now_plan_id=%s", update_id, plan_id, now.id)
     return None
 
 

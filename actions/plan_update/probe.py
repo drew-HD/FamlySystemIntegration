@@ -66,10 +66,10 @@ def run(site: str, step: str, *, rest, plan_id: str | None = None, new_from: dat
             out("after:")
             for p in after:
                 out(f"  {p.id}  {_span(p)[0]} .. {_span(p)[1]}")
-            earlier = [p for p in after if p.id != plan_id and _span(p)[0] < new_from.isoformat()]
+            earlier = [p for p in after if _span(p)[0] < new_from.isoformat()]
             prev = earlier[-1] if earlier else None
             joined = prev is not None and _span(prev)[1] == new_from.isoformat()
-            moved_ok = any(p.id == plan_id and _span(p)[0] == new_from.isoformat() for p in after)
+            moved_ok = edit.plan_on_span(after, new_from, target.to) is not None    # Famly reissues the id
             result.update({"previousPlanEndsOnNewStart": joined, "planStartsOnNewStart": moved_ok})
             out(f"check: plan starts on {new_from} = {moved_ok}; previous plan ends on it = {joined}")
         else:
@@ -87,7 +87,7 @@ def run(site: str, step: str, *, rest, plan_id: str | None = None, new_from: dat
         if ended["saved"]:
             after_plans = _plans(reader, child_id)
             rows += [("after", p.id, *_span(p)) for p in after_plans]
-            ok = any(p.id == plan_id and _span(p)[1] == new_to.isoformat() for p in after_plans)
+            ok = edit.plan_on_span(after_plans, target.from_, new_to) is not None   # Famly reissues the id
             result["planEndsOnNewTo"] = ok
             out(f"check: plan ends on {new_to} = {ok}")
         else:
@@ -110,9 +110,8 @@ def run(site: str, step: str, *, rest, plan_id: str | None = None, new_from: dat
         if confirm:
             after_plans = _plans(reader, child_id)
             rows += [("after", p.id, *_span(p)) for p in after_plans]
-            now = next((p for p in after_plans if p.id == plan_id), None)
-            ok = now is not None and edit.booked_days(now.raw) == edit.booked_days(body["plan"]) \
-                and _span(now) == _span(target)
+            now = edit.plan_on_span(after_plans, target.from_, target.to)          # Famly reissues the id
+            ok = now is not None and edit.booked_days(now.raw) == edit.booked_days(body["plan"])
             result["planBooksNewDays"] = ok
             out(f"check: plan books exactly the new days, dates unchanged = {ok}")
         else:

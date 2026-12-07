@@ -1,6 +1,8 @@
 """Slack text for plan changes. Child names are allowed in Slack (with the deal link); never phone numbers,
 addresses or dates of birth. Nothing here is logged."""
 
+from datetime import date, timedelta
+
 from actions.adhoc.messages import deal_link
 from integrations.slack import fmt_date
 
@@ -86,23 +88,54 @@ def days_text(days: dict) -> str:
     return ", ".join(f"{DAY_SHORT.get(day, day)} {SLOT_TEXT.get(slot, slot)}" for day, slot in days.items())
 
 
+DAY_NAME = {"MONDAY": "Monday", "TUESDAY": "Tuesday", "WEDNESDAY": "Wednesday", "THURSDAY": "Thursday",
+            "FRIDAY": "Friday"}
+SLOT_LABEL = {"morning": "Morning", "afternoon": "Afternoon", "full_day": "Full Day", "none": "None"}
+
+
+def slot_label(value) -> str:
+    """HubSpot's own labels; a day booking two sessions reads "Morning + Afternoon"."""
+    parts = str(value or "none").split("+")
+    return " + ".join(SLOT_LABEL.get(part, part.replace("_", " ").title()) for part in parts)
+
+
+def _period(start, to) -> str:
+    """'From 04/01/2027 to 31/01/2027' (to is Famly's exclusive end, so the last day is the day before)."""
+    text = f"From {fmt_date(start)}"
+    try:
+        last = date.fromisoformat(str(to)[:10]) - timedelta(days=1) if to else None
+    except ValueError:
+        last = None
+    return text + (f" to {fmt_date(last.isoformat())}" if last else " (no end date)")
+
+
+def _day_lines(old: dict, new: dict) -> list[str]:
+    return [f"- {DAY_NAME.get(day, day)}: {slot_label(old.get(day) if old else '?')} -> {slot_label(new.get(day))}"
+            for day in DAY_NAME if day in new]
+
+
 def gate_text(name: str, deal_id: str, change, proposal) -> str:
-    lines = [f"*Change of hours* for {_name(name, deal_id)}",
-             f"From {fmt_date(change.data.get('start_date'))}: {days_text(change.data.get('days') or {})}",
-             f"Monthly estimate: {money(proposal.old_estimate)} now, {money(proposal.new_estimate)} after the change "
-             "(Famly preview)"]
-    if proposal.new_to:
-        lines.append(f"The new plan ends {fmt_date(proposal.new_to)} (Famly's end date, the first day not covered).")
+    """One block per plan period: each weekday as old -> new (the same value when unchanged), then the monthly
+    estimate before and after (Famly's preview)."""
+    data = change.data or {}
+    new_days = data.get("days") or {}
+    old_by_plan = {item.get("plan_id"): item.get("old_days") for item in data.get("later_plans") or []}
     later = list(getattr(proposal, "later", None) or [])
-    if later and proposal.new_to is None and later[0].get("from") == change.data.get("start_date"):
-        first = later.pop(0)
-        lines.append(f"The plan starting on the change date (`{first['planId']}`) is changed in place.")
+    first_to = proposal.new_to
+    if later and proposal.new_to is None and later[0].get("from") == data.get("start_date"):
+        first_to = later.pop(0).get("to")                    # the plan starting on the change date, edited in place
+    lines = [f"*Change of hours* for {_name(name, deal_id)}", "", f"*{_period(data.get('start_date'), first_to)}*"]
+    lines += _day_lines(data.get("old_days") or {}, new_days)
+    lines.append(f"Monthly estimate: {money(proposal.old_estimate)} -> {money(proposal.new_estimate)} (Famly preview)")
     for item in later:
-        lines.append(f"Later plan `{item['planId']}` from {fmt_date(item['from'])} also gets the new days: "
-                     f"{money(item['oldEstimate'])} now, {money(item['newEstimate'])} after (Famly preview)")
+        lines += ["", f"*Later period: {_period(item.get('from'), item.get('to'))}*"]
+        lines += _day_lines(old_by_plan.get(item.get("planId")) or {}, new_days)
+        lines.append(f"Monthly estimate: {money(item.get('oldEstimate'))} -> {money(item.get('newEstimate'))} "
+                     "(Famly preview)")
+    lines.append("")
     lines += [f"Note: {n}" for n in proposal.notes] + [f"Warning: {w}" for w in proposal.warnings]
     lines.append("Approve to write the new days to Famly from the change date"
-                 + (" (every later plan included)." if later else "."))
+                 + (" (every later period included)." if later else "."))
     return "\n".join(lines)
 
 
