@@ -6,9 +6,8 @@
 
 THE WRITES, in this order, each settled by a read (never re-sent):
   1. the child's active dates: EditChildActiveDates (the onboarding join's document) with the start unchanged and
-     endInfo {endDate = the leave date, reasonForLeavingId = the FIRST ticked reason's Famly id, additionalInfo =
-     every ticked reason}. HubSpot reasons map to Famly ids through reference/leave_reason_map.json; a reason
-     with no id is a hard error (nothing guessed).
+     endInfo {endDate = the leave date, reasonForLeavingId = Famly's "Other" (always, Drew 2026-12-07), additionalInfo
+     = every ticked HubSpot Leave Reason}.
   2. the plan in force on the leave date (or, when the leave date is after every plan, the last plan before it)
      gets `to` = leave date + 1 (Famly's `to` is exclusive): editor.set_plan_end. Skipped when it already ends so.
   3. every plan that starts after the leave date is deleted: editor.delete_plans_after (backup first, CanDeletePlan,
@@ -25,26 +24,22 @@ since the preview, one atomic claim. Logs carry ids, dates and codes only.
 
 from __future__ import annotations
 
-import json
 import logging
-import os
 import uuid
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable
 
-from actions.onboard.join_writes import DATES_OP, DATES_QUERY
+from actions.onboard.join_writes import DATES_OP, DATES_QUERY, REASON_OTHER_ID
 from actions.plan_update import editor as edit
 from actions.plan_update import runner as plan_update
 from actions.plan_update import store
-from integrations import reference_files
 
 logger = logging.getLogger(__name__)
 
 KIND = "leave_date"
 ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_REASON_MAP = reference_files.REPO_DIR / "leave_reason_map.json"   # hand-maintained, like catalogue.json
 DEFAULT_BACKUP_DIR = ROOT / "var" / "plan-backups"
 
 
@@ -80,30 +75,12 @@ class Proposal:
 
 
 # --------------------------------------------------------------------------- reasons
-def load_reason_map() -> dict:
-    path = Path(os.environ.get("LEAVE_REASON_MAP_PATH") or DEFAULT_REASON_MAP)
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        raise LeaveError("leave_reason_map_missing", str(path)) from None
-    if not isinstance(data, dict):
-        raise LeaveError("leave_reason_map_missing", "not a JSON object")
-    return data
-
-
-def reason_id(reasons: list[str], mapping: dict) -> str:
-    """The FIRST ticked reason's Famly id; every ticked reason must map to an id (never guessed)."""
-    if not reasons:
-        raise LeaveError("no_leave_reasons")
-    for reason in reasons:
-        value = mapping.get(reason)
-        if not isinstance(value, str) or not value.strip():
-            raise LeaveError("leave_reason_unmapped", reason)
-    return mapping[reasons[0]].strip()
+# Every leave date is sent with Famly's "Other" reason; the HubSpot reasons go in the note (Drew 2026-12-07).
+REASON_ID = REASON_OTHER_ID
 
 
 def additional_info(reasons: list[str]) -> str:
-    return "Leave reasons: " + ", ".join(reasons)
+    return ("Leave reasons: " + ", ".join(reasons)) if reasons else ""
 
 
 # --------------------------------------------------------------------------- Famly reads

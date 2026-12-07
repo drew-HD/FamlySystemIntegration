@@ -31,9 +31,6 @@ HOLD_TEXT = {
     "later_plan_keeps_old_days": "A later Famly plan exists and would keep the old days. Change it by hand.",
     "leave_date": "The Leave Date on the deal is not a date.",
     "leave_date_past": "The Leave Date has passed.",
-    "no_leave_reasons": "The deal has no Leave Reasons ticked (Famly needs a reason for leaving).",
-    "leave_reason_unmapped": "A ticked Leave Reason has no Famly reason in reference/leave_reason_map.json.",
-    "leave_reason_map_missing": "The leave reason map (reference/leave_reason_map.json) could not be read.",
     "child_summary_unreadable": "The child's dates could not be read from Famly.",
     "child_start_unknown": "Famly has no start date for the child.",
     "leave_before_start": "The Leave Date is before the child's start in Famly.",
@@ -95,7 +92,7 @@ def leave_gate_text(name: str, deal_id: str, proposal) -> str:
     lines = [f"*Leave date* for {_name(name, deal_id)}",
              f"Last day: {fmt_date(proposal.current_end) if proposal.current_end else 'none'} now, "
              f"{fmt_date(proposal.leave_date)} after the change",
-             f"Reasons: {', '.join(proposal.reasons)} (Famly reason: the first)"]
+             f"Reasons: {', '.join(proposal.reasons) or 'none ticked'} (Famly reason \"Other\", these in its note)"]
     if proposal.edit_needed:
         old = fmt_date(proposal.old_to) if proposal.old_to else "open"
         lines.append(f"Plan `{proposal.plan_id}` end: {old} now, {fmt_date(proposal.new_to)} after "

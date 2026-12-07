@@ -7,9 +7,8 @@
                            period end is compared with grace_period_end_date; the new funding end is shown only)
     advanced fee extension advanced_fee_extension_requested=Yes, _new_end_date, _approval
                            (compared with advanced_fee_discount_end_date)
-    leave date             end_date (the Leave Date, the last day in care), leave_reasons (multi-checkbox, each
-                           mapped to a Famly reason for leaving by reference/leave_reason_map.json), leave_date_approved
-                           (Yes/No). Written by actions/plan_change/leave.py (Drew 2026-12-07).
+    leave date             end_date (the Leave Date, the last day in care), leave_reasons (multi-checkbox; sent in
+                           Famly's note, reason always "Other"), leave_date_approved (Yes/No). Written by actions/plan_change/leave.py (Drew 2026-12-07).
 
 Change of hours becomes a `plan_update.UpdateRequest`: the plan in force on the change date is read from Famly
 (read-only), the ONE session-catalogue node (institution + funded branch/variant) holding all of its sessions is
@@ -215,7 +214,7 @@ def end_date_change(kind: str, deal: dict, flag: str, new_prop: str, current_pro
     return change
 
 
-def leave_date(deal: dict, child_id: str | None, today: date, reason_map: Callable[[], dict]) -> ChangeSet:
+def leave_date(deal: dict, child_id: str | None, today: date) -> ChangeSet:
     """The deal's Leave Date and reasons, checked. Requested = a Leave Date on the deal; the Famly side (the
     child's current end date, the plans) is checked by leave.propose."""
     from . import leave
@@ -231,18 +230,11 @@ def leave_date(deal: dict, child_id: str | None, today: date, reason_map: Callab
             change.fail("leave_date_past")
     reasons = [r.strip() for r in _s(deal.get("leave_reasons")).split(";") if r.strip()]
     change.data["reasons"] = reasons
-    if not reasons:
-        change.fail("no_leave_reasons")
     if not child_id:
         change.fail("no_famly_childid")
     if change.errors:
         return change
-    try:
-        reason_id = leave.reason_id(reasons, reason_map())
-    except leave.LeaveError as exc:
-        return change.fail(exc.code)
-    change.data["reason_id"] = reason_id
-    change.request = leave.LeaveRequest(child_id, new, reason_id, reasons)
+    change.request = leave.LeaveRequest(child_id, new, leave.REASON_ID, reasons)
     return change
 
 
@@ -251,14 +243,11 @@ KINDS = ("change_of_hours", "funding_reconfirmation", "advanced_fee_extension", 
 
 
 def check(deal: dict, stages: dict, *, plans_reader: Callable | None = None,
-          catalogue: Callable[[], dict] | None = None, today: date | None = None,
-          reason_map: Callable[[], dict] | None = None) -> tuple[str | None, list[ChangeSet]]:
+          catalogue: Callable[[], dict] | None = None, today: date | None = None) -> tuple[str | None, list[ChangeSet]]:
     """(deal error code or None, one ChangeSet per kind in KINDS) for a deal already read with PROPS."""
     from actions.onboard_dry_run.derive import norm_stage
     from actions.read_child_plans import runner as read_child_plans
     from integrations import session_catalogue
-
-    from . import leave
 
     plans_reader = plans_reader or (lambda child_id: read_child_plans.run(child_id, version=plan_update.PLAN_VERSION))
     catalogue = catalogue or session_catalogue._read
@@ -275,18 +264,16 @@ def check(deal: dict, stages: dict, *, plans_reader: Callable | None = None,
         end_date_change("advanced_fee_extension", deal, "advanced_fee_extension_requested",
                         "advanced_fee_extension_new_end_date", "advanced_fee_discount_end_date",
                         "advanced_fee_extension_approval"),
-        leave_date(deal, child_id, today, reason_map or leave.load_reason_map),
+        leave_date(deal, child_id, today),
     ]
 
 
 def read_deal(deal_id: str, hubspot, *, plans_reader: Callable | None = None,
-              catalogue: Callable[[], dict] | None = None, today: date | None = None,
-              reason_map: Callable[[], dict] | None = None) -> dict:
+              catalogue: Callable[[], dict] | None = None, today: date | None = None) -> dict:
     """Every change group on one deal, checked. Read-only (HubSpot deal + Famly plans)."""
     deal = hubspot.get_deal(deal_id, extra_properties=PROPS)
     out = {"deal_id": str(deal_id), "child_id": _s(deal.get("famly_childid")) or None}
-    error, changes = check(deal, hubspot.stage_names(), plans_reader=plans_reader, catalogue=catalogue, today=today,
-                           reason_map=reason_map)
+    error, changes = check(deal, hubspot.stage_names(), plans_reader=plans_reader, catalogue=catalogue, today=today)
     if error:
         out["error"] = error
     else:

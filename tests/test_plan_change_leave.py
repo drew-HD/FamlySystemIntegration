@@ -21,7 +21,6 @@ from tests.test_plan_estimate import CHILD, list_call_plan
 TODAY = date(2026, 12, 7)
 LEAVE = date(2027, 3, 31)
 DEL = [{"id": "CanSavePlan"}, {"id": "CanDeletePlan"}]
-MAP = {"Relocation": "reason-reloc", "Price": "reason-price", "Distance": None}
 LIVE = plan_update.Settings(mode="live", commit_enabled=True)
 DRY = plan_update.Settings(mode="dry")
 
@@ -94,7 +93,7 @@ class Base(unittest.TestCase):
         self.backups = Path(self.tmp.name) / "backups"
 
     def request(self, when=LEAVE, reasons=("Relocation", "Price")):
-        return leave.LeaveRequest(CHILD, when, leave.reason_id(list(reasons), MAP), list(reasons))
+        return leave.LeaveRequest(CHILD, when, leave.REASON_ID, list(reasons))
 
     def propose(self, rest, when=LEAVE, settings=DRY):
         return leave.propose(self.request(when), settings=settings, rest=rest, reader=rest.reader, today=TODAY)
@@ -162,32 +161,22 @@ class EditorTests(unittest.TestCase):
 
 
 class ReasonTests(unittest.TestCase):
-    def test_first_reason_sets_the_id_and_every_reason_must_map(self):
-        self.assertEqual(leave.reason_id(["Price", "Relocation"], MAP), "reason-price")
-        for reasons, code in ((["Relocation", "Distance"], "leave_reason_unmapped"),
-                              (["Food"], "leave_reason_unmapped"), ([], "no_leave_reasons")):
-            with self.subTest(reasons), self.assertRaises(leave.LeaveError) as ctx:
-                leave.reason_id(reasons, MAP)
-            self.assertEqual(ctx.exception.code, code)
+    def test_reason_is_always_other_and_the_reasons_go_in_the_note(self):
+        self.assertEqual(leave.REASON_ID, "01JNZQVJHK2F5X7S1174MZNQHT")
         self.assertEqual(leave.additional_info(["Price", "Relocation"]), "Leave reasons: Price, Relocation")
-
-    def test_committed_map_lists_every_hubspot_option_unmapped(self):
-        data = leave.load_reason_map()
-        self.assertEqual(len(data), 19)
-        self.assertIn("Child Graduation", data)
+        self.assertEqual(leave.additional_info([]), "")
 
     def test_reader_builds_the_request_and_holds_bad_deals(self):
         def check(**over):
             d = deal(**{"change_of_hours": "No", "end_date": "2027-03-31", "leave_reasons": "Relocation;Price",
                         "leave_date_approved": "Yes", **over})
-            return reader.leave_date(d, CHILD, TODAY, lambda: MAP)
+            return reader.leave_date(d, CHILD, TODAY)
         ok = check()
-        self.assertEqual((ok.status, ok.approval, ok.request.reason_id), ("ok", "Yes", "reason-reloc"))
-        self.assertEqual(ok.request.leave_date, LEAVE)
+        self.assertEqual((ok.status, ok.approval, ok.request.reason_id), ("ok", "Yes", leave.REASON_ID))
+        self.assertEqual((ok.request.leave_date, ok.request.reasons), (LEAVE, ["Relocation", "Price"]))
         self.assertEqual(check(end_date="").status, "none")
         self.assertEqual(check(end_date="2026-12-01").errors, ["leave_date_past"])
-        self.assertEqual(check(leave_reasons="").errors, ["no_leave_reasons"])
-        self.assertEqual(check(leave_reasons="Distance").errors, ["leave_reason_unmapped"])
+        self.assertEqual((check(leave_reasons="").status, check(leave_reasons="").request.reasons), ("ok", []))
 
 
 class ProposeTests(Base):
@@ -200,7 +189,7 @@ class ProposeTests(Base):
         self.assertEqual(rest.writes(), [])
         row = update_store.get(p.update_id)
         self.assertEqual((row.status, row.body["kind"], row.body["reasonId"]), ("previewed", "leave_date",
-                                                                                 "reason-reloc"))
+                                                                                 leave.REASON_ID))
 
     def test_extend_past_the_last_plan_extends_it(self):
         rest = FakeRest([plan("plan-now-0001", "2026-09-01", "2027-02-01")])
@@ -244,7 +233,7 @@ class CommitTests(Base):
         (op, variables), = gql.calls
         self.assertEqual(op, "EditChildActiveDates")
         self.assertEqual(variables["childActiveDates"], {"startDate": "2026-09-01", "endInfo": {
-            "endDate": "2027-03-31", "reasonForLeavingId": "reason-reloc",
+            "endDate": "2027-03-31", "reasonForLeavingId": leave.REASON_ID,
             "additionalInfo": "Leave reasons: Relocation, Price"}})
         self.assertEqual([(c[0], c[1].rsplit("/", 1)[1]) for c in rest.writes()],
                          [("PUT", "plan-now-0001"), ("DELETE", "plan-last-001"), ("DELETE", "plan-next-001")])
@@ -321,7 +310,6 @@ class WorkerTests(Base):
     def run_pass(self, rest, hub, commit=None, settings=DRY):
         self.notifier = FakeNotifier()
         Worker(hub, self.notifier, settings=settings, plans_reader=rest.reader, today=TODAY,
-               reason_map=lambda: MAP,
                leave_propose=lambda req, **kw: leave.propose(req, settings=DRY, rest=rest, **kw),
                leave_commit=commit).run_once()
 
@@ -351,9 +339,9 @@ class WorkerTests(Base):
         self.assertEqual(hub.statuses, [])
         self.assertIn("Leave date", self.notifier.notices[0])
 
-    def test_not_approved_or_bad_reason_holds(self):
+    def test_not_approved_or_past_date_holds(self):
         for over, code in (({"leave_date_approved": "No"}, "not_approved"),
-                           ({"leave_reasons": "Distance"}, "leave_reason_unmapped")):
+                           ({"end_date": "2026-12-01"}, "leave_date_past")):
             with self.subTest(code):
                 deal_id = str(len(code))
                 _, job = store.enqueue(deal_id, "leave_date")

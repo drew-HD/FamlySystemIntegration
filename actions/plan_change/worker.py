@@ -40,14 +40,12 @@ class Worker:
     def __init__(self, hub, notifier, *, propose: Callable | None = None, commit: Callable | None = None,
                  settings: plan_update.Settings | None = None, plans_reader: Callable | None = None,
                  catalogue: Callable | None = None, today: date | None = None,
-                 leave_propose: Callable | None = None, leave_commit: Callable | None = None,
-                 reason_map: Callable | None = None):
+                 leave_propose: Callable | None = None, leave_commit: Callable | None = None):
         self.hub, self.notifier = hub, notifier
         self.propose = propose or plan_update.propose
         self.commit = commit or plan_update.commit
         self.leave_propose = leave_propose or leave.propose
         self.leave_commit = leave_commit or leave.commit
-        self.reason_map = reason_map
         self.settings = settings
         self.plans_reader, self.catalogue, self.today = plans_reader, catalogue, today
         self._stages = None
@@ -112,7 +110,7 @@ class Worker:
             logger.warning("PLAN CHANGE deal read job=%s failed: %s", job.id, type(exc).__name__)
             return self.hold(job, ["deal_read_failed"])
         error, changes = reader.check(deal, self.stages(), plans_reader=self.plans_reader,
-                                      catalogue=self.catalogue, today=self.today, reason_map=self.reason_map)
+                                      catalogue=self.catalogue, today=self.today)
         if error:
             return self.hold(job, [error], deal)
         change = next(c for c in changes if c.kind == job.kind)
