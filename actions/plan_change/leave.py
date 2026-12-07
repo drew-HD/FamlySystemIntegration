@@ -287,16 +287,20 @@ def commit(update_id: str, *, confirm: bool, settings=None, rest=None, gql=None,
         if left & doomed_ids:
             return _finish(update_id, child_id, "plan_delete_not_done")
 
-    # 3. the plan's end (to = leave + 1, exclusive), on the plans as they are now; Famly previews it, then one save
-    if body.get("editNeeded"):
+    # 3. the plan's end (to = leave + 1, exclusive), on the plans as they are now; Famly previews it, then one save.
+    # Also checked whenever plans were deleted, even if the end looked right at the preview: Famly may move the end
+    # once the next plan is gone.
+    if body.get("editNeeded") or doomed_ids:
         try:
             plans = reader(child_id).plans
         except Exception:  # noqa: BLE001
-            return _finish(update_id, child_id, "plan_end_unreadable")
+            return _finish(update_id, child_id, "plan_end_read_failed")
         target = next((p for p in plans if str(p.id) == body["planId"]), None)
-        if target is None:                                   # its id may have changed: the one plan on its start
-            same_start = [p for p in plans if str(p.from_ or "")[:10] == body.get("planFrom")]
-            target = same_start[0] if len(same_start) == 1 and body.get("planFrom") else None
+        if target is None and body.get("planFrom"):          # its id may have changed: the one plan on its start,
+            allowed = {body.get("oldTo"), None, new_to.isoformat()}          # still ending where it did (or open)
+            same_start = [p for p in plans if str(p.from_ or "")[:10] == body["planFrom"]]
+            if len(same_start) == 1 and (str(same_start[0].to or "")[:10] or None) in allowed:
+                target = same_start[0]
         if target is None:
             return _finish(update_id, child_id, "plan_end_target_gone")
         if _day(target.to) != new_to:

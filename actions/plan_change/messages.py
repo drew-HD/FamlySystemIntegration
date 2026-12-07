@@ -65,6 +65,8 @@ COMMIT_TEXT = {
                            "read back. Check Famly.",
     "plan_end_not_set": "The plan's end does not read back as the leave date (any later plans were already deleted, "
                         "backups in var/plan-backups). Set it in Famly by hand.",
+    "plan_end_read_failed": "The leave date was set and any later plans deleted, but the plans could not be read "
+                            "before the plan end was set (nothing sent for it). Set the end in Famly by hand.",
     "plan_end_target_gone": "The leave date was set and any later plans deleted, but the plan to end could not be "
                             "found afterwards. Set its end in Famly by hand.",
     "plans_to_delete_changed": "The plans after the leave date changed since the preview. Nothing was deleted.",

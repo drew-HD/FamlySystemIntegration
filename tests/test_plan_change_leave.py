@@ -299,6 +299,43 @@ class CommitTests(Base):
         self.assertEqual(ctx.exception.code, "plan_edit_refused")
         self.assertEqual([c for c in rest.calls if c[0] != "GET"], [])
 
+    def test_end_already_right_is_still_checked_after_the_deletes(self):
+        # Leave the day before the next plan: the end already equals leave + 1 at the preview (no edit needed).
+        nxt = [plan("plan-now-0001", "2026-09-01", "2027-04-01"), plan("plan-next-001", "2027-04-01", None)]
+        rest = FakeRest(nxt)
+        p = self.approved(rest)
+        rest.rename_on_delete = None
+        orig = rest.request
+
+        def reopen(method, path, params=None, json_body=None):           # Famly reopens the end after the delete
+            out = orig(method, path, params, json_body)
+            if method == "DELETE":
+                rest.plans = [plan(x.id, x.from_, None) for x in rest.plans]
+            return out
+        rest.request = reopen
+        out = self.commit(rest, p.update_id, FakeGql(rest))
+        self.assertEqual(out.status, update_store.COMMITTED, out.detail)
+        self.assertEqual([(x.id, x.to) for x in rest.plans], [("plan-now-0001", "2027-04-01")])   # end set again
+        self.assertEqual([c[0] for c in rest.writes()], ["DELETE", "PUT"])
+
+    def test_fallback_lookup_refuses_an_ambiguous_or_moved_plan(self):
+        for renamed in ([plan("plan-a", "2026-09-01", "2027-09-01"), plan("plan-b", "2026-09-01", "2027-09-01")],
+                        [plan("plan-a", "2026-09-01", "2027-06-01")]):
+            with self.subTest(renamed=[x.id for x in renamed]):
+                rest = FakeRest(standard())
+                p = self.approved(rest)
+                orig = rest.request
+
+                def swap(method, path, params=None, json_body=None, _orig=orig, _rest=rest, _new=renamed):
+                    out = _orig(method, path, params, json_body)
+                    if method == "DELETE":
+                        _rest.plans = [x for x in _rest.plans if x.id != "plan-now-0001"] + list(_new)
+                    return out
+                rest.request = swap
+                out = self.commit(rest, p.update_id, FakeGql(rest))
+                self.assertEqual((out.status, out.detail), (update_store.NEEDS_ATTENTION, "plan_end_target_gone"))
+                self.assertFalse([c for c in rest.writes() if c[0] == "PUT"])
+
     def test_plan_to_end_found_by_its_start_when_its_id_changed(self):
         rest = FakeRest(standard(), rename_on_delete=("plan-now-0001", "plan-now-0009"))
         p = self.approved(rest)
