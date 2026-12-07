@@ -441,3 +441,33 @@ class LaterPlanTests(StoreCase):
             pu.propose(request(effective_date=TODAY), settings=LIVE, reader=famly.reader, client=famly, today=TODAY)
         self.assertEqual(caught.exception.code, "later_plan_refused")
         self.assertEqual(famly.calls, [])
+
+    def test_in_place_row_committed_once_the_plan_has_started_is_refused(self):
+        famly = three_plans()
+        days = [pu.SessionChoice(S_LATE_FULL, "TUESDAY")]
+        proposal = self.approved(famly, effective_date=date(2027, 4, 1), sessions=days,
+                                 later=[pu.LaterDays(LATER2, days)])
+        famly.calls.clear()
+        with self.assertRaises(pu.PlanUpdateRefused):
+            self.commit(famly, proposal.update_id, today=date(2027, 4, 1))
+        self.assertEqual(famly.calls, [])
+
+    def test_create_read_back_problem_stops_the_later_saves(self):
+        famly = three_plans(trims=False)
+        proposal = self.approved(famly, **later_request(LATER, LATER2))
+        outcome = self.commit(famly, proposal.update_id)
+        self.assertEqual(outcome.status, store.NEEDS_ATTENTION)
+        self.assertFalse([p for p in famly.puts if not p[1]])
+
+    def test_later_body_for_another_child_is_refused(self):
+        famly = three_plans()
+        proposal = self.approved(famly, **later_request(LATER, LATER2))
+        row = store.get(proposal.update_id)
+        row.body["laterEdits"][1]["body"]["plan"]["childId"] = "child-other"
+        with store._connect() as c:
+            c.execute("UPDATE plan_updates SET body = ? WHERE update_id = ?",
+                      (__import__("json").dumps(row.body), row.update_id))
+        famly.calls.clear()
+        with self.assertRaises(pu.PlanUpdateRefused):
+            self.commit(famly, proposal.update_id)
+        self.assertEqual(famly.calls, [])

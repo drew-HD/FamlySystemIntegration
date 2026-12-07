@@ -64,7 +64,8 @@ COMMIT_TEXT = {
     "plan_delete_failed": "A later plan could not be deleted (backups are in var/plan-backups). Check the plans.",
     "plan_delete_unreadable": "The deletes were sent, but the plans could not be read back. Check Famly.",
     "plan_delete_not_done": "A later plan is still in Famly after its delete. Check the plans.",
-    "later_plan_failed": "A later plan could not be given the new days (earlier writes were made). Check the plans.",
+    "later_plan_failed": "A plan could not be given the new days; plans before it in the approval may have been "
+                         "changed. Check the plans.",
     "later_plan_unreadable": "A later plan's new days were sent, but the plans could not be read back. Check Famly.",
     "later_plan_not_set": "A later plan does not read back with the new days. Later plans after it were NOT changed.",
 }

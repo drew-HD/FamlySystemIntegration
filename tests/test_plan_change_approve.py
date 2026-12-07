@@ -155,6 +155,16 @@ class WorkerTests(Base):
         for part in ("Later plan `p2`", "01/04/2027", "£900.00", "£1,100.00", "every later plan included"):
             self.assertIn(part, text)
 
+    def test_in_place_change_is_described_in_the_approval(self):
+        from actions.plan_change import messages
+        change = SimpleNamespace(data={"start_date": "2027-04-01", "days": {"MONDAY": "full_day"}})
+        proposal = plan_update.Proposal("u", CHILD, "2027-04-01", None, "p2", 900.0, 1100.0, {},
+                                        later=[{"planId": "p2", "from": "2027-04-01", "to": None,
+                                                "oldEstimate": 900.0, "newEstimate": 1100.0}])
+        text = messages.gate_text("Alice Smith", DEAL, change, proposal)
+        self.assertIn("(`p2`) is changed in place", text)
+        self.assertNotIn("Later plan", text)
+
     def test_holds_post_a_notice_and_never_preview(self):
         cases = [
             ("not_approved", "change_of_hours", deal(change_of_hours_approval="No")),

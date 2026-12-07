@@ -407,6 +407,8 @@ def commit(update_id: str, *, confirm: bool, settings: Settings | None = None, r
         raise PlanUpdateRefused("the stored body is for another child")
     if any(((e.get("body") or {}).get("plan") or {}).get("childId") != row.child_id for e in later):
         raise PlanUpdateRefused("a stored later-plan body is for another child")
+    if any(_day(e.get("from")) is None or _day(e.get("from")) <= _today(today) for e in later):
+        raise PlanUpdateRefused("a plan to give new days has started; preview again")
     effective = date.fromisoformat(row.effective_date)
     if effective < _today(today):
         raise PlanUpdateRefused("the effective date has passed; preview again")
