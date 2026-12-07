@@ -5,7 +5,7 @@ from actions.adhoc.messages import deal_link
 from integrations.slack import fmt_date
 
 KIND_TITLE = {"change_of_hours": "Change of hours", "funding_reconfirmation": "Funding reconfirmation",
-              "advanced_fee_extension": "Advanced fee extension"}
+              "advanced_fee_extension": "Advanced fee extension", "leave_date": "Leave date"}
 DAY_SHORT = {"MONDAY": "Mon", "TUESDAY": "Tue", "WEDNESDAY": "Wed", "THURSDAY": "Thu", "FRIDAY": "Fri"}
 SLOT_TEXT = {"morning": "Morning", "afternoon": "Afternoon", "full_day": "Full day", "none": "none"}
 
@@ -29,6 +29,16 @@ HOLD_TEXT = {
     "sessions_in_several_nodes": "The child's current sessions match more than one site or funding type.",
     "date_not_after_plan_start": "The change starts on or before the current plan's own start.",
     "later_plan_keeps_old_days": "A later Famly plan exists and would keep the old days. Change it by hand.",
+    "leave_date": "The Leave Date on the deal is not a date.",
+    "leave_date_past": "The Leave Date has passed.",
+    "child_summary_unreadable": "The child's dates could not be read from Famly.",
+    "child_start_unknown": "Famly has no start date for the child.",
+    "leave_before_start": "The Leave Date is before the child's start in Famly.",
+    "no_plan_before_leave_date": "The child has no Famly plan starting on or before the Leave Date.",
+    "plan_without_start": "One of the child's Famly plans has no start date.",
+    "plan_edit_refused": "The plan end or the plans to delete failed a safety check (a plan has ended or started, "
+                         "cannot be deleted, or Famly's preview moved other dates). Change it by hand.",
+    "no_change": "Famly already has this leave date, the plan already ends there and no later plan exists.",
 }
 
 # After Approve: the commit step's outcomes (nothing is retried; a person checks Famly).
@@ -39,6 +49,15 @@ COMMIT_TEXT = {
     "read_back_mismatch": "The new plan was sent, but Famly's plans do not read back as expected. Check them in "
                           "Famly.",
     "commit_interrupted": "An earlier write was interrupted. Check the child's plans in Famly.",
+    "active_dates_unreadable": "The leave date was sent, but the child's dates could not be read back. Check Famly.",
+    "active_dates_not_set": "Famly's child dates do not read back as the leave date. Nothing else was written.",
+    "plan_end_failed": "The child's leave date was set, but the plan's end could not be changed. Check the plans.",
+    "plan_end_unreadable": "The plan's end was sent, but the plans could not be read back. Check Famly.",
+    "plan_end_not_set": "The plan's end does not read back as the leave date. Later plans were NOT deleted.",
+    "plans_to_delete_changed": "The plans after the leave date changed since the preview. Nothing was deleted.",
+    "plan_delete_failed": "A later plan could not be deleted (backups are in var/plan-backups). Check the plans.",
+    "plan_delete_unreadable": "The deletes were sent, but the plans could not be read back. Check Famly.",
+    "plan_delete_not_done": "A later plan is still in Famly after its delete. Check the plans.",
 }
 
 
@@ -69,12 +88,30 @@ def gate_text(name: str, deal_id: str, change, proposal) -> str:
     return "\n".join(lines)
 
 
-def applied_text(name: str, deal_id: str) -> str:
-    return f"✅ *Change of hours* for {_name(name, deal_id)} was written to Famly and read back."
+def leave_gate_text(name: str, deal_id: str, proposal) -> str:
+    lines = [f"*Leave date* for {_name(name, deal_id)}",
+             f"Last day: {fmt_date(proposal.current_end) if proposal.current_end else 'none'} now, "
+             f"{fmt_date(proposal.leave_date)} after the change",
+             f"Reasons: {', '.join(proposal.reasons) or 'none ticked'} (Famly reason \"Other\", these in its note)"]
+    if proposal.edit_needed:
+        old = fmt_date(proposal.old_to) if proposal.old_to else "open"
+        lines.append(f"Plan `{proposal.plan_id}` end: {old} now, {fmt_date(proposal.new_to)} after "
+                     "(Famly's end date, the first day not covered)")
+        if "extended" in proposal.notes:
+            lines.append("⚠️ The leave date is after this plan's end: the plan is EXTENDED to cover the days up to "
+                         "the leave date (they will be billed).")
+    if proposal.delete_ids:
+        lines.append(f"Plans DELETED (they start after the leave date): {', '.join(proposal.delete_ids)}")
+    lines.append("Approve to write the leave date to Famly, change the plan end and delete the later plans.")
+    return "\n".join(lines)
 
 
-def commit_hold_text(name: str, deal_id: str, code: str) -> str:
-    return (f"⚠️ *Change of hours* for {_name(name, deal_id)} was approved but not applied:\n"
+def applied_text(name: str, deal_id: str, kind: str = "change_of_hours") -> str:
+    return f"✅ *{KIND_TITLE.get(kind, kind)}* for {_name(name, deal_id)} was written to Famly and read back."
+
+
+def commit_hold_text(name: str, deal_id: str, code: str, kind: str = "change_of_hours") -> str:
+    return (f"⚠️ *{KIND_TITLE.get(kind, kind)}* for {_name(name, deal_id)} was approved but not applied:\n"
             f"• {COMMIT_TEXT.get(code, code)}")
 
 

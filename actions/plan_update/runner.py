@@ -309,6 +309,8 @@ def commit(update_id: str, *, confirm: bool, settings: Settings | None = None, r
     row = store.get(update_id)
     if row is None:
         raise PlanUpdateRefused("no such update")
+    if isinstance(row.body, dict) and row.body.get("kind"):
+        raise PlanUpdateRefused("this row is not a new-plan update (a leave date change commits through leave.py)")
     if row.status != store.APPROVED:
         raise PlanUpdateRefused(f"the update is {row.status}, not approved")
     if row.is_expired:

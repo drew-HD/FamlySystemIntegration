@@ -2,7 +2,7 @@
 
     {"action": "plan_change_enqueue", "dealId": <deal record id>, "kind": "change_of_hours"}
 
-`kind` is change_of_hours (the default), funding_reconfirmation or advanced_fee_extension.
+`kind` is change_of_hours (the default), funding_reconfirmation, advanced_fee_extension or leave_date.
 ENQUEUE ONLY: no HubSpot or Famly call.
     200  queued | already_queued | refused_mode_off
     400  dealId missing or not digits only, or an unknown kind
