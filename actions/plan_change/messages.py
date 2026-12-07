@@ -59,9 +59,14 @@ COMMIT_TEXT = {
     "commit_interrupted": "An earlier write was interrupted. Check the child's plans in Famly.",
     "active_dates_unreadable": "The leave date was sent, but the child's dates could not be read back. Check Famly.",
     "active_dates_not_set": "Famly's child dates do not read back as the leave date. Nothing else was written.",
-    "plan_end_failed": "The child's leave date was set, but the plan's end could not be changed. Check the plans.",
-    "plan_end_unreadable": "The plan's end was sent, but the plans could not be read back. Check Famly.",
-    "plan_end_not_set": "The plan's end does not read back as the leave date. Later plans were NOT deleted.",
+    "plan_end_failed": "The child's leave date was set and any later plans were deleted (backups in var/plan-backups), "
+                       "but the plan's end could not be changed. Set it to the leave date in Famly by hand.",
+    "plan_end_unreadable": "The plan's end was sent (any later plans already deleted), but the plans could not be "
+                           "read back. Check Famly.",
+    "plan_end_not_set": "The plan's end does not read back as the leave date (any later plans were already deleted, "
+                        "backups in var/plan-backups). Set it in Famly by hand.",
+    "plan_end_target_gone": "The leave date was set and any later plans deleted, but the plan to end could not be "
+                            "found afterwards. Set its end in Famly by hand.",
     "plans_to_delete_changed": "The plans after the leave date changed since the preview. Nothing was deleted.",
     "plan_delete_failed": "A later plan could not be deleted (backups are in var/plan-backups). Check the plans.",
     "plan_delete_unreadable": "The deletes were sent, but the plans could not be read back. Check Famly.",
@@ -153,6 +158,9 @@ def leave_gate_text(name: str, deal_id: str, proposal) -> str:
                          "the leave date (they will be billed).")
     if proposal.delete_ids:
         lines.append(f"Plans DELETED (they start after the leave date): {', '.join(proposal.delete_ids)}")
+        if proposal.edit_needed:
+            lines.append("The deletes run first; Famly previews the plan end just before it is saved (it cannot "
+                         "while the later plans exist).")
     lines.append("Approve to write the leave date to Famly, change the plan end and delete the later plans.")
     return "\n".join(lines)
 
