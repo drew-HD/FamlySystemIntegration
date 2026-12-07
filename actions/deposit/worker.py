@@ -1,4 +1,5 @@
-"""The deposit worker: one pass over every active job (run from cron every 10 minutes: `deposit-worker`).
+"""The deposit worker: one pass over every active job (`deposit-worker`; as a service `deposit-worker --loop`: a quick
+pass every 20 s for approved jobs and new waiting jobs, the full pass below every 10 minutes; see `loop_pass`).
 
   waiting            gather the facts (deal, child, plans, start, bill payer, deposits). Not there yet: keep
                      waiting (held after DEPOSIT_WAIT_DAYS). A gap: HOLD. Else plan and post the Slack approval.
@@ -12,6 +13,7 @@ A write never repeats after an unclear outcome: see writes.py. Logs carry ids an
 
 import logging
 import secrets
+import time
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -82,13 +84,18 @@ class Worker:
         return famly.DepositWriter(self.rest, self.gql, writes_allowed=config.writes_allowed(job.deal_id))
 
     # ------------------------------------------------------------------ the pass
-    def run_once(self) -> dict:
+    def run_once(self, only=None) -> dict:
+        """One pass. `only(job) -> bool` limits it (the loop's quick pass); None = every active job.
+        counts["ids"] = the job ids looked at."""
         mode = config.mode()
-        counts = {"jobs": 0}
+        counts = {"jobs": 0, "ids": []}
         if mode == config.MODE_OFF:
             return counts
         for job in store.jobs((store.WAITING, store.APPROVED, store.SCHEDULED)):
+            if only is not None and not only(job):
+                continue
             counts["jobs"] += 1
+            counts["ids"].append(job.id)
             try:
                 if job.status == store.WAITING:
                     self.plan(job)
@@ -230,3 +237,40 @@ class Worker:
         payer, code = reads.the_bill_payer(self.public, job.institution_id, job.child_id)
         if code or payer != job.bill_payer_id:
             raise writes.Held(code or "bill_payer_changed")
+
+
+# --------------------------------------------------------------------------- the service loop
+LOCK_NAME = "deposit_worker.lock"
+
+
+def lock_path():
+    return store.store_path().with_name(LOCK_NAME)
+
+
+class LoopState:
+    """What the loop remembers between passes (in memory only): when the last full pass ran, the job ids seen."""
+
+    def __init__(self):
+        self.last_full: float | None = None
+        self.seen: set[str] = set()
+
+
+def loop_pass(make_worker, state: LoopState, sweep: float, clock=time.monotonic) -> dict | None:
+    """One loop pass under the lock, with a FRESH Worker (today's date, stage names). The full pass every `sweep`
+    seconds (and first); otherwise a quick pass over approved jobs and waiting jobs not seen before. None = locked."""
+    from core.worker_loop import file_lock
+
+    with file_lock(lock_path()) as got:
+        if not got:
+            logger.info("DEPOSIT another run holds the lock; nothing done")
+            return None
+        full = state.last_full is None or clock() - state.last_full >= sweep
+        if full:
+            counts = make_worker().run_once()
+            state.last_full = clock()
+        else:
+            counts = make_worker().run_once(
+                only=lambda j: j.status == store.APPROVED or (j.status == store.WAITING and j.id not in state.seen))
+        state.seen.update(counts.get("ids") or [])
+        counts["full"] = full
+        return counts

@@ -9,11 +9,13 @@ class Worker:
     NAME = "plan-change-worker"
     HELP = ("One pass of the plan change pipeline: preview approved changes of hours and post the Slack approval; "
             "write Slack-approved ones to Famly (only with PLAN_UPDATE_MODE=live and COMMIT_ENABLED=true) and set "
-            "the deal's famly_change_of_hours_status (cron). Needs PLAN_UPDATE_MODE dry or live")
+            "the deal's famly_change_of_hours_status. --loop runs it for ever (the famly-plan-change-worker "
+            "service). Needs PLAN_UPDATE_MODE dry or live")
 
     @staticmethod
     def add_args(parser: argparse.ArgumentParser) -> None:
-        pass
+        parser.add_argument("--loop", action="store_true", help="Run for ever (the famly-plan-change-worker service)")
+        parser.add_argument("--poll", type=float, default=20.0, help="Seconds between passes (default 20)")
 
     @staticmethod
     def handle(args: argparse.Namespace):
@@ -27,6 +29,13 @@ class Worker:
             print("PLAN_UPDATE_MODE is off; nothing done")
             return 0
         configure_logging()
+        if args.loop:
+            from core.worker_loop import run_loop
+
+            # A FRESH Worker every pass: its stage names and today's date are never stale.
+            run_loop(lambda: W(HubSpotDealWriter(), SlackNotifier()).run_once(), poll=args.poll,
+                     name="plan-change-worker")
+            return 0
         counts = W(HubSpotDealWriter(), SlackNotifier()).run_once()
         print(f"plan-change-worker: {counts['jobs']} job(s) looked at; {store.status_counts()}")
         return 0

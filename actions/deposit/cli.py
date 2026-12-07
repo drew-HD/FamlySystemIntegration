@@ -13,20 +13,37 @@ from . import config, store
 
 class Worker:
     NAME = "deposit-worker"
-    HELP = "One pass of the deposit pipeline (cron, every 10 minutes). Needs DEPOSIT_MODE dry or live"
+    HELP = ("One pass of the deposit pipeline, or with --loop the service: a quick pass every --poll seconds "
+            "(approved and new jobs), a full pass every --sweep seconds. Needs DEPOSIT_MODE dry or live")
 
     @staticmethod
     def add_args(parser: argparse.ArgumentParser) -> None:
-        pass
+        parser.add_argument("--loop", action="store_true", help="Run for ever (the famly-deposit-worker service)")
+        parser.add_argument("--poll", type=float, default=20.0, help="Seconds between passes (default 20)")
+        parser.add_argument("--sweep", type=float, default=600.0, help="Seconds between full passes (default 600)")
 
     @staticmethod
     def handle(args: argparse.Namespace):
+        from core.logging_setup import configure_logging
+        from core.worker_loop import run_loop
+
         from .notifier import SlackNotifier
-        from .worker import Worker as W
+        from .worker import LoopState, Worker as W, loop_pass
         if config.mode() == config.MODE_OFF:
             print("DEPOSIT_MODE is off; nothing done")
             return 0
-        counts = W(HubSpotDealWriter(), RestClient(), GraphQLClient(), _public_client(), SlackNotifier()).run_once()
+
+        def make():
+            return W(HubSpotDealWriter(), RestClient(), GraphQLClient(), _public_client(), SlackNotifier())
+        if args.loop:
+            configure_logging()
+            state = LoopState()
+            run_loop(lambda: loop_pass(make, state, args.sweep), poll=args.poll, name="deposit-worker")
+            return 0
+        counts = loop_pass(make, LoopState(), args.sweep)       # one full pass, under the same lock
+        if counts is None:
+            print("deposit-worker: another run holds the lock; nothing done")
+            return 0
         print(f"deposit-worker: {counts['jobs']} job(s) looked at; {store.status_counts()}")
         return 0
 
