@@ -38,8 +38,10 @@ def standard():
 class FakeRest:
     """Famly: the child summary, plan previews/saves and deletes. Keeps the plans in step with writes."""
 
-    def __init__(self, plans, start="2026-09-01", end=None, preview_to=None, fail_delete=False, new_id=None):
+    def __init__(self, plans, start="2026-09-01", end=None, preview_to=None, fail_delete=False, new_id=None,
+                 ignore_save=False):
         self.plans, self.start, self.end, self.new_id = list(plans), start, end, new_id
+        self.ignore_save = ignore_save
         self.preview_to, self.fail_delete = preview_to, fail_delete
         self.calls = []
 
@@ -60,7 +62,8 @@ class FakeRest:
             if self.preview_to:
                 body["to"] = self.preview_to
             return {"plan": body}
-        self.plans = [plan(self.new_id or p.id, p.from_, body["to"]) if p.id == pid else p for p in self.plans]
+        if not self.ignore_save:
+            self.plans = [plan(self.new_id or p.id, p.from_, body["to"]) if p.id == pid else p for p in self.plans]
         return {"plan": body}
 
     def reader(self, _child_id):
@@ -247,6 +250,13 @@ class CommitTests(Base):
         out = self.commit(rest, p.update_id, FakeGql(rest))
         self.assertEqual(out.status, update_store.COMMITTED, out.detail)
         self.assertEqual([(x.id, x.to) for x in rest.plans], [("plan-now-0002", "2027-04-01")])
+
+    def test_plan_end_that_does_not_read_back_holds_before_any_delete(self):
+        rest = FakeRest(standard(), ignore_save=True)                   # the save "succeeds" but nothing changes
+        p = self.approved(rest)
+        out = self.commit(rest, p.update_id, FakeGql(rest))
+        self.assertEqual((out.status, out.detail), (update_store.NEEDS_ATTENTION, "plan_end_not_set"))
+        self.assertFalse([c for c in rest.writes() if c[0] == "DELETE"])
 
     def test_write_guards_send_nothing(self):
         rest = FakeRest(standard())
