@@ -7,8 +7,9 @@ from . import reader, store
 
 class Worker:
     NAME = "plan-change-worker"
-    HELP = ("One pass of the plan change pipeline: preview approved changes of hours and post the Slack approval "
-            "(cron). Needs PLAN_UPDATE_MODE dry or live. Never writes")
+    HELP = ("One pass of the plan change pipeline: preview approved changes of hours and post the Slack approval; "
+            "write Slack-approved ones to Famly (only with PLAN_UPDATE_MODE=live and COMMIT_ENABLED=true) and set "
+            "the deal's famly_change_of_hours_status (cron). Needs PLAN_UPDATE_MODE dry or live")
 
     @staticmethod
     def add_args(parser: argparse.ArgumentParser) -> None:
@@ -17,7 +18,7 @@ class Worker:
     @staticmethod
     def handle(args: argparse.Namespace):
         from actions.plan_update import runner as plan_update
-        from core.hubspot import HubSpotClient
+        from core.hubspot import HubSpotDealWriter
         from core.logging_setup import configure_logging
 
         from .notifier import SlackNotifier
@@ -26,7 +27,7 @@ class Worker:
             print("PLAN_UPDATE_MODE is off; nothing done")
             return 0
         configure_logging()
-        counts = W(HubSpotClient(), SlackNotifier()).run_once()
+        counts = W(HubSpotDealWriter(), SlackNotifier()).run_once()
         print(f"plan-change-worker: {counts['jobs']} job(s) looked at; {store.status_counts()}")
         return 0
 
@@ -60,7 +61,7 @@ class Status:
 
     @staticmethod
     def handle(args: argparse.Namespace):
-        statuses = store.ACTIVE + ((store.HELD, store.REJECTED) if args.all else ())
+        statuses = store.ACTIVE + ((store.DONE, store.HELD, store.REJECTED) if args.all else ())
         for job in store.jobs(statuses):
             print(f"{job.id}  deal {job.deal_id}  {job.kind}  {job.status}"
                   f"{'  ' + job.hold_code if job.hold_code else ''}")

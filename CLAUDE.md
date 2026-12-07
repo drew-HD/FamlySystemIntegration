@@ -13,7 +13,7 @@
   - Ad hoc worker and ad hoc invoice (`actions/adhoc`, `invoice.py`; ADHOC_MODE live, ADHOC_INVOICE=on, plan approval). docs/pipelines/adhoc.md
   - Deposits (`actions/deposit`: deposit ADDS and invoices only; DEPOSIT_MODE live, Slack approval). docs/pipelines/deposits.md
   - Automatic invoicing (`actions/billing_setup`: `updateBillPayerSetups` only; BILL_PAYER_AUTO_INVOICING=on). docs/pipelines/billing-setup.md
-  - Plan pipeline (`plan_write.runner.commit` creates; `actions/plan_update/editor.py` edits a FUTURE plan only, never a delete; PLAN_UPDATE_MODE live, COMMIT_ENABLED, approval); `actions/plan_change` approves only. docs/pipelines/plans.md
+  - Plan pipeline (`plan_write.runner.commit` creates; `actions/plan_update/editor.py` edits a FUTURE plan only, never a delete; PLAN_UPDATE_MODE live, COMMIT_ENABLED, approval); `actions/plan_change` commits a Slack-approved change of hours through `plan_update.runner.commit` and writes the deal's `famly_change_of_hours_status` / `famly_plan_change_note`. docs/pipelines/plans.md
   - HubSpot writers: Famly sync (`famly-sync-run`, `famly-sync-backfill`, `famly-sync-contact-probe`; FAMLY_SYNC_MODE, FAMLY_SYNC_BILL_PAYER) docs/pipelines/famly-sync.md; one-offs `hubspot-funding-start-revert`, `hubspot-work-number-migrate` and the read-only `hubspot-nightly-check` docs/pipelines/hubspot.md.
   - The one-off probe commands.
 - Famly's plan `to` is exclusive; segments are inclusive internally.
