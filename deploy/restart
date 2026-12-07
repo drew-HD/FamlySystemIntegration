@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Restart the Famly services. Install once:
+#   sudo install -m 755 /home/drew/famly/deploy/restart /usr/local/bin/restart
+# Then:
+#   sudo restart workers   every installed famly-*-worker service
+#   sudo restart all       the workers and famly-intake
+set -euo pipefail
+
+usage() { echo "usage: sudo restart workers|all" >&2; exit 2; }
+[ $# -eq 1 ] || usage
+[ "$(id -u)" -eq 0 ] || { echo "run with sudo: sudo restart $1" >&2; exit 1; }
+
+# Every installed worker unit, so a new worker service is picked up without editing this file.
+mapfile -t units < <(systemctl list-unit-files --no-legend 'famly-*-worker.service' | awk '{print $1}')
+case "$1" in
+  workers) ;;
+  all) units=(famly-intake.service "${units[@]}") ;;
+  *) usage ;;
+esac
+[ ${#units[@]} -gt 0 ] || { echo "no famly worker services installed" >&2; exit 1; }
+
+systemctl restart "${units[@]}"
+sleep 2
+status=0
+for unit in "${units[@]}"; do
+  state=$(systemctl is-active "$unit" || true)
+  printf '%-32s %s\n' "$unit" "$state"
+  [ "$state" = active ] || status=1
+done
+[ $status -eq 0 ] || echo "some services are not active: journalctl -u <service> -n 50" >&2
+exit $status

@@ -6,6 +6,7 @@ Add new entries as one or two lines, in the pipeline file when there is one. Whe
 ## Live / built (detail in docs/pipelines/)
 - Quality check cron: `onboard-quality-check`, read-only, Mon (digest) and Thu, 07:30 London, Slack alerts on new issues, CSV in reports/.
 - Reference refresh cron: `reference-refresh`, daily 03:10 London, needs REFERENCE_DIR, validates and backs up before replacing the five generated reference files.
+- `sudo restart workers|all` (deploy/restart, installed to /usr/local/bin/restart): restarts every installed famly-*-worker service (all = plus famly-intake) and prints each one's state.
 - Test suite guard: tests blank credentials and refuse real network calls (`tests/__init__.py`, `tests/network_guard.py`).
 - Worker services (branch worker-services, 2026-12-07): `deposit-worker --loop` (quick pass every 20 s for approved and new jobs, full pass every 10 min) and `plan-change-worker --loop` (every 20 s) run as systemd services from deploy/famly-{deposit,plan-change}-worker.service.example; each pass gets a fresh Worker and a file lock. Install: copy the units, `systemctl enable --now`, delete the deposit-worker crontab line.
 - Prod .env (2026-11-18): COMMIT_ENABLED true, allow-list `*`, QUEUE_MODE auto, ONBOARD_MODE live, BILL_PAYER on, LEGACY_WRITE off. Queue 303 done, 0 held.
