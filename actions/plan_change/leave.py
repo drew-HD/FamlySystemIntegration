@@ -8,10 +8,14 @@ THE WRITES, in this order, each settled by a read (never re-sent):
   1. the child's active dates: EditChildActiveDates (the onboarding join's document) with the start unchanged and
      endInfo {endDate = the leave date, reasonForLeavingId = Famly's "Other" (always, Drew 2026-12-07), additionalInfo
      = every ticked HubSpot Leave Reason}.
-  2. the plan in force on the leave date (or, when the leave date is after every plan, the last plan before it)
-     gets `to` = leave date + 1 (Famly's `to` is exclusive): editor.set_plan_end. Skipped when it already ends so.
-  3. every plan that starts after the leave date is deleted: editor.delete_plans_after (backup first, CanDeletePlan,
+  2. every plan that starts after the leave date is deleted: editor.delete_plans_after (backup first, CanDeletePlan,
      one DELETE each, never retried).
+  3. the plan in force on the leave date (or, when the leave date is after every plan, the last plan before it)
+     gets `to` = leave date + 1 (Famly's `to` is exclusive): editor.set_plan_end, read back by its dates (Famly gives
+     a saved plan a new id). Skipped when it already ends so.
+DELETES BEFORE THE END (live, 2026-12-07): while the next plan exists Famly keeps a plan's end where that plan starts,
+so the end can only be set once the later plans are gone. With plans to delete, the end is checked locally at the
+preview (editor.check_end) and previewed by Famly just before its save, after the deletes.
 The first step that does not read back stops the rest: the row goes to needs_attention with a code.
 
 HARD ERRORS (LeaveError, nothing sent): the leave date is past or before the child's start, the child's start is
@@ -152,9 +156,13 @@ def propose(request: LeaveRequest, *, settings=None, rest=None, reader: Callable
     edit_needed = _day(target.to) != new_to
     try:
         doomed = edit.check_delete(plans, leave, today)
-        if edit_needed:
-            edit.set_plan_end(edit.PlanEditRest(rest), target, new_to, today=today, confirm=False,
-                              plans=[p for p in plans if p not in doomed])
+        kept = [p for p in plans if p not in doomed]
+        if edit_needed and doomed:
+            # Famly cannot preview this end while the doomed plans exist (it keeps the end at the next plan's start):
+            # local guards now, Famly's preview just before the save, after the deletes.
+            edit.check_end(target, new_to, today, kept)
+        elif edit_needed:
+            edit.set_plan_end(edit.PlanEditRest(rest), target, new_to, today=today, confirm=False, plans=kept)
     except edit.EditRefused as exc:
         logger.info("LEAVE DATE refused child_id=%s plan_id=%s: %s", request.child_id, target.id, exc)
         raise LeaveError("plan_edit_refused", str(exc)) from None
@@ -165,6 +173,7 @@ def propose(request: LeaveRequest, *, settings=None, rest=None, reader: Callable
             "reasonId": request.reason_id, "additionalInfo": additional_info(request.reasons),
             "reasons": list(request.reasons), "planId": str(target.id),
             "oldTo": str(target.to or "")[:10] or None, "newTo": new_to.isoformat(), "editNeeded": edit_needed,
+            "planFrom": str(target.from_ or "")[:10], "endPreviewed": bool(edit_needed and not doomed),
             "deleteIds": [str(p.id) for p in doomed]}
     row = store.Update(update_id=str(uuid.uuid4()), child_id=request.child_id, effective_date=leave.isoformat(),
                        old_plan_id=str(target.id), fingerprint=plan_update.fingerprint(plans), body=body,
@@ -259,27 +268,8 @@ def commit(update_id: str, *, confirm: bool, settings=None, rest=None, gql=None,
     if start_now is None or start_now.isoformat() != body["startDate"] or end_now != leave:
         return _finish(update_id, child_id, "active_dates_not_set")
 
-    # 2. the plan's end (to = leave + 1, exclusive)
-    if body.get("editNeeded"):
-        target = next((p for p in plans if str(p.id) == body["planId"]), None)
-        if target is None:
-            return _finish(update_id, child_id, "plan_end_failed")
-        try:
-            edit.set_plan_end(edit.PlanEditRest(rest), target, new_to, today=today, confirm=True,
-                              plans=[p for p in plans if str(p.id) not in doomed_ids])
-        except Exception as exc:  # noqa: BLE001 - recorded, never retried
-            logger.error("LEAVE DATE plan end update_id=%s failed: %s", update_id, type(exc).__name__)
-            return _finish(update_id, child_id, "plan_end_failed")
-        try:
-            plans = reader(child_id).plans
-        except Exception:  # noqa: BLE001
-            return _finish(update_id, child_id, "plan_end_unreadable")
-        # Found by its dates, not its id: Famly gives the saved plan a new id.
-        after = edit.plan_on_span(plans, target.from_, new_to)
-        if after is None:
-            return _finish(update_id, child_id, "plan_end_not_set")
-
-    # 3. the plans after the leave date, deleted (latest first, each backed up first)
+    # 2. the plans after the leave date, deleted (latest first, each backed up first). BEFORE the end: Famly keeps a
+    # plan's end at the next plan's start while that plan exists.
     if doomed_ids:
         try:
             doomed = edit.check_delete(plans, leave, today)
@@ -296,4 +286,34 @@ def commit(update_id: str, *, confirm: bool, settings=None, rest=None, gql=None,
             return _finish(update_id, child_id, "plan_delete_unreadable")
         if left & doomed_ids:
             return _finish(update_id, child_id, "plan_delete_not_done")
+
+    # 3. the plan's end (to = leave + 1, exclusive), on the plans as they are now; Famly previews it, then one save.
+    # Also checked whenever plans were deleted, even if the end looked right at the preview: Famly may move the end
+    # once the next plan is gone.
+    if body.get("editNeeded") or doomed_ids:
+        try:
+            plans = reader(child_id).plans
+        except Exception:  # noqa: BLE001
+            return _finish(update_id, child_id, "plan_end_read_failed")
+        target = next((p for p in plans if str(p.id) == body["planId"]), None)
+        if target is None and body.get("planFrom"):          # its id may have changed: the one plan on its start,
+            allowed = {body.get("oldTo"), None, new_to.isoformat()}          # still ending where it did (or open)
+            same_start = [p for p in plans if str(p.from_ or "")[:10] == body["planFrom"]]
+            if len(same_start) == 1 and (str(same_start[0].to or "")[:10] or None) in allowed:
+                target = same_start[0]
+        if target is None:
+            return _finish(update_id, child_id, "plan_end_target_gone")
+        if _day(target.to) != new_to:
+            try:
+                edit.set_plan_end(edit.PlanEditRest(rest), target, new_to, today=today, confirm=True, plans=plans)
+            except Exception as exc:  # noqa: BLE001 - recorded, never retried
+                logger.error("LEAVE DATE plan end update_id=%s failed: %s", update_id, type(exc).__name__)
+                return _finish(update_id, child_id, "plan_end_failed")
+            try:
+                plans = reader(child_id).plans
+            except Exception:  # noqa: BLE001
+                return _finish(update_id, child_id, "plan_end_unreadable")
+            # Found by its dates, not its id: Famly gives the saved plan a new id.
+            if edit.plan_on_span(plans, target.from_, new_to) is None:
+                return _finish(update_id, child_id, "plan_end_not_set")
     return _finish(update_id, child_id, None)

@@ -39,9 +39,9 @@ class FakeRest:
     """Famly: the child summary, plan previews/saves and deletes. Keeps the plans in step with writes."""
 
     def __init__(self, plans, start="2026-09-01", end=None, preview_to=None, fail_delete=False, new_id=None,
-                 ignore_save=False):
+                 ignore_save=False, fail_save=False, rename_on_delete=None):
         self.plans, self.start, self.end, self.new_id = list(plans), start, end, new_id
-        self.ignore_save = ignore_save
+        self.ignore_save, self.fail_save, self.rename_on_delete = ignore_save, fail_save, rename_on_delete
         self.preview_to, self.fail_delete = preview_to, fail_delete
         self.calls = []
 
@@ -56,12 +56,21 @@ class FakeRest:
             if self.fail_delete:
                 raise RuntimeError("boom")
             self.plans = [p for p in self.plans if p.id != pid]
+            if self.rename_on_delete:
+                old, new = self.rename_on_delete
+                self.plans = [plan(new, p.from_, p.to) if p.id == old else p for p in self.plans]
             return []
         body = dict(json_body["plan"])
+        # As live (2026-12-07): while another plan starts after this one, Famly keeps the end at that plan's start.
+        nxt = sorted(str(p.from_) for p in self.plans if p.id != pid and str(p.from_) > str(body["from"]))
+        if nxt:
+            body["to"] = nxt[0]
         if params.get("preview") == "true":
             if self.preview_to:
                 body["to"] = self.preview_to
             return {"plan": body}
+        if self.fail_save:
+            raise RuntimeError("boom")
         if not self.ignore_save:
             self.plans = [plan(self.new_id or p.id, p.from_, body["to"]) if p.id == pid else p for p in self.plans]
         return {"plan": body}
@@ -113,7 +122,7 @@ class Base(unittest.TestCase):
 
 class EditorTests(unittest.TestCase):
     def test_set_end_on_the_plan_in_force_previews_then_saves_only_to(self):
-        rest = FakeRest(standard())
+        rest = FakeRest(standard()[:1])                        # no later plan in Famly (else it keeps the end)
         target = standard()[0]
         out = ed.set_plan_end(ed.PlanEditRest(rest), target, date(2027, 4, 1), today=TODAY, confirm=True,
                               plans=[target])
@@ -212,7 +221,8 @@ class ProposeTests(Base):
             ("leave_before_start", FakeRest(standard(), start="2027-05-01"), LEAVE),
             ("child_start_unknown", FakeRest(standard(), start=None), LEAVE),
             ("no_plan_before_leave_date", FakeRest([plan("plan-fut-0001", "2027-06-01", None)]), LEAVE),
-            ("plan_edit_refused", FakeRest(standard(), preview_to="2027-05-01"), LEAVE),
+            ("plan_edit_refused", FakeRest([plan("plan-now-0001", "2026-09-01", None)], preview_to="2027-05-01"),
+             LEAVE),
             ("no_change", FakeRest([plan("plan-now-0001", "2026-09-01", "2027-04-01")], end="2027-03-31"), LEAVE),
         ]
         for code, rest, when in cases:
@@ -238,8 +248,10 @@ class CommitTests(Base):
         self.assertEqual(variables["childActiveDates"], {"startDate": "2026-09-01", "endInfo": {
             "endDate": "2027-03-31", "reasonForLeavingId": leave.REASON_ID,
             "additionalInfo": "Leave reasons: Relocation, Price"}})
-        self.assertEqual([(c[0], c[1].rsplit("/", 1)[1]) for c in rest.writes()],
-                         [("PUT", "plan-now-0001"), ("DELETE", "plan-last-001"), ("DELETE", "plan-next-001")])
+        self.assertEqual([(c[0], c[1].rsplit("/", 1)[1]) for c in rest.writes()],     # deletes BEFORE the end
+                         [("DELETE", "plan-last-001"), ("DELETE", "plan-next-001"), ("PUT", "plan-now-0001")])
+        puts = [c for c in rest.calls if c[0] == "PUT"]
+        self.assertEqual([c[2].get("preview") for c in puts], ["true", None])     # previewed just before the save
         self.assertEqual([(x.id, x.to) for x in rest.plans], [("plan-now-0001", "2027-04-01")])
         with self.assertRaises(plan_update.PlanUpdateRefused):       # committed: never again
             self.commit(rest, p.update_id)
@@ -251,12 +263,85 @@ class CommitTests(Base):
         self.assertEqual(out.status, update_store.COMMITTED, out.detail)
         self.assertEqual([(x.id, x.to) for x in rest.plans], [("plan-now-0002", "2027-04-01")])
 
-    def test_plan_end_that_does_not_read_back_holds_before_any_delete(self):
+    def test_plan_end_that_does_not_read_back_holds_after_the_deletes(self):
         rest = FakeRest(standard(), ignore_save=True)                   # the save "succeeds" but nothing changes
         p = self.approved(rest)
         out = self.commit(rest, p.update_id, FakeGql(rest))
         self.assertEqual((out.status, out.detail), (update_store.NEEDS_ATTENTION, "plan_end_not_set"))
-        self.assertFalse([c for c in rest.writes() if c[0] == "DELETE"])
+        self.assertEqual(len([c for c in rest.writes() if c[0] == "DELETE"]), 2)
+
+    def test_end_save_failing_after_the_deletes_holds_and_is_never_retried(self):
+        rest = FakeRest(standard(), fail_save=True)
+        p = self.approved(rest)
+        out = self.commit(rest, p.update_id, FakeGql(rest))
+        self.assertEqual((out.status, out.detail), (update_store.NEEDS_ATTENTION, "plan_end_failed"))
+        self.assertEqual([c[0] for c in rest.writes()], ["DELETE", "DELETE", "PUT"])
+        self.assertTrue((self.backups / CHILD / "plan-next-001.json").exists())
+        with self.assertRaises(plan_update.PlanUpdateRefused):
+            self.commit(rest, p.update_id)
+
+    def test_with_later_plans_the_end_is_not_previewed_at_propose(self):
+        rest = FakeRest(standard())
+        p = self.propose(rest)
+        self.assertEqual(rest.calls and [c for c in rest.calls if c[0] == "PUT"], [])
+        self.assertFalse(update_store.get(p.update_id).body["endPreviewed"])
+        alone = FakeRest([plan("plan-now-0001", "2026-09-01", None)])
+        p = self.propose(alone)
+        self.assertEqual([c[2] for c in alone.calls if c[0] == "PUT"], [{"preview": "true", "version": "3"}])
+        self.assertTrue(update_store.get(p.update_id).body["endPreviewed"])
+
+    def test_local_end_guards_still_refuse_at_propose(self):
+        # The leave date falls in a gap: the plan before it has ended (never edited), a later plan would be deleted.
+        rest = FakeRest([plan("plan-old-0001", "2026-01-01", "2026-06-01"), plan("plan-fut-0001", "2027-06-01", None)],
+                        start="2026-01-01")
+        with self.assertRaises(leave.LeaveError) as ctx:
+            self.propose(rest)
+        self.assertEqual(ctx.exception.code, "plan_edit_refused")
+        self.assertEqual([c for c in rest.calls if c[0] != "GET"], [])
+
+    def test_end_already_right_is_still_checked_after_the_deletes(self):
+        # Leave the day before the next plan: the end already equals leave + 1 at the preview (no edit needed).
+        nxt = [plan("plan-now-0001", "2026-09-01", "2027-04-01"), plan("plan-next-001", "2027-04-01", None)]
+        rest = FakeRest(nxt)
+        p = self.approved(rest)
+        rest.rename_on_delete = None
+        orig = rest.request
+
+        def reopen(method, path, params=None, json_body=None):           # Famly reopens the end after the delete
+            out = orig(method, path, params, json_body)
+            if method == "DELETE":
+                rest.plans = [plan(x.id, x.from_, None) for x in rest.plans]
+            return out
+        rest.request = reopen
+        out = self.commit(rest, p.update_id, FakeGql(rest))
+        self.assertEqual(out.status, update_store.COMMITTED, out.detail)
+        self.assertEqual([(x.id, x.to) for x in rest.plans], [("plan-now-0001", "2027-04-01")])   # end set again
+        self.assertEqual([c[0] for c in rest.writes()], ["DELETE", "PUT"])
+
+    def test_fallback_lookup_refuses_an_ambiguous_or_moved_plan(self):
+        for renamed in ([plan("plan-a", "2026-09-01", "2027-09-01"), plan("plan-b", "2026-09-01", "2027-09-01")],
+                        [plan("plan-a", "2026-09-01", "2027-06-01")]):
+            with self.subTest(renamed=[x.id for x in renamed]):
+                rest = FakeRest(standard())
+                p = self.approved(rest)
+                orig = rest.request
+
+                def swap(method, path, params=None, json_body=None, _orig=orig, _rest=rest, _new=renamed):
+                    out = _orig(method, path, params, json_body)
+                    if method == "DELETE":
+                        _rest.plans = [x for x in _rest.plans if x.id != "plan-now-0001"] + list(_new)
+                    return out
+                rest.request = swap
+                out = self.commit(rest, p.update_id, FakeGql(rest))
+                self.assertEqual((out.status, out.detail), (update_store.NEEDS_ATTENTION, "plan_end_target_gone"))
+                self.assertFalse([c for c in rest.writes() if c[0] == "PUT"])
+
+    def test_plan_to_end_found_by_its_start_when_its_id_changed(self):
+        rest = FakeRest(standard(), rename_on_delete=("plan-now-0001", "plan-now-0009"))
+        p = self.approved(rest)
+        out = self.commit(rest, p.update_id, FakeGql(rest))
+        self.assertEqual(out.status, update_store.COMMITTED, out.detail)
+        self.assertEqual([(x.id, x.to) for x in rest.plans], [("plan-now-0009", "2027-04-01")])
 
     def test_write_guards_send_nothing(self):
         rest = FakeRest(standard())
@@ -315,12 +400,12 @@ class CommitTests(Base):
         self.assertEqual((out.status, out.detail), (update_store.NEEDS_ATTENTION, "active_dates_not_set"))
         self.assertEqual(rest.writes(), [])
 
-    def test_delete_failure_holds_after_the_end_is_set(self):
+    def test_delete_failure_holds_before_the_end_is_sent(self):
         rest = FakeRest(standard(), fail_delete=True)
         p = self.approved(rest)
         out = self.commit(rest, p.update_id)
         self.assertEqual((out.status, out.detail), (update_store.NEEDS_ATTENTION, "plan_delete_failed"))
-        self.assertEqual([c[0] for c in rest.writes()], ["PUT", "DELETE"])   # one delete tried, never retried
+        self.assertEqual([c[0] for c in rest.writes()], ["DELETE"])   # one delete tried, never retried; end not sent
 
 
 class WorkerTests(Base):

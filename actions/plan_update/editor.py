@@ -232,8 +232,8 @@ def set_plan_days(editor: PlanEditRest, body: dict, *, confirm: bool) -> dict:
 def check_end(plan, new_to: date, today: date, plans: list) -> None:
     """Guards for setting `plan`'s `to` (EXCLUSIVE) to `new_to`, given ALL the child's plans. Raises EditRefused.
     The plan may be in force or in the future, never ended; the new last covered day (new_to - 1) is today or
-    later; no other plan may start inside the new span (a later plan is deleted AFTER this edit, so it must
-    already lie beyond the new end)."""
+    later; no other plan may start inside the new span (the leave date change deletes the later plans BEFORE this
+    edit and passes the remaining plans)."""
     start = _as_date(getattr(plan, "from_", None) or (plan.raw or {}).get("from"))
     end = _as_date(getattr(plan, "to", None) or (plan.raw or {}).get("to"))
     if start is None:
