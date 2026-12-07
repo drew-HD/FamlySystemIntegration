@@ -83,6 +83,10 @@ class Base(unittest.TestCase):
         self.addCleanup(env.stop)
         self.addCleanup(self.tmp.cleanup)
         self.proposed = []
+        self.click_hub = FakeHub()                          # the click's status writer
+        writer = mock.patch.object(approval, "_writer", return_value=self.click_hub)
+        writer.start()
+        self.addCleanup(writer.stop)
 
     def propose(self, request, **_):
         self.proposed.append(request)
@@ -204,6 +208,19 @@ class ClickTests(Base):
                                                    approval.button_value(job2.id, job2.approval_nonce), "u"),
                              approval.MSG_REJECTED)
         reject.assert_called_once_with("upd-1", "u")
+        self.assertEqual(self.click_hub.statuses, [(DEAL, "needs_attention", "preview_missing"),
+                                                   ("2", "needs_attention", "rejected")])
+
+    def test_status_write_failure_does_not_change_the_click_answer(self):
+        job = self.posted()
+        self.click_hub.write_error = RuntimeError("hubspot down")
+        with mock.patch.object(plan_update, "reject", return_value=True), \
+                mock.patch.object(slack, "post_notice") as notice:
+            self.assertEqual(approval.handle_click(slack.ACTION_PLAN_CHANGE_REJECT,
+                                                   approval.button_value(job.id, job.approval_nonce), "u"),
+                             approval.MSG_REJECTED)
+        self.assertIn("Set it by hand", notice.call_args[0][0])
+        self.assertEqual(self.job().status, store.REJECTED)
 
 
 class SafetyTests(Base):
