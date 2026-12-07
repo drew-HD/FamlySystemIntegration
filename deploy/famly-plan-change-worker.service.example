@@ -1,0 +1,17 @@
+# Install: sudo cp deploy/famly-plan-change-worker.service.example /etc/systemd/system/famly-plan-change-worker.service
+#          (optional, as the onboard worker: a drop-in famly-plan-change-worker.service.d/oom.conf with OOMScoreAdjust=-500)
+#          sudo systemctl daemon-reload && sudo systemctl enable --now famly-plan-change-worker
+[Unit]
+Description=Famly plan-change worker (always on; replaces the cron pass)
+After=network.target famly-intake.service
+
+[Service]
+User=drew
+WorkingDirectory=/home/drew/famly
+EnvironmentFile=/home/drew/famly/.env
+ExecStart=/home/drew/famly/venv/bin/python main.py plan-change-worker --loop
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
