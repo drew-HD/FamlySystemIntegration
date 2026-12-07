@@ -92,7 +92,8 @@ class Worker:
                     if fresh is not None and fresh.status in (store.WAITING, store.AWAITING_APPROVAL):
                         self.hold(fresh, ["preview_failed"])
                     elif fresh is not None and fresh.status == store.APPROVED:
-                        self.commit_hold(fresh, "commit_failed", None)
+                        # The write may have happened (e.g. the read-back raised): the update row says which.
+                        self.settle_from_row(fresh, None, default="commit_failed")
             return {"jobs": len(jobs)}
 
     def process(self, job: store.Job) -> None:
@@ -155,6 +156,16 @@ class Worker:
         self.notifier.notice(messages.applied_text(_name(deal), job.deal_id))
         self.set_status(job, CHANGE_OF_HOURS_APPLIED, "", deal)
 
+    def settle_from_row(self, job: store.Job, deal: dict | None, *, default: str) -> None:
+        """Finish an approved job from its plan_update row: committed = applied; otherwise held with the code."""
+        row = update_store.get(job.update_id) if job.update_id else None
+        status = row.status if row is not None else None
+        if status == update_store.COMMITTED:
+            return self.applied(job, deal, None)
+        code = {update_store.NEEDS_ATTENTION: "read_back_mismatch", update_store.FAILED: "commit_failed",
+                update_store.COMMITTING: "commit_interrupted"}.get(status, default)
+        self.commit_hold(job, code, deal)
+
     def commit_job(self, job: store.Job) -> None:
         settings = self.settings or plan_update.Settings.from_env()
         if settings.mode != "live" or not settings.commit_enabled:
@@ -163,21 +174,18 @@ class Worker:
             return
         if not job.update_id:
             return self.commit_hold(job, "commit_refused", self._deal_for_names(job))
+        row = update_store.get(job.update_id)
+        if row is not None and row.status == update_store.PREVIEWED:
+            # The Slack click moves the job first and the update row just after: wait for the next pass.
+            logger.info("PLAN CHANGE job=%s update row not approved yet; next pass", job.id)
+            return
         try:
             outcome = self.commit(job.update_id, confirm=True, settings=settings, reader=self.plans_reader,
                                   today=self.today)
         except plan_update.PlanUpdateRefused as exc:
             logger.info("PLAN CHANGE COMMIT REFUSED job=%s update_id=%s: %s", job.id, job.update_id, exc)
-            deal = self._deal_for_names(job)
             # A pass that crashed after writing leaves the job approved: the update row says what happened.
-            row = update_store.get(job.update_id)
-            if row is not None and row.status == update_store.COMMITTED:
-                return self.applied(job, deal, None)
-            code = ("read_back_mismatch" if row is not None and row.status == update_store.NEEDS_ATTENTION
-                    else "commit_failed" if row is not None and row.status == update_store.FAILED
-                    else "commit_interrupted" if row is not None and row.status == update_store.COMMITTING
-                    else "commit_refused")
-            return self.commit_hold(job, code, deal)
+            return self.settle_from_row(job, self._deal_for_names(job), default="commit_refused")
         deal = self._deal_for_names(job)
         if outcome.status == update_store.COMMITTED:
             return self.applied(job, deal, outcome.new_plan_id)

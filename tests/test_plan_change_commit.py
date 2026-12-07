@@ -36,7 +36,7 @@ class CommitBase(Base):
             return outcome or plan_update.CommitOutcome(update_store.COMMITTED, new_plan_id="p2")
         return commit
 
-    def run(self, commit=None, settings=LIVE, hub=None):
+    def run_pass(self, commit=None, settings=LIVE, hub=None):
         self.hub, self.notifier = hub or FakeHub(), FakeNotifier()
         Worker(self.hub, self.notifier, propose=self.propose, commit=commit or self.fake_commit(),
                settings=settings, plans_reader=plans, catalogue=lambda: CATALOGUE, today=TODAY).run_once()
@@ -51,14 +51,14 @@ class CommitBase(Base):
 class CommitTests(CommitBase):
     def test_approved_job_is_committed_once_and_marked_applied(self):
         job_id = self.approved_job()
-        self.run()
+        self.run_pass()
         self.assertEqual(len(self.commits), 1)
         update_id, kw = self.commits[0]
         self.assertEqual((update_id, kw["confirm"], kw["settings"]), ("upd-1", True, LIVE))
         self.assertEqual(store.get(job_id).status, store.DONE)
         self.assertEqual(self.hub.statuses, [(DEAL, "applied", "")])
         self.assertIn("Alice Smith", self.notifier.notices[0])
-        self.run()                                          # done is not active: never committed again
+        self.run_pass()                                          # done is not active: never committed again
         self.assertEqual(len(self.commits), 1)
         self.assertEqual(store.enqueue(DEAL, "change_of_hours")[0], store.CREATED)
 
@@ -68,7 +68,7 @@ class CommitTests(CommitBase):
                          plan_update.Settings(mode="live", commit_enabled=False),
                          plan_update.Settings(mode="off", commit_enabled=True)):
             with self.subTest(settings):
-                self.run(settings=settings)
+                self.run_pass(settings=settings)
                 self.assertEqual((self.commits, self.hub.statuses, self.notifier.notices), ([], [], []))
                 self.assertEqual(store.get(job_id).status, store.APPROVED)
 
@@ -82,24 +82,24 @@ class CommitTests(CommitBase):
         for number, (code, commit) in enumerate(cases, start=1):
             with self.subTest(code=code, number=number):
                 job_id = self.approved_job(deal_id=str(number))
-                self.run(commit=commit)
+                self.run_pass(commit=commit)
                 job = store.get(job_id)
                 self.assertEqual((job.status, job.hold_code), (store.HELD, code))
                 self.assertEqual(self.hub.statuses, [(str(number), "needs_attention", code)])
                 self.assertIn("not applied", self.notifier.notices[0])
-                self.run(commit=commit)                     # held: never retried
+                self.run_pass(commit=commit)                     # held: never retried
         self.assertEqual(len(self.commits), len(cases))
 
     def test_status_write_failure_never_undoes_the_famly_write(self):
         job_id = self.approved_job()
-        self.run(hub=FakeHub(write_error=RuntimeError("hubspot down")))
+        self.run_pass(hub=FakeHub(write_error=RuntimeError("hubspot down")))
         self.assertEqual(store.get(job_id).status, store.DONE)
         self.assertEqual(len(self.commits), 1)
         self.assertTrue(any("Set it by hand" in n for n in self.notifier.notices))
 
     def test_job_without_update_id_is_held_without_committing(self):
         job_id = self.approved_job(update_id=None)
-        self.run()
+        self.run_pass()
         self.assertEqual((store.get(job_id).hold_code, self.commits), ("commit_refused", []))
 
 
@@ -110,24 +110,51 @@ class RealGuardTests(CommitBase):
         job_id = self.approved_job()
         self.save_row(update_store.APPROVED, fingerprint="stale")
         with mock.patch.object(plan_runner, "commit") as famly_write:
-            self.run(commit=plan_update.commit)
+            self.run_pass(commit=plan_update.commit)
         famly_write.assert_not_called()
         self.assertEqual(store.get(job_id).hold_code, "commit_refused")
         self.assertEqual(update_store.get("upd-1").status, update_store.APPROVED)
 
     def test_a_crash_after_the_write_is_recognised_from_the_update_row(self):
         cases = ((update_store.COMMITTED, (store.DONE, None, "applied")),
-                 (update_store.COMMITTING, (store.HELD, "commit_interrupted", "needs_attention")))
+                 (update_store.COMMITTING, (store.HELD, "commit_interrupted", "needs_attention")),
+                 (update_store.NEEDS_ATTENTION, (store.HELD, "read_back_mismatch", "needs_attention")),
+                 (update_store.FAILED, (store.HELD, "commit_failed", "needs_attention")))
         for number, (row_status, expected) in enumerate(cases, start=1):
             with self.subTest(row_status):
                 job_id = self.approved_job(deal_id=str(number), update_id=f"upd-{number}")
                 self.save_row(row_status, fingerprint=plan_update.fingerprint(plans(CHILD).plans),
                               update_id=f"upd-{number}")
                 with mock.patch.object(plan_runner, "commit") as famly_write:
-                    self.run(commit=plan_update.commit)
+                    self.run_pass(commit=plan_update.commit)
                 famly_write.assert_not_called()
                 job = store.get(job_id)
                 self.assertEqual((job.status, job.hold_code, self.hub.statuses[0][1]), expected)
+
+
+    def test_read_back_raising_after_the_write_is_not_reported_as_refused(self):
+        job_id = self.approved_job()
+        self.save_row(update_store.APPROVED, fingerprint=plan_update.fingerprint(plans(CHILD).plans))
+        calls = []
+
+        def reader(child_id):
+            calls.append(child_id)
+            if len(calls) > 1:                              # the read-back after the write
+                raise RuntimeError("famly read failed")
+            return plans(child_id)
+        self.hub, self.notifier = FakeHub(), FakeNotifier()
+        with mock.patch.object(plan_runner, "commit") as famly_write:
+            Worker(self.hub, self.notifier, propose=self.propose, commit=plan_update.commit, settings=LIVE,
+                   plans_reader=reader, catalogue=lambda: CATALOGUE, today=TODAY).run_once()
+        famly_write.assert_called_once()
+        self.assertEqual(store.get(job_id).hold_code, "commit_interrupted")
+        self.assertEqual(self.hub.statuses, [(DEAL, "needs_attention", "commit_interrupted")])
+
+    def test_update_row_not_yet_approved_waits_for_the_next_pass(self):
+        job_id = self.approved_job()
+        self.save_row(update_store.PREVIEWED)
+        self.run_pass(commit=plan_update.commit)
+        self.assertEqual((store.get(job_id).status, self.hub.statuses), (store.APPROVED, []))
 
 
 class WriterTests(unittest.TestCase):
