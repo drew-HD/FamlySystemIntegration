@@ -47,15 +47,39 @@ def result(*nodes):
 class FakeFamly:
     """Plays the plans endpoint: echoes a preview, and on a real write ends the old plan as Famly does."""
 
-    def __init__(self, nodes, *, trims=True, fail_write=False):
+    def __init__(self, nodes, *, trims=True, fail_write=False, fail_put=(), ignore_put=False, move_put=False):
         self.nodes = [copy.deepcopy(n) for n in nodes]
         self.posts, self.trims, self.fail_write = [], trims, fail_write
+        self.puts, self.fail_put, self.ignore_put, self.move_put = [], set(fail_put), ignore_put, move_put
+        self.calls = []                                   # ("post"|"put", preview?, plan id) in order
+
+    def request(self, method, path, params=None, json_body=None):
+        """The plan editor's PUT /v2/plans/{id}: preview echoes the body; a save replaces the plan's parts."""
+        assert method == "PUT"
+        plan_id = path.rsplit("/", 1)[1]
+        preview = (params or {}).get("preview") == "true"
+        self.puts.append((plan_id, preview, copy.deepcopy(json_body)))
+        self.calls.append(("put", preview, plan_id))
+        plan = copy.deepcopy(json_body["plan"])
+        plan["monthlyEstimate"] = 700.0
+        if self.move_put:
+            plan["from"] = "2027-03-01"
+        if preview:
+            return {"plan": plan}
+        if plan_id in self.fail_put:
+            raise RuntimeError("boom")
+        if not self.ignore_put:
+            node = next(n for n in self.nodes if n["id"] == plan_id)
+            node["planParts"] = copy.deepcopy(plan["planParts"])
+            node["version"] += 1
+        return {"plan": plan}
 
     def reader(self, child_id):
         return result(*self.nodes)
 
     def post(self, path, params=None, json_body=None):
         self.posts.append((path, dict(params or {}), copy.deepcopy(json_body)))
+        self.calls.append(("post", params.get("preview") != "false", None))
         plan = copy.deepcopy(json_body["plan"])
         plan["monthlyEstimate"] = 950.0
         if params.get("preview") == "false":
@@ -152,12 +176,13 @@ class DateAndInputErrorTests(StoreCase):
 
     def test_date_errors(self):
         self.assertCode("date_in_past", FakeFamly([plan_node()]), effective_date=TODAY - timedelta(days=1))
-        self.assertCode("date_not_after_plan_start", FakeFamly([plan_node(start="2027-01-04")]))
+        self.assertCode("date_not_after_plan_start", FakeFamly([plan_node(start="2027-01-04")]), sessions=None,
+                        funding=pu.FundingChange(hours=30))
         # `to` is exclusive: a plan ending 2027-01-04 does not cover that day
         self.assertCode("no_plan_in_force", FakeFamly([plan_node(end="2027-01-04")]))
         self.assertCode("several_plans_in_force", FakeFamly([plan_node(), plan_node(NEXT, start="2026-12-01")]))
 
-    def test_new_days_refused_when_a_later_plan_would_keep_the_old_days(self):
+    def test_new_days_refused_when_the_request_leaves_out_a_later_plan(self):
         self.assertCode("later_plan_keeps_old_days",
                         FakeFamly([plan_node(end="2027-02-01"), plan_node(NEXT, start="2027-02-01")]))
 
@@ -284,3 +309,135 @@ class WebTests(StoreCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+LATER, LATER2 = "plan-0003", "plan-0004"
+S_LATE_FULL, S_LATE_MORN = "late-full", "late-morn"
+
+
+def later_request(*plan_ids, **over):
+    later = [pu.LaterDays(pid, [pu.SessionChoice(S_LATE_FULL, "MONDAY"), pu.SessionChoice(S_LATE_MORN, "THURSDAY")])
+             for pid in plan_ids]
+    return {"later": later, **over}
+
+
+def later_result(*nodes):
+    return ChildPlansResult(child_id=CHILD, plans=[parse_plan(n) for n in nodes],
+                            sessions=[SessionRef(id=s) for s in (S_FULL, S_MORN, S_LATE_FULL, S_LATE_MORN)])
+
+
+class LaterFamly(FakeFamly):
+    def reader(self, child_id):
+        return later_result(*self.nodes)
+
+
+def three_plans(**kw):
+    """Plan in force to 2027-04-01, then two later plans (another session set, e.g. turning 3)."""
+    return LaterFamly([plan_node(end="2027-04-01"),
+                       plan_node(LATER, start="2027-04-01", end="2027-09-01"),
+                       plan_node(LATER2, start="2027-09-01", end=None)], **kw)
+
+
+def booked(node):
+    return [(b["sessionId"], b["day"], b["fundable"]) for b in node["planParts"][0]["sessionBookings"]]
+
+
+class LaterPlanTests(StoreCase):
+    def test_propose_previews_every_later_plan_with_its_own_days_and_writes_nothing(self):
+        famly = three_plans()
+        proposal = self.propose(famly, **later_request(LATER, LATER2))
+        self.assertEqual(proposal.new_to, "2027-04-01")            # the new plan still meets the next plan
+        edits = proposal.body["laterEdits"]
+        self.assertEqual([e["planId"] for e in edits], [LATER, LATER2])
+        late = edits[0]["body"]["plan"]
+        self.assertEqual((late["id"], late["from"], late["to"]), (LATER, "2027-04-01", "2027-09-01"))
+        self.assertEqual(booked(late), [(S_LATE_FULL, "MONDAY", None), (S_LATE_MORN, "THURSDAY", None)])
+        self.assertEqual(late["planParts"][0]["totalAdjustments"], [])   # old rounding never carried
+        self.assertEqual(late["planParts"][0]["discounts"], [{"id": "disc-1"}])
+        self.assertEqual([(e["oldEstimate"], e["newEstimate"]) for e in proposal.later], [(800.0, 700.0)] * 2)
+        self.assertEqual([c[:2] for c in famly.calls], [("post", True), ("put", True), ("put", True)])
+        self.assertTrue(any("later plans" in n for n in proposal.notes))
+
+    def test_later_plans_must_match_the_childs_later_plans_exactly(self):
+        for later in ((LATER,), (LATER, LATER2, "plan-other"), (LATER, LATER)):
+            with self.subTest(later=later):
+                with self.assertRaises(pu.PlanUpdateError) as caught:
+                    self.propose(three_plans(), **later_request(*later))
+                self.assertEqual(caught.exception.code, "later_plans_differ")
+        with self.assertRaises(pu.PlanUpdateError) as caught:
+            self.propose(three_plans(), sessions=None, funding=pu.FundingChange(hours=30), **later_request(LATER))
+        self.assertEqual(caught.exception.code, "later_without_days")
+
+    def test_unknown_session_on_a_later_plan_is_a_hard_error(self):
+        bad = [pu.LaterDays(LATER, [pu.SessionChoice("nope", "MONDAY")]), pu.LaterDays(LATER2, [])]
+        with self.assertRaises(pu.PlanUpdateError) as caught:
+            self.propose(three_plans(), later=bad)
+        self.assertEqual(caught.exception.code, "unknown_session")
+
+    def test_a_preview_that_moves_a_later_plan_stops_the_proposal(self):
+        famly = three_plans(move_put=True)
+        with self.assertRaises(pu.PlanUpdateError) as caught:
+            self.propose(famly, **later_request(LATER, LATER2))
+        self.assertEqual(caught.exception.code, "later_plan_preview")
+        self.assertFalse([p for p in famly.puts if not p[1]])     # nothing saved
+
+    def test_commit_creates_then_saves_each_later_plan_in_order_and_reads_back(self):
+        famly = three_plans()
+        proposal = self.approved(famly, **later_request(LATER, LATER2))
+        famly.calls.clear()
+        outcome = self.commit(famly, proposal.update_id)
+        self.assertEqual(outcome.status, store.COMMITTED, outcome.detail)
+        self.assertEqual(famly.calls, [("post", True, None), ("post", False, None),
+                                       ("put", True, LATER), ("put", False, LATER),
+                                       ("put", True, LATER2), ("put", False, LATER2)])
+        nodes = {n["id"]: n for n in famly.nodes}
+        self.assertEqual(booked(nodes[LATER])[0][:2], (S_LATE_FULL, "MONDAY"))
+        self.assertEqual(nodes[OLD]["to"], "2027-01-04")
+        with self.assertRaises(pu.PlanUpdateRefused):           # committed: never sent twice
+            self.commit(famly, proposal.update_id)
+
+    def test_first_later_failure_stops_the_rest_and_needs_attention(self):
+        famly = three_plans(fail_put={LATER})
+        proposal = self.approved(famly, **later_request(LATER, LATER2))
+        outcome = self.commit(famly, proposal.update_id)
+        self.assertEqual((outcome.status, outcome.detail), (store.NEEDS_ATTENTION, "later_plan_failed"))
+        self.assertFalse([p for p in famly.puts if p[0] == LATER2 and not p[1]])   # LATER2 never saved
+        self.assertEqual(store.get(proposal.update_id).status, store.NEEDS_ATTENTION)
+
+    def test_later_plan_that_does_not_read_back_needs_attention(self):
+        famly = three_plans(ignore_put=True)
+        proposal = self.approved(famly, **later_request(LATER, LATER2))
+        outcome = self.commit(famly, proposal.update_id)
+        self.assertEqual((outcome.status, outcome.detail), (store.NEEDS_ATTENTION, "later_plan_not_set"))
+        self.assertEqual(len([p for p in famly.puts if not p[1]]), 1)
+
+    def test_plans_changed_since_the_preview_refuses_and_sends_nothing(self):
+        famly = three_plans()
+        proposal = self.approved(famly, **later_request(LATER, LATER2))
+        famly.nodes[2]["version"] += 1
+        famly.calls.clear()
+        with self.assertRaises(pu.PlanUpdateRefused):
+            self.commit(famly, proposal.update_id)
+        self.assertEqual(famly.calls, [])
+
+    def test_change_on_a_future_plans_start_edits_it_in_place_without_a_new_plan(self):
+        famly = three_plans()
+        request_days = [pu.SessionChoice(S_LATE_FULL, "TUESDAY")]
+        proposal = self.approved(famly, effective_date=date(2027, 4, 1), sessions=request_days,
+                                 later=[pu.LaterDays(LATER2, request_days)])
+        self.assertIsNone(proposal.body["plan"])
+        self.assertIsNone(proposal.new_to)
+        self.assertEqual([e["planId"] for e in proposal.body["laterEdits"]], [LATER, LATER2])
+        self.assertEqual((proposal.old_plan_id, proposal.new_estimate), (LATER, 700.0))
+        famly.calls.clear()
+        outcome = self.commit(famly, proposal.update_id)
+        self.assertEqual(outcome.status, store.COMMITTED, outcome.detail)
+        self.assertFalse([c for c in famly.calls if c[0] == "post"])     # nothing created
+        self.assertEqual({n["id"]: n["to"] for n in famly.nodes}[OLD], "2027-04-01")   # untouched
+
+    def test_change_on_the_start_of_the_plan_in_force_today_is_refused(self):
+        famly = LaterFamly([plan_node(start="2026-12-01")])
+        with self.assertRaises(pu.PlanUpdateError) as caught:
+            pu.propose(request(effective_date=TODAY), settings=LIVE, reader=famly.reader, client=famly, today=TODAY)
+        self.assertEqual(caught.exception.code, "later_plan_refused")
+        self.assertEqual(famly.calls, [])

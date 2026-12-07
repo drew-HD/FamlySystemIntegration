@@ -12,7 +12,8 @@
 
 Change of hours becomes a `plan_update.UpdateRequest`: the plan in force on the change date is read from Famly
 (read-only), the ONE session-catalogue node (institution + funded branch/variant) holding all of its sessions is
-found, and each new day's slot is mapped through that same node. Nothing is guessed: any doubt is a hard error.
+found, and each new day's slot is mapped through that same node. Every plan that starts after the change date gets
+the new days too, mapped through ITS OWN node (Drew 2026-12-07). Nothing is guessed: any doubt is a hard error.
 The two end-date groups are checked and summarised only (plan_update cannot extend a plan yet). A new end date may
 be earlier than the current one (Drew 2026-12-03): shown as shortened; the same date = nothing to change.
 
@@ -72,6 +73,9 @@ class ChangeSet:
                 "child_id": self.request.child_id,
                 "effective_date": self.request.effective_date.isoformat(),
                 "sessions": [{"session_id": s.session_id, "day": s.day} for s in self.request.sessions or []],
+                "later": [{"plan_id": item.plan_id,
+                           "sessions": [{"session_id": c.session_id, "day": c.day} for c in item.sessions]}
+                          for item in self.request.later or []],
             }
         return out
 
@@ -167,24 +171,41 @@ def change_of_hours(deal: dict, child_id: str | None, today: date, plans_reader:
     if change.errors:
         return change
     try:
-        plan, _ = plan_update.select_plans(plans_reader(child_id).plans, start)
-        current = {str(b.session_id) for b in _booked(plan) if b.session_id}
-        if not current:
-            raise plan_update.PlanUpdateError("plan_without_sessions", f"plan {plan.id} books no session")
-        label, node = node_for_sessions(catalogue(), current)
-        sessions = []
-        for day, slot in slots.items():
-            if slot is None:
-                continue
-            session_id = _s(node.get(slot))
-            if not session_id:
-                raise plan_update.PlanUpdateError("slot_not_in_catalogue", f"{label} has no {slot}")
-            sessions.append(plan_update.SessionChoice(session_id, day))
+        plans = plans_reader(child_id).plans
+        plan, _ = plan_update.select_plans(plans, start)
+        cat = catalogue()
+        label, sessions = _map_days(plan, slots, cat)
+        later_plans = sorted((p for p in plans if plan_update._day(p.from_) > start),
+                             key=lambda p: plan_update._day(p.from_))
+        later = []
+        for other in later_plans:
+            other_label, other_sessions = _map_days(other, slots, cat)
+            later.append(plan_update.LaterDays(str(other.id), other_sessions))
+            change.data.setdefault("later_plans", []).append(
+                {"plan_id": str(other.id), "from": str(other.from_ or "")[:10], "catalogue_node": other_label})
     except plan_update.PlanUpdateError as exc:
         return change.fail(exc.code)
     change.data.update(plan_in_force=str(plan.id), catalogue_node=label)
-    change.request = plan_update.UpdateRequest(child_id, start, sessions=sessions)
+    change.request = plan_update.UpdateRequest(child_id, start, sessions=sessions, later=later)
     return change
+
+
+def _map_days(plan, slots: dict, catalogue: dict) -> tuple[str, list]:
+    """(catalogue node label, [SessionChoice]): the new days mapped through the ONE catalogue node holding all of
+    `plan`'s current sessions (each plan its own node: a later plan may be another funding variant)."""
+    current = {str(b.session_id) for b in _booked(plan) if b.session_id}
+    if not current:
+        raise plan_update.PlanUpdateError("plan_without_sessions", f"plan {plan.id} books no session")
+    label, node = node_for_sessions(catalogue, current)
+    sessions = []
+    for day, slot in slots.items():
+        if slot is None:
+            continue
+        session_id = _s(node.get(slot))
+        if not session_id:
+            raise plan_update.PlanUpdateError("slot_not_in_catalogue", f"{label} has no {slot}")
+        sessions.append(plan_update.SessionChoice(session_id, day))
+    return label, sessions
 
 
 def end_date_change(kind: str, deal: dict, flag: str, new_prop: str, current_prop: str, approval_prop: str,

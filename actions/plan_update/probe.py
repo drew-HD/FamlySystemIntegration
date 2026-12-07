@@ -2,6 +2,9 @@
 isTestChild true), to confirm live that moving a future plan's start also moves the previous plan's end.
 
     list        the child's plans (ids and dates only). Read-only.
+    set-days    give one FUTURE plan new weekly days (--plan-id, --days MONDAY,WEDNESDAY: the plan's first booked
+                session on each day). Without --confirm only Famly's preview is sent; with --confirm it is saved
+                once and read back (the plan books exactly those days, dates unchanged).
     move-start  move one FUTURE plan's start (--plan-id, --new-from). Without --confirm only Famly's preview is
                 sent; with --confirm the plan is saved once, read back, and the join checked: the plan before it
                 must now end on the new start (`to` exclusive).
@@ -33,7 +36,7 @@ def _plans(reader, child_id: str) -> list:
 
 
 def run(site: str, step: str, *, rest, plan_id: str | None = None, new_from: date | None = None,
-        new_to: date | None = None, after: date | None = None, confirm: bool = False, today: date | None = None, out: Callable[[str], None] = print,
+        new_to: date | None = None, after: date | None = None, confirm: bool = False, days: list | None = None, today: date | None = None, out: Callable[[str], None] = print,
         reader=None, store_path=None, reports_dir: Path | None = None) -> dict:
     today = today or date.today()
     children = verify_test_children(rest, load_test_children(store_path))
@@ -87,6 +90,31 @@ def run(site: str, step: str, *, rest, plan_id: str | None = None, new_from: dat
             ok = any(p.id == plan_id and _span(p)[1] == new_to.isoformat() for p in after_plans)
             result["planEndsOnNewTo"] = ok
             out(f"check: plan ends on {new_to} = {ok}")
+        else:
+            out("preview only (no --confirm): nothing was saved")
+    elif step == "set-days":
+        if not plan_id or not days:
+            raise ProbeRefused("set-days needs --plan-id and --days")
+        target = next((p for p in before if p.id == plan_id), None)
+        if target is None:
+            raise ProbeRefused("that plan is not one of this test child's plans")
+        booked = [b for part in (target.raw or {}).get("planParts") or [] for b in part.get("sessionBookings") or []]
+        if not booked:
+            raise ProbeRefused("the plan books no session")
+        session_id = booked[0].get("sessionId")
+        edit.check_days(target, today, before)
+        body = edit.build_edit_body(target, sessions=[(session_id, day) for day in days])
+        edit.set_plan_days(edit.PlanEditRest(rest), body, confirm=confirm)
+        out(f"preview: {plan_id} books {', '.join(days)} (dates unchanged)")
+        result["saved"] = bool(confirm)
+        if confirm:
+            after_plans = _plans(reader, child_id)
+            rows += [("after", p.id, *_span(p)) for p in after_plans]
+            now = next((p for p in after_plans if p.id == plan_id), None)
+            ok = now is not None and edit.booked_days(now.raw) == edit.booked_days(body["plan"]) \
+                and _span(now) == _span(target)
+            result["planBooksNewDays"] = ok
+            out(f"check: plan books exactly the new days, dates unchanged = {ok}")
         else:
             out("preview only (no --confirm): nothing was saved")
     elif step == "delete-after":

@@ -6,7 +6,11 @@ that has ended), and `delete_plans_after` deletes the plans that start after a n
 /v2/plans/{id}`, the call delete_plans proved; each plan backed up to var/plan-backups first, CanDeletePlan
 required, one request each, never retried). Only the leave date change (actions/plan_change/leave.py) uses them.
 
-The one edit used so far is moving a future plan's START (`from`). Famly then moves the previous plan's `to`
+CHANGE OF HOURS (Drew 2026-12-07): `set_plan_days` gives a FUTURE plan new weekly days (one plan part only; the
+part's rounding adjustments are dropped), previewed with the same body first; plan_update.runner uses it for every
+plan that starts on or after a change of hours date.
+
+The first edit was moving a future plan's START (`from`). Famly then moves the previous plan's `to`
 itself (Drew, 2026-12-01), so extending or shortening the plan before it needs no other write and nothing is
 ever deleted.
 
@@ -42,9 +46,11 @@ def _as_date(value: Any) -> date | None:
     return date.fromisoformat(text) if text else None
 
 
-def build_edit_body(plan, *, new_from: date | None = None, new_to: date | None = None) -> dict:
+def build_edit_body(plan, *, new_from: date | None = None, new_to: date | None = None,
+                    sessions: list | None = None) -> dict:
     """`{"plan": {...}}` for saving `plan` (as the list call returned it, `plan.raw`) with only `from` and/or `to`
-    (exclusive) changed.
+    (exclusive) changed, or with `sessions` ([(session_id, day)]) as the one plan part's new weekly bookings
+    (`fundable` kept per session as read; the part's rounding adjustments dropped, they were for the old totals).
     Every other field is copied as read; nothing is guessed (a missing id raises)."""
     raw = plan.raw if isinstance(getattr(plan, "raw", None), dict) else {}
     for key in ("id", "childId"):
@@ -57,6 +63,16 @@ def build_edit_body(plan, *, new_from: date | None = None, new_to: date | None =
         mapped = [part_body(p) for p in parts if isinstance(p, dict)]
     except ValueError as exc:
         raise EditRefused(str(exc)) from None
+    if sessions is not None:
+        if len(mapped) != 1:
+            raise EditRefused(f"the plan has {len(mapped)} plan parts; new days need exactly one")
+        if not sessions:
+            raise EditRefused("the new days list is empty")
+        part = mapped[0]
+        fundable = {b.get("sessionId"): b.get("fundable") for b in part["sessionBookings"]}
+        part["sessionBookings"] = [{"sessionId": sid, "fundable": fundable.get(sid), "day": day,
+                                    "start": None, "end": None} for sid, day in sessions]
+        part["totalAdjustments"] = []
     body = {
         "id": raw["id"],
         "childId": raw["childId"],
@@ -152,6 +168,53 @@ def move_plan_start(editor: PlanEditRest, plan, new_from: date, *, today: date, 
     editor.save(plan_id, body)
     out["saved"] = True
     return out
+
+
+# --------------------------------------------------------------------------- change of hours: new days
+def booked_days(plan_node: dict) -> set[tuple[str, str]]:
+    """{(session_id, day)} booked in a plan's parts (a raw plan node, as listed or as previewed)."""
+    return {(b.get("sessionId"), b.get("day")) for part in (plan_node or {}).get("planParts") or []
+            for b in part.get("sessionBookings") or []}
+
+
+def check_days(plan, today: date, plans: list) -> None:
+    """Guards for giving `plan` new days: it is one of the child's plans and starts AFTER today (never the plan in
+    force or a past plan). Raises EditRefused."""
+    start = _as_date(getattr(plan, "from_", None) or (plan.raw or {}).get("from"))
+    if start is None:
+        raise EditRefused("the plan has no start date")
+    if start <= today:
+        raise EditRefused("only a plan that starts after today can be given new days")
+    if not any(getattr(p, "id", None) == getattr(plan, "id", None) for p in plans):
+        raise EditRefused("the plan is not one of the child's plans")
+
+
+def preview_days(editor: PlanEditRest, body: dict) -> dict:
+    """Famly's preview of a new-days body; the previewed plan node. Raises EditRefused when the preview moves the
+    plan's dates or books other days than asked."""
+    plan = body["plan"]
+    preview = editor.preview(plan["id"], body)
+    node = (preview or {}).get("plan") if isinstance(preview, dict) else None
+    if not isinstance(node, dict):
+        raise EditRefused("Famly's preview returned no plan")
+    p_from, p_to = str(node.get("from") or "")[:10], str(node.get("to") or "")[:10] or None
+    if p_from != str(plan["from"])[:10] or p_to != (str(plan["to"] or "")[:10] or None):
+        raise EditRefused(f"the preview came back with other dates ({p_from}..{p_to or 'open'})")
+    if booked_days(node) != booked_days(plan):
+        raise EditRefused("the preview books other days than asked")
+    return node
+
+
+def set_plan_days(editor: PlanEditRest, body: dict, *, confirm: bool) -> dict:
+    """Save a stored new-days body (built by build_edit_body(sessions=...) and approved): previews it again with
+    the same body, then saves once with confirm=True; never retried. Returns the previewed plan node. Callers gate
+    on PLAN_UPDATE_MODE=live, COMMIT_ENABLED and an approval, and read back."""
+    node = preview_days(editor, body)
+    if confirm is not True:
+        return node
+    logger.info("PLAN EDIT saving plan_id=%s new days", body["plan"]["id"])
+    editor.save(body["plan"]["id"], body)
+    return node
 
 
 # --------------------------------------------------------------------------- leave dates: end and delete

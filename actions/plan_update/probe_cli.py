@@ -6,16 +6,18 @@ from datetime import date
 
 NAME = "plan-update-probe"
 HELP = ("TEST children only: list a test child's plans, move a FUTURE plan's start (move-start), set a plan's "
-        "end (set-end) or delete the plans after a date (delete-after); preview or list only unless --confirm")
+        "end (set-end), give a FUTURE plan new days (set-days) or delete the plans after a date (delete-after); "
+        "preview or list only unless --confirm")
 
 
 def add_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--site", required=True, choices=("HDCITY", "HDCW", "HDWEST"))
-    parser.add_argument("--step", required=True, choices=("list", "move-start", "set-end", "delete-after"))
+    parser.add_argument("--step", required=True, choices=("list", "move-start", "set-end", "set-days", "delete-after"))
     parser.add_argument("--plan-id")
     parser.add_argument("--new-from", type=date.fromisoformat, help="YYYY-MM-DD")
     parser.add_argument("--new-to", type=date.fromisoformat, help="YYYY-MM-DD, Famly's exclusive end (set-end)")
     parser.add_argument("--after", type=date.fromisoformat, help="YYYY-MM-DD: delete plans starting after it")
+    parser.add_argument("--days", help="set-days: MONDAY,WEDNESDAY (the plan's first booked session on each day)")
     parser.add_argument("--confirm", action="store_true", help="Save the edit (otherwise preview only)")
 
 
@@ -28,7 +30,8 @@ def handle(args: argparse.Namespace):
 
     try:
         return probe.run(args.site, args.step, rest=RestClient(), plan_id=args.plan_id, new_from=args.new_from,
-                         new_to=args.new_to, after=args.after, confirm=args.confirm)
+                         new_to=args.new_to, after=args.after, confirm=args.confirm,
+                         days=[d.strip().upper() for d in (args.days or "").split(",") if d.strip()] or None)
     except (ProbeRefused, editor.EditRefused) as exc:
         print(f"refused: {exc}", file=sys.stderr)
         raise SystemExit(3) from None

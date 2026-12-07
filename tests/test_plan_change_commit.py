@@ -90,6 +90,15 @@ class CommitTests(CommitBase):
                 self.run_pass(commit=commit)                     # held: never retried
         self.assertEqual(len(self.commits), len(cases))
 
+    def test_a_later_plan_code_reaches_the_hold_and_the_deal(self):
+        job_id = self.approved_job()
+        self.run_pass(commit=self.fake_commit(plan_update.CommitOutcome(update_store.NEEDS_ATTENTION,
+                                                                        detail="later_plan_not_set")))
+        job = store.get(job_id)
+        self.assertEqual((job.status, job.hold_code), (store.HELD, "later_plan_not_set"))
+        self.assertEqual(self.hub.statuses, [(DEAL, "needs_attention", "later_plan_not_set")])
+        self.assertIn("NOT changed", self.notifier.notices[0])
+
     def test_status_write_failure_never_undoes_the_famly_write(self):
         job_id = self.approved_job()
         self.run_pass(hub=FakeHub(write_error=RuntimeError("hubspot down")))
