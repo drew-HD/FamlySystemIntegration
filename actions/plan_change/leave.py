@@ -245,6 +245,20 @@ def commit(update_id: str, *, confirm: bool, settings=None, rest=None, gql=None,
         raise refused("the child's dates could not be read") from None
     if start is None or start.isoformat() != body["startDate"]:
         raise refused("the child's start date changed since the preview; preview again")
+    # Every plan guard runs again HERE, before the claim and the first write, so a plan that ended or lost
+    # CanDeletePlan since the preview never leaves the leave date written with the plan steps refused.
+    doomed_ids = set(body.get("deleteIds") or [])
+    new_to = date.fromisoformat(body["newTo"])
+    try:
+        if {str(p.id) for p in edit.check_delete(plans, leave, today)} != doomed_ids:
+            raise refused("the plans after the leave date changed since the preview; preview again")
+        if body.get("editNeeded"):
+            target = next((p for p in plans if str(p.id) == body["planId"]), None)
+            if target is None:
+                raise refused("the plan to change is gone; preview again")
+            edit.check_end(target, new_to, today, [p for p in plans if str(p.id) not in doomed_ids])
+    except edit.EditRefused as exc:
+        raise refused(f"a plan guard failed since the preview ({exc}); preview again") from None
     if not store.claim_for_commit(update_id):
         raise refused("another commit claimed this update")
     if gql is None:
@@ -269,8 +283,6 @@ def commit(update_id: str, *, confirm: bool, settings=None, rest=None, gql=None,
         return _finish(update_id, child_id, "active_dates_not_set")
 
     # 2. the plan's end (to = leave + 1, exclusive)
-    new_to = date.fromisoformat(body["newTo"])
-    doomed_ids = set(body.get("deleteIds") or [])
     if body.get("editNeeded"):
         target = next((p for p in plans if str(p.id) == body["planId"]), None)
         if target is None:

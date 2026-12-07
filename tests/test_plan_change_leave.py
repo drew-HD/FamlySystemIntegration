@@ -273,6 +273,29 @@ class CommitTests(Base):
         self.assertEqual(rest.writes(), [])
         self.assertEqual(update_store.get(p.update_id).status, update_store.APPROVED)
 
+    def test_plan_guards_rerun_before_the_claim_and_any_write(self):
+        # (a) extend case: the plan has ended by the commit day
+        rest = FakeRest([plan("plan-now-0001", "2026-09-01", "2027-02-01")])
+        p = self.approved(rest, when=date(2027, 3, 31))
+        with self.assertRaises(plan_update.PlanUpdateRefused):
+            self.commit(rest, p.update_id, today=date(2027, 2, 1))
+        # (b) a later plan lost CanDeletePlan (the fingerprint does not see behaviors)
+        rest2 = FakeRest(standard())
+        p2 = self.approved(rest2)
+        rest2.plans[1] = plan("plan-next-001", "2027-09-01", "2028-01-01", behaviors=[{"id": "CanSavePlan"}])
+        gql = FakeGql(rest2)
+        with self.assertRaises(plan_update.PlanUpdateRefused):
+            self.commit(rest2, p2.update_id, gql)
+        for r, pid in ((rest, p.update_id), (rest2, p2.update_id)):
+            self.assertEqual(r.writes(), [])
+            self.assertEqual(update_store.get(pid).status, update_store.APPROVED)
+        self.assertEqual(gql.calls, [])
+
+    def test_extend_is_said_in_slack(self):
+        from actions.plan_change import messages
+        p = self.propose(FakeRest([plan("plan-now-0001", "2026-09-01", "2027-02-01")]))
+        self.assertIn("EXTENDED", messages.leave_gate_text("Alice", DEAL, p))
+
     def test_plan_update_commit_refuses_a_leave_row(self):
         rest = FakeRest(standard())
         p = self.approved(rest)

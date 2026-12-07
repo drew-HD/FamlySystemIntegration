@@ -100,6 +100,9 @@ def leave_gate_text(name: str, deal_id: str, proposal) -> str:
         old = fmt_date(proposal.old_to) if proposal.old_to else "open"
         lines.append(f"Plan `{proposal.plan_id}` end: {old} now, {fmt_date(proposal.new_to)} after "
                      "(Famly's end date, the first day not covered)")
+        if "extended" in proposal.notes:
+            lines.append("⚠️ The leave date is after this plan's end: the plan is EXTENDED to cover the days up to "
+                         "the leave date (they will be billed).")
     if proposal.delete_ids:
         lines.append(f"Plans DELETED (they start after the leave date): {', '.join(proposal.delete_ids)}")
     lines.append("Approve to write the leave date to Famly, change the plan end and delete the later plans.")

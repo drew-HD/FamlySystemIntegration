@@ -95,7 +95,7 @@ def run(site: str, step: str, *, rest, plan_id: str | None = None, new_from: dat
         doomed = edit.check_delete(before, after, today)
         out("to delete: " + (", ".join(str(p.id) for p in doomed) or "none"))
         sent = edit.delete_plans_after(edit.PlanDeleteRest(rest), before, after, today=today, confirm=confirm,
-                                       backup_dir=Path("var") / "plan-backups")
+                                       backup_dir=Path(__file__).resolve().parents[2] / "var" / "plan-backups")
         result["deleted"] = sent
         if sent:
             left = {p.id for p in _plans(reader, child_id)}
