@@ -127,8 +127,9 @@ class WorkerTests(Base):
                          [("nf-day", "MONDAY"), ("nf-am", "TUESDAY")])
         text, job_id, nonce = self.notifier.gates[0]
         self.assertEqual((job_id, nonce), (job.id, job.approval_nonce))
-        for part in ("Alice Smith", "04/01/2027", "Mon Full day, Tue Morning, Wed none", "£1,200.00", "£1,500.50",
-                     "rounding adjustments"):
+        for part in ("Alice Smith", "*From 04/01/2027 (no end date)*", "- Monday: Morning -> Full Day",
+                     "- Tuesday: None -> Morning", "- Wednesday: None -> None",
+                     "Monthly estimate: £1,200.00 -> £1,500.50", "rounding adjustments"):
             self.assertIn(part, text)
 
     def test_later_plans_are_sent_to_propose_and_listed_in_the_approval(self):
@@ -152,18 +153,26 @@ class WorkerTests(Base):
         self.assertEqual([(i.plan_id, [(c.session_id, c.day) for c in i.sessions]) for i in self.proposed[0].later],
                          [("p2", [("nf-day", "MONDAY"), ("nf-am", "TUESDAY")])])
         text = self.notifier.gates[0][0]
-        for part in ("Later plan `p2`", "01/04/2027", "£900.00", "£1,100.00", "every later plan included"):
+        for part in ("*From 04/01/2027 to 31/03/2027*", "*Later period: From 01/04/2027 (no end date)*",
+                     "- Friday: Afternoon -> None", "Monthly estimate: £900.00 -> £1,100.00",
+                     "every later period included"):
             self.assertIn(part, text)
+        first, later = text.split("Later period")
+        self.assertIn("- Monday: Morning -> Full Day", first)
+        self.assertIn("- Monday: None -> Full Day", later)
 
     def test_in_place_change_is_described_in_the_approval(self):
         from actions.plan_change import messages
-        change = SimpleNamespace(data={"start_date": "2027-04-01", "days": {"MONDAY": "full_day"}})
+        change = SimpleNamespace(data={"start_date": "2027-04-01", "days": {"MONDAY": "full_day"},
+                                       "old_days": {"MONDAY": "morning+afternoon"}})
         proposal = plan_update.Proposal("u", CHILD, "2027-04-01", None, "p2", 900.0, 1100.0, {},
                                         later=[{"planId": "p2", "from": "2027-04-01", "to": None,
                                                 "oldEstimate": 900.0, "newEstimate": 1100.0}])
         text = messages.gate_text("Alice Smith", DEAL, change, proposal)
-        self.assertIn("(`p2`) is changed in place", text)
-        self.assertNotIn("Later plan", text)
+        self.assertIn("*From 01/04/2027 (no end date)*", text)
+        self.assertIn("- Monday: Morning + Afternoon -> Full Day", text)
+        self.assertIn("Monthly estimate: £900.00 -> £1,100.00", text)
+        self.assertNotIn("Later period", text)
 
     def test_holds_post_a_notice_and_never_preview(self):
         cases = [

@@ -72,6 +72,7 @@ class FakeFamly:
             node = next(n for n in self.nodes if n["id"] == plan_id)
             node["planParts"] = copy.deepcopy(plan["planParts"])
             node["version"] += 1
+            node["id"] = plan["id"] = plan_id + "-saved"     # Famly gives a saved plan a new id (live, 2026-12-07)
         return {"plan": plan}
 
     def reader(self, child_id):
@@ -391,7 +392,8 @@ class LaterPlanTests(StoreCase):
                                        ("put", True, LATER), ("put", False, LATER),
                                        ("put", True, LATER2), ("put", False, LATER2)])
         nodes = {n["id"]: n for n in famly.nodes}
-        self.assertEqual(booked(nodes[LATER])[0][:2], (S_LATE_FULL, "MONDAY"))
+        self.assertNotIn(LATER, nodes)                            # the saved plan has a new id
+        self.assertEqual(booked(nodes[LATER + "-saved"])[0][:2], (S_LATE_FULL, "MONDAY"))
         self.assertEqual(nodes[OLD]["to"], "2027-01-04")
         with self.assertRaises(pu.PlanUpdateRefused):           # committed: never sent twice
             self.commit(famly, proposal.update_id)

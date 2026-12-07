@@ -274,8 +274,9 @@ def commit(update_id: str, *, confirm: bool, settings=None, rest=None, gql=None,
             plans = reader(child_id).plans
         except Exception:  # noqa: BLE001
             return _finish(update_id, child_id, "plan_end_unreadable")
-        after = next((p for p in plans if str(p.id) == body["planId"]), None)
-        if after is None or _day(after.to) != new_to:
+        # Found by its dates, not its id: Famly gives the saved plan a new id.
+        after = edit.plan_on_span(plans, target.from_, new_to)
+        if after is None:
             return _finish(update_id, child_id, "plan_end_not_set")
 
     # 3. the plans after the leave date, deleted (latest first, each backed up first)

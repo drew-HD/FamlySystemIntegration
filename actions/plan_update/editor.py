@@ -6,6 +6,9 @@ that has ended), and `delete_plans_after` deletes the plans that start after a n
 /v2/plans/{id}`, the call delete_plans proved; each plan backed up to var/plan-backups first, CanDeletePlan
 required, one request each, never retried). Only the leave date change (actions/plan_change/leave.py) uses them.
 
+FAMLY GIVES A SAVED PLAN A NEW ID (live, 2026-12-07): the old id is gone after a save, so every read-back finds
+the edited plan by its dates (`plan_on_span`), never by the id it had.
+
 CHANGE OF HOURS (Drew 2026-12-07): `set_plan_days` gives a FUTURE plan new weekly days (one plan part only; the
 part's rounding adjustments are dropped), previewed with the same body first; plan_update.runner uses it for every
 plan that starts on or after a change of hours date.
@@ -175,6 +178,14 @@ def booked_days(plan_node: dict) -> set[tuple[str, str]]:
     """{(session_id, day)} booked in a plan's parts (a raw plan node, as listed or as previewed)."""
     return {(b.get("sessionId"), b.get("day")) for part in (plan_node or {}).get("planParts") or []
             for b in part.get("sessionBookings") or []}
+
+
+def plan_on_span(plans: list, start, end) -> Any:
+    """The one plan running from `start` to `end` (exclusive; None = open), else None. A SAVED edit is found this
+    way, never by its id: Famly gives a plan a new id when its save is accepted (live, 2026-12-07)."""
+    want = (str(start or "")[:10], str(end or "")[:10] or None)
+    found = [p for p in plans if (str(p.from_ or "")[:10], str(p.to or "")[:10] or None) == want]
+    return found[0] if len(found) == 1 else None
 
 
 def check_days(plan, today: date, plans: list) -> None:

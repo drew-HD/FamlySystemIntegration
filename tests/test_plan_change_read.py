@@ -132,8 +132,11 @@ class ChangeOfHoursTests(unittest.TestCase):
         self.assertEqual(coh["request"]["later"], [{"plan_id": "later", "sessions": [
             {"session_id": "f-day", "day": "MONDAY"}, {"session_id": "f-am", "day": "TUESDAY"},
             {"session_id": "f-pm", "day": "THURSDAY"}]}])
-        self.assertEqual(coh["data"]["later_plans"],
-                         [{"plan_id": "later", "from": "2027-04-01", "catalogue_node": "HDCITY/funded/neither"}])
+        self.assertEqual(coh["data"]["later_plans"], [{
+            "plan_id": "later", "from": "2027-04-01", "catalogue_node": "HDCITY/funded/neither",
+            "old_days": {"MONDAY": "morning", "TUESDAY": "none", "WEDNESDAY": "none", "THURSDAY": "none",
+                         "FRIDAY": "none"}}])
+        self.assertEqual(coh["data"]["old_days"]["MONDAY"], "morning")
 
     def test_a_later_plan_that_cannot_be_mapped_is_a_hard_error(self):
         now = plan(("nf-am", "MONDAY"), to="2027-04-01", pid="now")

@@ -174,29 +174,37 @@ def change_of_hours(deal: dict, child_id: str | None, today: date, plans_reader:
         plans = plans_reader(child_id).plans
         plan, _ = plan_update.select_plans(plans, start)
         cat = catalogue()
-        label, sessions = _map_days(plan, slots, cat)
+        label, sessions, old_days = _map_days(plan, slots, cat)
         later_plans = sorted((p for p in plans if plan_update._day(p.from_) > start),
                              key=lambda p: plan_update._day(p.from_))
         later = []
         for other in later_plans:
-            other_label, other_sessions = _map_days(other, slots, cat)
+            other_label, other_sessions, other_old = _map_days(other, slots, cat)
             later.append(plan_update.LaterDays(str(other.id), other_sessions))
             change.data.setdefault("later_plans", []).append(
-                {"plan_id": str(other.id), "from": str(other.from_ or "")[:10], "catalogue_node": other_label})
+                {"plan_id": str(other.id), "from": str(other.from_ or "")[:10], "catalogue_node": other_label,
+                 "old_days": other_old})
     except plan_update.PlanUpdateError as exc:
         return change.fail(exc.code)
-    change.data.update(plan_in_force=str(plan.id), catalogue_node=label)
+    change.data.update(plan_in_force=str(plan.id), catalogue_node=label, old_days=old_days)
     change.request = plan_update.UpdateRequest(child_id, start, sessions=sessions, later=later)
     return change
 
 
-def _map_days(plan, slots: dict, catalogue: dict) -> tuple[str, list]:
-    """(catalogue node label, [SessionChoice]): the new days mapped through the ONE catalogue node holding all of
-    `plan`'s current sessions (each plan its own node: a later plan may be another funding variant)."""
-    current = {str(b.session_id) for b in _booked(plan) if b.session_id}
+def _map_days(plan, slots: dict, catalogue: dict) -> tuple[str, list, dict]:
+    """(catalogue node label, [SessionChoice], old days): the new days mapped through the ONE catalogue node holding
+    all of `plan`'s current sessions (each plan its own node: a later plan may be another funding variant). Old days:
+    {weekday: slot, "slot+slot" when a day books two, or "none"} as the plan books them now (for the approval)."""
+    booked = [b for b in _booked(plan) if b.session_id]
+    current = {str(b.session_id) for b in booked}
     if not current:
         raise plan_update.PlanUpdateError("plan_without_sessions", f"plan {plan.id} books no session")
     label, node = node_for_sessions(catalogue, current)
+    slot_of = {_s(sid): slot for slot, sid in node.items() if _s(sid)}
+    old_days = {}
+    for _, day in WEEKDAYS:
+        names = sorted({slot_of.get(str(b.session_id), "unknown") for b in booked if (b.day or "").upper() == day})
+        old_days[day] = "+".join(names) or "none"
     sessions = []
     for day, slot in slots.items():
         if slot is None:
@@ -205,7 +213,7 @@ def _map_days(plan, slots: dict, catalogue: dict) -> tuple[str, list]:
         if not session_id:
             raise plan_update.PlanUpdateError("slot_not_in_catalogue", f"{label} has no {slot}")
         sessions.append(plan_update.SessionChoice(session_id, day))
-    return label, sessions
+    return label, sessions, old_days
 
 
 def end_date_change(kind: str, deal: dict, flag: str, new_prop: str, current_prop: str, approval_prop: str,
