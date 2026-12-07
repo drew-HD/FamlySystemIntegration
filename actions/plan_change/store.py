@@ -4,7 +4,7 @@ Rows hold ids, codes and statuses only: never a name, email or date of birth.
 
 plan_change_jobs
     id, deal_id, kind, status, hold_code, update_id, approval_nonce, slack_ref, source, created_at, updated_at
-    kind: change_of_hours | funding_reconfirmation | advanced_fee_extension
+    kind: change_of_hours | funding_reconfirmation | advanced_fee_extension | leave_date
     status: waiting | awaiting_approval | approved | done | held | rejected
       waiting            queued; the worker reads the deal and previews the change
       awaiting_approval  the Slack approval is posted (update_id = the plan_update row that was previewed)

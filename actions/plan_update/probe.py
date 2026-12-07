@@ -33,7 +33,7 @@ def _plans(reader, child_id: str) -> list:
 
 
 def run(site: str, step: str, *, rest, plan_id: str | None = None, new_from: date | None = None,
-        confirm: bool = False, today: date | None = None, out: Callable[[str], None] = print,
+        new_to: date | None = None, after: date | None = None, confirm: bool = False, today: date | None = None, out: Callable[[str], None] = print,
         reader=None, store_path=None, reports_dir: Path | None = None) -> dict:
     today = today or date.today()
     children = verify_test_children(rest, load_test_children(store_path))
@@ -71,6 +71,39 @@ def run(site: str, step: str, *, rest, plan_id: str | None = None, new_from: dat
             out(f"check: plan starts on {new_from} = {moved_ok}; previous plan ends on it = {joined}")
         else:
             out("preview only (no --confirm): nothing was saved")
+    elif step == "set-end":
+        if not plan_id or new_to is None:
+            raise ProbeRefused("set-end needs --plan-id and --new-to")
+        target = next((p for p in before if p.id == plan_id), None)
+        if target is None:
+            raise ProbeRefused("that plan is not one of this test child's plans")
+        ended = edit.set_plan_end(edit.PlanEditRest(rest), target, new_to, today=today, confirm=confirm,
+                                  plans=before)
+        out(f"preview: {plan_id} {ended['previewFrom']} .. {ended['previewTo'] or 'open'}")
+        result.update(ended)
+        if ended["saved"]:
+            after_plans = _plans(reader, child_id)
+            rows += [("after", p.id, *_span(p)) for p in after_plans]
+            ok = any(p.id == plan_id and _span(p)[1] == new_to.isoformat() for p in after_plans)
+            result["planEndsOnNewTo"] = ok
+            out(f"check: plan ends on {new_to} = {ok}")
+        else:
+            out("preview only (no --confirm): nothing was saved")
+    elif step == "delete-after":
+        if after is None:
+            raise ProbeRefused("delete-after needs --after")
+        doomed = edit.check_delete(before, after, today)
+        out("to delete: " + (", ".join(str(p.id) for p in doomed) or "none"))
+        sent = edit.delete_plans_after(edit.PlanDeleteRest(rest), before, after, today=today, confirm=confirm,
+                                       backup_dir=Path("var") / "plan-backups")
+        result["deleted"] = sent
+        if sent:
+            left = {p.id for p in _plans(reader, child_id)}
+            rows += [("after", pid, "", "deleted" if pid not in left else "STILL PRESENT") for pid in sent]
+            result["allGone"] = not (left & set(sent))
+            out(f"check: all gone = {result['allGone']}")
+        elif not confirm:
+            out("list only (no --confirm): nothing was deleted")
     elif step != "list":
         raise ProbeRefused(f"unknown step {step}")
     target_dir = reports_dir or REPORTS_DIR

@@ -4,7 +4,9 @@
             the deal is previewed through plan_update.runner.propose (Famly preview only, PLAN_UPDATE_MODE dry|live),
             then the Slack approval is posted (Approve / Reject) and the deal's famly_change_of_hours_status is set to
             pending. Anything else holds the job with a Slack notice (deal status untouched): funding reconfirmation
-            and advanced fee extension are `not_supported_yet` (plan_update cannot write them).
+            and advanced fee extension are `not_supported_yet` (plan_update cannot write them). A leave date (Drew
+            2026-12-07) approved on the deal is previewed through leave.propose and gated the same way; it has no
+            HubSpot status property, so only Slack reports it.
   approved  (Approve was clicked) written to Famly through plan_update.runner.commit, which runs every guard itself
             (PLAN_UPDATE_MODE=live, COMMIT_ENABLED, approved row not expired, date not passed, plans unchanged since the
             preview, one atomic claim, read-back). Only when PLAN_UPDATE_MODE=live and COMMIT_ENABLED=true; otherwise
@@ -23,7 +25,7 @@ from actions.plan_update import runner as plan_update
 from actions.plan_update import store as update_store
 from core.hubspot import CHANGE_OF_HOURS_APPLIED, CHANGE_OF_HOURS_NEEDS_ATTENTION, CHANGE_OF_HOURS_PENDING
 
-from . import messages, reader, store
+from . import leave, messages, reader, store
 
 logger = logging.getLogger(__name__)
 LOCK_NAME = "plan_changes.lock"
@@ -37,10 +39,15 @@ def _name(deal: dict | None) -> str:
 class Worker:
     def __init__(self, hub, notifier, *, propose: Callable | None = None, commit: Callable | None = None,
                  settings: plan_update.Settings | None = None, plans_reader: Callable | None = None,
-                 catalogue: Callable | None = None, today: date | None = None):
+                 catalogue: Callable | None = None, today: date | None = None,
+                 leave_propose: Callable | None = None, leave_commit: Callable | None = None,
+                 reason_map: Callable | None = None):
         self.hub, self.notifier = hub, notifier
         self.propose = propose or plan_update.propose
         self.commit = commit or plan_update.commit
+        self.leave_propose = leave_propose or leave.propose
+        self.leave_commit = leave_commit or leave.commit
+        self.reason_map = reason_map
         self.settings = settings
         self.plans_reader, self.catalogue, self.today = plans_reader, catalogue, today
         self._stages = None
@@ -58,7 +65,9 @@ class Worker:
         self.notifier.notice(messages.hold_text(_name(deal), job.deal_id, job.kind, codes))
 
     def set_status(self, job: store.Job, value: str, note: str, deal: dict | None) -> None:
-        """One PATCH of the deal's change of hours status; never raises, never retried."""
+        """One PATCH of the deal's change of hours status; never raises, never retried. Change of hours only."""
+        if job.kind != "change_of_hours":
+            return
         try:
             self.hub.write_change_of_hours_status(job.deal_id, value, note)
         except Exception as exc:  # noqa: BLE001 - a status write never undoes or blocks the Famly side
@@ -103,7 +112,7 @@ class Worker:
             logger.warning("PLAN CHANGE deal read job=%s failed: %s", job.id, type(exc).__name__)
             return self.hold(job, ["deal_read_failed"])
         error, changes = reader.check(deal, self.stages(), plans_reader=self.plans_reader,
-                                      catalogue=self.catalogue, today=self.today)
+                                      catalogue=self.catalogue, today=self.today, reason_map=self.reason_map)
         if error:
             return self.hold(job, [error], deal)
         change = next(c for c in changes if c.kind == job.kind)
@@ -111,13 +120,18 @@ class Worker:
             return self.hold(job, ["not_requested"], deal)
         if change.errors:
             return self.hold(job, change.errors, deal)
-        if job.kind != "change_of_hours":
+        if job.kind not in ("change_of_hours", leave.KIND):
             return self.hold(job, ["not_supported_yet"], deal)
         if (change.approval or "").strip().lower() != "yes":
             return self.hold(job, ["not_approved"], deal)
         try:
-            proposal = self.propose(change.request, reader=self.plans_reader, today=self.today)
-        except plan_update.PlanUpdateError as exc:
+            if job.kind == leave.KIND:
+                proposal = self.leave_propose(change.request, reader=self.plans_reader, today=self.today)
+                text = messages.leave_gate_text(_name(deal), job.deal_id, proposal)
+            else:
+                proposal = self.propose(change.request, reader=self.plans_reader, today=self.today)
+                text = messages.gate_text(_name(deal), job.deal_id, change, proposal)
+        except (plan_update.PlanUpdateError, leave.LeaveError) as exc:
             return self.hold(job, [exc.code], deal)
         except plan_update.PlanUpdateRefused:
             return self.hold(job, ["plan_update_off"], deal)
@@ -125,7 +139,7 @@ class Worker:
         if not store.transition(job.id, store.WAITING, store.AWAITING_APPROVAL, update_id=proposal.update_id,
                                 approval_nonce=nonce):
             return
-        ref = self.notifier.gate(messages.gate_text(_name(deal), job.deal_id, change, proposal), job.id, nonce)
+        ref = self.notifier.gate(text, job.id, nonce)
         if ref is None:
             return self.hold(store.get(job.id), ["slack_post_failed"], deal)
         store.transition(job.id, store.AWAITING_APPROVAL, store.AWAITING_APPROVAL, slack_ref=ref)
@@ -145,7 +159,7 @@ class Worker:
         if not store.transition(job.id, store.APPROVED, store.HELD, hold_code=code, approval_nonce=None):
             return
         logger.info("PLAN CHANGE HELD job=%s deal=%s kind=%s codes=%s", job.id, job.deal_id, job.kind, code)
-        self.notifier.notice(messages.commit_hold_text(_name(deal), job.deal_id, code))
+        self.notifier.notice(messages.commit_hold_text(_name(deal), job.deal_id, code, job.kind))
         self.set_status(job, CHANGE_OF_HOURS_NEEDS_ATTENTION, code, deal)
 
     def applied(self, job: store.Job, deal: dict | None, new_plan_id) -> None:
@@ -153,7 +167,7 @@ class Worker:
             return
         logger.info("PLAN CHANGE APPLIED job=%s deal=%s update_id=%s new_plan_id=%s", job.id, job.deal_id,
                     job.update_id, new_plan_id)
-        self.notifier.notice(messages.applied_text(_name(deal), job.deal_id))
+        self.notifier.notice(messages.applied_text(_name(deal), job.deal_id, job.kind))
         self.set_status(job, CHANGE_OF_HOURS_APPLIED, "", deal)
 
     def settle_from_row(self, job: store.Job, deal: dict | None, *, default: str) -> None:
@@ -162,6 +176,8 @@ class Worker:
         status = row.status if row is not None else None
         if status == update_store.COMMITTED:
             return self.applied(job, deal, None)
+        if status == update_store.NEEDS_ATTENTION and job.kind == leave.KIND and row.detail:
+            return self.commit_hold(job, row.detail, deal)
         code = {update_store.NEEDS_ATTENTION: "read_back_mismatch", update_store.FAILED: "commit_failed",
                 update_store.COMMITTING: "commit_interrupted"}.get(status, default)
         self.commit_hold(job, code, deal)
@@ -181,9 +197,10 @@ class Worker:
             # The Slack click moves the job first and the update row just after: wait for the next pass.
             logger.info("PLAN CHANGE job=%s update row not approved yet; next pass", job.id)
             return
+        commit = self.leave_commit if job.kind == leave.KIND else self.commit
         try:
-            outcome = self.commit(job.update_id, confirm=True, settings=settings, reader=self.plans_reader,
-                                  today=self.today)
+            outcome = commit(job.update_id, confirm=True, settings=settings, reader=self.plans_reader,
+                             today=self.today)
         except plan_update.PlanUpdateRefused as exc:
             logger.info("PLAN CHANGE COMMIT REFUSED job=%s update_id=%s: %s", job.id, job.update_id, exc)
             # A pass that crashed after writing leaves the job approved: the update row says what happened.
@@ -192,5 +209,7 @@ class Worker:
         if outcome.status == update_store.COMMITTED:
             return self.applied(job, deal, outcome.new_plan_id)
         code = "read_back_mismatch" if outcome.status == update_store.NEEDS_ATTENTION else "commit_failed"
+        if job.kind == leave.KIND and outcome.detail and outcome.status == update_store.NEEDS_ATTENTION:
+            code = outcome.detail
         logger.info("PLAN CHANGE COMMIT job=%s update_id=%s status=%s", job.id, job.update_id, outcome.status)
         self.commit_hold(job, code, deal)

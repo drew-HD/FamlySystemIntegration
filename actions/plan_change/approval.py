@@ -24,6 +24,8 @@ def _writer():
 
 def _needs_attention(job: store.Job, note: str) -> None:
     from core.hubspot import CHANGE_OF_HOURS_NEEDS_ATTENTION
+    if job.kind != "change_of_hours":
+        return  # only change of hours has a HubSpot status property
     try:
         _writer().write_change_of_hours_status(job.deal_id, CHANGE_OF_HOURS_NEEDS_ATTENTION, note)
     except Exception as exc:  # noqa: BLE001 - the click's answer must not depend on HubSpot
@@ -34,7 +36,7 @@ def _needs_attention(job: store.Job, note: str) -> None:
         return
     logger.info("PLAN CHANGE STATUS job=%s deal=%s value=needs_attention note=%s", job.id, job.deal_id, note)
 
-MSG_APPROVED = "✅ Approved. The new plan will be written to Famly by the commit step (re-checked first)."
+MSG_APPROVED = "✅ Approved. The change will be written to Famly by the commit step (re-checked first)."
 MSG_REJECTED = "🚫 Rejected. Nothing was written."
 MSG_EXPIRED = ("⚠️ The preview could not be approved (expired or already handled). Nothing was written: queue the "
                "change again for a new preview.")

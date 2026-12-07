@@ -1,5 +1,10 @@
-"""Edit an EXISTING FUTURE plan in place: Famly's own save, `PUT /v2/plans/{id}?version=3`, the same call its
+"""Edit an EXISTING plan in place: Famly's own save, `PUT /v2/plans/{id}?version=3`, the same call its
 plan editor sends (Drew's capture, 2026-12-01; the preview is the same call with `preview=true`).
+
+LEAVE DATES (Drew 2026-12-07): `set_plan_end` changes the `to` of the plan in force or a future plan (never a plan
+that has ended), and `delete_plans_after` deletes the plans that start after a new leave date (`DELETE
+/v2/plans/{id}`, the call delete_plans proved; each plan backed up to var/plan-backups first, CanDeletePlan
+required, one request each, never retried). Only the leave date change (actions/plan_change/leave.py) uses them.
 
 The one edit used so far is moving a future plan's START (`from`). Famly then moves the previous plan's `to`
 itself (Drew, 2026-12-01), so extending or shortening the plan before it needs no other write and nothing is
@@ -37,8 +42,9 @@ def _as_date(value: Any) -> date | None:
     return date.fromisoformat(text) if text else None
 
 
-def build_edit_body(plan, *, new_from: date | None = None) -> dict:
-    """`{"plan": {...}}` for saving `plan` (as the list call returned it, `plan.raw`) with only `from` changed.
+def build_edit_body(plan, *, new_from: date | None = None, new_to: date | None = None) -> dict:
+    """`{"plan": {...}}` for saving `plan` (as the list call returned it, `plan.raw`) with only `from` and/or `to`
+    (exclusive) changed.
     Every other field is copied as read; nothing is guessed (a missing id raises)."""
     raw = plan.raw if isinstance(getattr(plan, "raw", None), dict) else {}
     for key in ("id", "childId"):
@@ -58,7 +64,7 @@ def build_edit_body(plan, *, new_from: date | None = None) -> dict:
         "ruleGroupId": raw.get("ruleGroupId"),
         "note": raw.get("note"),
         "from": (new_from.isoformat() if new_from else str(raw.get("from") or "")[:10]),
-        "to": raw.get("to"),
+        "to": (new_to.isoformat() if new_to else raw.get("to")),
         "planParts": mapped,
     }
     settings = raw.get("publicFundingSettings")
@@ -146,3 +152,121 @@ def move_plan_start(editor: PlanEditRest, plan, new_from: date, *, today: date, 
     editor.save(plan_id, body)
     out["saved"] = True
     return out
+
+
+# --------------------------------------------------------------------------- leave dates: end and delete
+def check_end(plan, new_to: date, today: date, plans: list) -> None:
+    """Guards for setting `plan`'s `to` (EXCLUSIVE) to `new_to`, given ALL the child's plans. Raises EditRefused.
+    The plan may be in force or in the future, never ended; the new last covered day (new_to - 1) is today or
+    later; no other plan may start inside the new span (a later plan is deleted AFTER this edit, so it must
+    already lie beyond the new end)."""
+    start = _as_date(getattr(plan, "from_", None) or (plan.raw or {}).get("from"))
+    end = _as_date(getattr(plan, "to", None) or (plan.raw or {}).get("to"))
+    if start is None:
+        raise EditRefused("the plan has no start date")
+    if end is not None and end <= today:
+        raise EditRefused("the plan has ended; a past plan is never edited")
+    if new_to <= today:
+        raise EditRefused("the new end must leave today or later covered (to is exclusive)")
+    if new_to <= start:
+        raise EditRefused("the new end must be after the plan's start")
+    if end == new_to:
+        raise EditRefused("the new end is the plan's current end")
+    plan_id = getattr(plan, "id", None)
+    if not any(getattr(p, "id", None) == plan_id for p in plans):
+        raise EditRefused("the plan is not one of the child's plans")
+    for other in plans:
+        if getattr(other, "id", None) == plan_id:
+            continue
+        other_start = _as_date(getattr(other, "from_", None))
+        if other_start is None:
+            raise EditRefused("one of the child's plans has no start date; not guessing")
+        if start < other_start < new_to:
+            raise EditRefused("another plan starts inside the new span; it would overlap")
+
+
+def set_plan_end(editor: PlanEditRest, plan, new_to: date, *, today: date, confirm: bool, plans: list) -> dict:
+    """Set the `to` (exclusive) of the plan in force or a future plan. Previews, then saves once with confirm=True.
+    Returns {"previewFrom", "previewTo", "saved"}. Callers gate on PLAN_UPDATE_MODE=live, COMMIT_ENABLED and an
+    approval."""
+    check_end(plan, new_to, today, plans)
+    body = build_edit_body(plan, new_to=new_to)
+    plan_id = body["plan"]["id"]
+    preview = editor.preview(plan_id, body)
+    node = (preview or {}).get("plan") if isinstance(preview, dict) else None
+    p_from = str((node or {}).get("from") or "")[:10]
+    p_to = str((node or {}).get("to") or "")[:10] or None
+    if p_from != str(body["plan"]["from"])[:10] or p_to != new_to.isoformat():
+        raise EditRefused(f"the preview came back with other dates ({p_from}..{p_to or 'open'})")
+    out = {"previewFrom": p_from, "previewTo": p_to, "saved": False}
+    if confirm is not True:
+        return out
+    logger.info("PLAN EDIT saving plan_id=%s new_to=%s", plan_id, new_to.isoformat())
+    editor.save(plan_id, body)
+    out["saved"] = True
+    return out
+
+
+CAN_DELETE = "CanDeletePlan"
+
+
+class PlanDeleteRest:
+    """The only path here that DELETES a plan: one `DELETE /v2/plans/{id}` per call, no body. Counts its deletes."""
+
+    def __init__(self, client):
+        self._client = client
+        self.deletes = 0
+
+    def delete(self, plan_id: str) -> Any:
+        if not isinstance(plan_id, str) or not _ID.match(plan_id):
+            raise EditRefused("plan id is not a plain id")
+        self.deletes += 1
+        return self._client.request("DELETE", f"{PLANS_PATH}/{plan_id}")
+
+
+def plans_after(plans: list, last_day: date) -> list:
+    """The plans that start after `last_day` (the leave date), earliest first. A plan with no start raises."""
+    out = []
+    for plan in plans:
+        start = _as_date(getattr(plan, "from_", None))
+        if start is None:
+            raise EditRefused("one of the child's plans has no start date; not guessing")
+        if start > last_day:
+            out.append((start, plan))
+    return [p for _, p in sorted(out, key=lambda pair: pair[0])]
+
+
+def check_delete(plans: list, last_day: date, today: date) -> list:
+    """The plans to delete after `last_day`, checked: each starts after today and carries CanDeletePlan."""
+    doomed = plans_after(plans, last_day)
+    for plan in doomed:
+        if _as_date(plan.from_) <= today:
+            raise EditRefused("a plan to delete has already started")
+        if CAN_DELETE not in (getattr(plan, "behaviors", None) or []):
+            raise EditRefused(f"plan {plan.id} cannot be deleted (no {CAN_DELETE})")
+    return doomed
+
+
+def delete_plans_after(deleter: PlanDeleteRest, plans: list, last_day: date, *, today: date, confirm: bool,
+                       backup_dir) -> list[str]:
+    """Delete every plan that starts after `last_day`, latest first. Each plan's full JSON is written to
+    `backup_dir/<child>/<plan>.json` BEFORE its delete (no backup, no delete). One request per plan, never
+    retried; an error stops the rest and is raised. Returns the ids sent. The caller reads back."""
+    from json import dumps
+    from pathlib import Path
+
+    doomed = check_delete(plans, last_day, today)
+    if confirm is not True:
+        return []
+    sent = []
+    for plan in reversed(doomed):
+        folder = Path(backup_dir) / str(plan.child_id or (plan.raw or {}).get("childId") or "unknown")
+        folder.mkdir(parents=True, exist_ok=True)
+        target = folder / f"{plan.id}.json"
+        target.write_text(dumps(plan.raw or {}, indent=2, sort_keys=True), encoding="utf-8")
+        if not target.exists():
+            raise EditRefused("the backup was not written; not deleting")
+        logger.info("PLAN DELETE plan_id=%s", plan.id)
+        deleter.delete(str(plan.id))
+        sent.append(str(plan.id))
+    return sent
