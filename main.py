@@ -48,6 +48,7 @@ from actions.plan_change.cli_worker import Status as plan_change_status
 from actions.plan_change.cli_worker import Worker as plan_change_worker
 from actions.hubspot_work_number import cli as hubspot_work_number_migrate
 from actions.deposit import cli_probe as deposit_probe
+from actions.deposit import cli_invoice_probe as deposit_invoice_probe
 from actions.deposit.cli import Backfill as deposit_backfill
 from actions.deposit.cli import Enqueue as deposit_enqueue
 from actions.deposit.cli import Status as deposit_status
@@ -134,6 +135,7 @@ ACTIONS = [
     adhoc_dry_run,
     adhoc_probe_write,
     deposit_probe,
+    deposit_invoice_probe,
     deposit_enqueue,
     deposit_worker,
     deposit_status,

@@ -14,6 +14,7 @@ Raw responses are saved under reports/ (gitignored). Only ids, counts, amounts, 
 """
 
 import json
+import re
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from pathlib import Path
@@ -112,4 +113,57 @@ def run(steps: list[str], confirm: bool, site: str, child_id: str, bill_payer_id
             _save("invoice", result)
             out(f"invoice: PERSIST {month_from}..{month_to} notify=false: {result}")
     out(f"done: {writes} write(s)")
+    return 0
+
+
+# --- deposit-invoice-probe (read only) ---------------------------------------------------------------------------
+# How does Famly show a sent deposit invoice as paid? For one deposit job, read the bill payer's invoices with the
+# same request the pipeline uses and print, for each installment's stored invoice id, the status/amount/paid-looking
+# fields. Ids, states and amounts only; the full response is saved under reports/ (gitignored). No writes.
+
+_PAID_KEY = re.compile(r"status|paid|outstanding|amount|balance|payment|total|due|state", re.IGNORECASE)
+_ID_KEYS = ("invoiceId", "id")
+
+
+def _invoice_list(body) -> list[dict]:
+    rows = body if isinstance(body, list) else body.get("invoices") if isinstance(body, dict) else None
+    return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
+
+
+def _paid_fields(invoice: dict, prefix: str = "") -> list[str]:
+    """Scalar fields whose key looks status/amount/payment related, one nested level deep."""
+    lines = []
+    for key in sorted(invoice):
+        value = invoice[key]
+        if isinstance(value, dict) and not prefix:
+            lines += _paid_fields(value, f"{key}.")
+        elif isinstance(value, list) and _PAID_KEY.search(key):
+            lines.append(f"{prefix}{key} = list of {len(value)}")
+        elif not isinstance(value, (dict, list)) and _PAID_KEY.search(key):
+            lines.append(f"{prefix}{key} = {value!r}")
+    return lines
+
+
+def invoice_probe(job_id: str, rest, out: Callable[[str], None] = print) -> int:
+    from . import store
+    job = store.get(job_id)
+    if job is None:
+        raise ProbeRefused(f"no deposit job {job_id}")
+    if not job.institution_id or not job.bill_payer_id:
+        raise ProbeRefused(f"job {job_id} has no institution or bill payer id yet")
+    insts = [i for i in store.installments(job_id) if i.invoice_id]
+    out(f"job {job_id}: deal {job.deal_id} child {job.child_id} status {job.status}")
+    if not insts:
+        out("no installment has a stored invoice id; nothing to read")
+        return 0
+    body = famly.list_invoices(rest, job.institution_id, job.bill_payer_id)
+    _save(f"invoice_paid_{job_id}", body)
+    invoices = _invoice_list(body)
+    out(f"{len(invoices)} invoice(s) for the bill payer; top-level type {type(body).__name__}")
+    for inst in insts:
+        match = [r for r in invoices if any(str(r.get(k)) == inst.invoice_id for k in _ID_KEYS)]
+        out(f"installment {inst.number} ({inst.amount}, invoice_state {inst.invoice_state}): invoice "
+            f"{inst.invoice_id} {'found' if match else 'NOT in the list'}")
+        for line in _paid_fields(match[0]) if match else []:
+            out(f"  {line}")
     return 0
