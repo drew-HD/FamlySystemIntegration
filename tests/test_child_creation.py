@@ -48,6 +48,15 @@ class ChildCreationWorkerTests(BPCase):
         self.assertEqual(len(self.famly.recipient_writes), 2)         # both parents receive invoices
         self.assertIn(("ad_hoc_date_1",), [r[:1] for r in self.extra_reads if r])
 
+    def test_a_child_creation_job_never_sends_the_enrolment_form(self):
+        from tests.test_enrolment_form import FakeInternal
+        internal = FakeInternal()
+        self.deps.internal = internal
+        with mock.patch.dict(os.environ, {"ENROLMENT_FORM": "on"}):
+            self.run_through()
+        self.assertEqual(len(self.famly.child_creates), 1)
+        self.assertEqual(internal.calls, [])
+
     def test_no_bill_payer_label_picks_one_contact(self):
         for link in self.hub.assoc[("deals", DEAL, "contacts")]:
             link["types"] = [{"typeId": 3, "label": None}]

@@ -1,0 +1,23 @@
+# Famly's own BulkSendForm request (captured 2026-12-08, internal API), with the selection cut down
+# to the status fields so no recipient names or emails come back. The ONLY write in this action.
+mutation EnrolmentFormSend($siteSetId: SiteSetId!, $formId: CustomRegistrationFormId!, $recipients: [CoreTargetFiltered!]!) {
+  attendance {
+    customRegistrationForm {
+      sendEmailForRecipients(
+        siteSetId: $siteSetId
+        formId: $formId
+        recipients: $recipients
+      ) {
+        emailBatchResult {
+          status
+          errorMessage
+          __typename
+        }
+        totalChildrenToContact
+        __typename
+      }
+      __typename
+    }
+    __typename
+  }
+}

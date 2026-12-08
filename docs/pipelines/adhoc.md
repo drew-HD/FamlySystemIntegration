@@ -4,6 +4,7 @@ Read this before changing this pipeline. Rules moved word for word from CLAUDE.m
 
 ## Rules
 - Famly writer: the ad hoc invoice (`actions/adhoc/invoice.py`, Drew 2026-12-02: after a VERIFIED ad hoc booking, ONE invoice per job for the child's one bill payer, period the Sunday after the last booked session (from = to), previewed first and sent only if the total is exactly the approved total, never resent; then the ad hoc deal moves Approved -> Invoice Sent, one HubSpot PATCH; ADHOC_INVOICE=on with ADHOC_MODE live, covered by the plan approval; `adhoc-invoice-send --deal-id --confirm` sends the same invoice by hand for a done job that has none. A new ad hoc child, and every onboarding job, with no contact labelled Bill Payer gets one picked (`links.assume_bill_payer`): lowest-id contact with email and full name, else lowest id, Drew 2026-12-02)
+- Enrolment form: a new ad hoc child with a contact gets Famly's enrolment form behind ENROLMENT_FORM=on, once, no gate (problem `enrolment_form_unconfirmed`, never a stop). Rules in docs/pipelines/onboarding.md.
 
 ## Status
 - Ad hoc (on main unless noted): read-only `adhoc-audit`, `adhoc-dry-run`, `adhoc-probe-read`; test-children-only `create-test-children` / `adhoc-probe-write`; worker steps 1-2 (jobs table, dry mode, Slack gate; ADHOC_MODE default off, prod dry). Step 3a (live writes for an EXISTING child: book, tag, end date) on branch adhoc-writes, fakes only, NOT run live; new-child creation (3b) and the intake webhook are not built. Design: docs/adhoc_design.md.

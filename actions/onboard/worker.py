@@ -77,6 +77,7 @@ from actions.onboard import (
 from actions.onboard import approval as approval_mod
 from actions.onboard import bill_payer_writes
 from actions.billing_setup import runner as billing_setup
+from actions.enrolment_form import runner as enrolment_form
 from actions.onboard_dry_run import bill_payers as bill_payer_scan
 from actions.onboard_dry_run import derive
 from actions.onboard_dry_run import urn as urn_fmt
@@ -458,6 +459,18 @@ def _write_phase(job, deps, plan, context, digest) -> dict:
                      + [f"autoinvoice:{autoinvoice}"])
         if autoinvoice == billing_setup.UNCONFIRMED:
             link_flags = link_flags + [autoinvoice]
+    # The enrolment form (ENROLMENT_FORM=on) to the family of a child THIS job created with at least one contact;
+    # never for a child_creation job (historical children). Sent once, a flag only, never a stop.
+    enrolment = None
+    if child.created and job.source != config.CHILD_CREATION_SOURCE:
+        enrolment = enrolment_form.after_contacts(
+            deps.internal, child.child_id, [o.split(":", 1)[1] for o in outcomes])
+    if enrolment:
+        stored = (outcomes_stored + ([f"billpayer:{bill_payer.code}"] if bill_payer is not None else [])
+                  + link_entries + ([f"autoinvoice:{autoinvoice}"] if autoinvoice else []))
+        store.update(job.id, outcomes=stored + [f"enrolmentform:{enrolment}"])
+        if enrolment == enrolment_form.UNCONFIRMED:
+            link_flags = link_flags + [enrolment]
     bill_payer_failed = bill_payer is not None and bill_payer.code not in bill_payer_scan.SUCCESS_CODES
     bill_payer_codes = [] if bill_payer is None else [bill_payer.code, *bill_payer.extra]
     bill_payer_footer = [f"differs:{','.join(bill_payer.differs)}"] if bill_payer and bill_payer.differs else []
@@ -495,6 +508,7 @@ def _write_phase(job, deps, plan, context, digest) -> dict:
         failures.append("hubspot_writeback_failed")
     codes = (bad_codes + [f for f in failures if f != "contact_outcomes"] + flags + relation_flags + link_flags
              + ([bill_payer_writes.RECIPIENT_LINKED] if link_added else [])
+             + ([enrolment] if enrolment == enrolment_form.SENT else [])
              + (["relation_added"] if relations_added else []) + syncer.reports + list(plan["warnings"]) + contact_warnings + bill_payer_codes
              + (["urn_allocated"] if urn_written else [])
              # Informational footer code: a parent was added to a child that already existed.
