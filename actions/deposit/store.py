@@ -20,6 +20,9 @@ deposit_installments  (job_id, number) primary key
     invoice_state: none | due | sending | sent | covered      invoice_id
     `sending` is set BEFORE the request, in one atomic UPDATE, so a crash mid-request leaves a marker
     that is never resent automatically.
+    paid_state (installment 1 only): none | written | flagged
+      written  the deal's famly_deposit_status was set to deposit_paid (once; never overwritten afterwards)
+      flagged  after written, the bill payer's payments fell below the deposit: one Slack flag, HubSpot unchanged
 """
 
 import os
@@ -71,6 +74,7 @@ CREATE TABLE IF NOT EXISTS deposit_installments (
     deposit_id TEXT,
     invoice_state TEXT NOT NULL DEFAULT 'none',
     invoice_id TEXT,
+    paid_state TEXT NOT NULL DEFAULT 'none',
     PRIMARY KEY (job_id, number)
 );
 """
@@ -111,6 +115,7 @@ class Inst:
     deposit_id: str | None
     invoice_state: str
     invoice_id: str | None
+    paid_state: str = "none"
 
 
 def store_path() -> Path:
@@ -131,6 +136,14 @@ def _open():
     try:
         connection.execute("PRAGMA journal_mode=WAL")
         connection.executescript(_SCHEMA)
+        columns = {r[1] for r in connection.execute("PRAGMA table_info(deposit_installments)")}
+        if "paid_state" not in columns:  # files made before the paid check (2026-12-08)
+            try:
+                connection.execute("ALTER TABLE deposit_installments ADD COLUMN paid_state TEXT NOT NULL "
+                                   "DEFAULT 'none'")
+            except sqlite3.OperationalError:  # another process added it first
+                if "paid_state" not in {r[1] for r in connection.execute("PRAGMA table_info(deposit_installments)")}:
+                    raise
         yield connection
     finally:
         connection.close()
@@ -281,6 +294,44 @@ def inst_transition(job_id: str, number: int, column: str, from_state: str, to_s
         cur = c.execute(f"UPDATE deposit_installments SET {column}=?{sets} WHERE job_id=? AND number=? "
                         f"AND {column}=?", (to_state, *fields.values(), job_id, number, from_state))
         return cur.rowcount == 1
+
+
+PAID_NONE, PAID_WRITTEN, PAID_FLAGGED = "none", "written", "flagged"
+
+
+def paid_candidates(since: str) -> list[tuple[Job, Inst]]:
+    """Installment 1 rows whose invoice was sent (with its id) on or after `since`, from jobs in ANY status (a
+    full-deposit job is `done` once its invoice is sent), not yet flagged."""
+    with _open() as c:
+        rows = c.execute("SELECT j.id FROM deposit_jobs j JOIN deposit_installments i ON i.job_id=j.id "
+                         "WHERE i.number=1 AND i.invoice_state=? AND i.invoice_id IS NOT NULL AND i.invoice_id != '' "
+                         "AND i.invoice_on >= ? AND i.paid_state != ? ORDER BY j.created_at",
+                         (I_SENT, since, PAID_FLAGGED)).fetchall()
+    out = []
+    for (job_id,) in rows:
+        job, first = get(job_id), next((i for i in installments(job_id) if i.number == 1), None)
+        if job is not None and first is not None:
+            out.append((job, first))
+    return out
+
+
+def paid_transition(job_id: str, from_state: str, to_state: str) -> bool:
+    """Installment 1's paid_state, atomically (none -> written, written -> flagged)."""
+    if (from_state, to_state) not in ((PAID_NONE, PAID_WRITTEN), (PAID_WRITTEN, PAID_FLAGGED)):
+        raise ValueError("bad paid_state change")
+    with _open() as c:
+        cur = c.execute("UPDATE deposit_installments SET paid_state=? WHERE job_id=? AND number=1 AND paid_state=?",
+                        (to_state, job_id, from_state))
+        return cur.rowcount == 1
+
+
+def deal_paid(deal_id: str) -> bool:
+    """True once any job of the deal has written deposit_paid (written or flagged afterwards)."""
+    with _open() as c:
+        row = c.execute("SELECT 1 FROM deposit_installments i JOIN deposit_jobs j ON j.id=i.job_id "
+                        "WHERE j.deal_id=? AND i.number=1 AND i.paid_state IN (?, ?) LIMIT 1",
+                        (deal_id, PAID_WRITTEN, PAID_FLAGGED)).fetchone()
+    return row is not None
 
 
 def all_deposit_ids(child_id: str) -> set[str]:

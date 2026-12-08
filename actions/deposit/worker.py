@@ -17,7 +17,9 @@ import time
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from core.hubspot import DEPOSIT_STATUS_ADDED, DEPOSIT_STATUS_NEEDS_ATTENTION
+from decimal import Decimal, InvalidOperation
+
+from core.hubspot import DEPOSIT_STATUS_ADDED, DEPOSIT_STATUS_NEEDS_ATTENTION, DEPOSIT_STATUS_PAID
 
 from . import config, famly, messages, planner, reads, store, writes
 
@@ -26,6 +28,7 @@ logger = logging.getLogger(__name__)
 # Holds a person must check in Famly (or the server) before anything runs again: no Retry button.
 NO_RETRY_HOLDS = frozenset({"deposit_exists", "not_live"})
 LONDON = ZoneInfo("Europe/London")
+PAID_LOOKBACK_DAYS = 90  # installment 1 invoices sent this recently are checked for payment on every full pass
 
 
 class Worker:
@@ -72,8 +75,12 @@ class Worker:
         self.status(job, DEPOSIT_STATUS_NEEDS_ATTENTION)
 
     def status(self, job: store.Job, value: str) -> None:
-        """famly_deposit_status on the deal: live only. HubSpot never blocks Famly."""
+        """famly_deposit_status on the deal: live only. HubSpot never blocks Famly. Once the deal is deposit_paid
+        nothing overwrites it (a later hold still goes to Slack)."""
         if not config.writes_allowed(job.deal_id):
+            return
+        if store.deal_paid(job.deal_id):
+            logger.info("DEPOSIT status job=%s %s not written: the deal is deposit_paid", job.id, value)
             return
         try:
             self.hub.write_deposit_status(job.deal_id, value)
@@ -107,7 +114,72 @@ class Worker:
                 self.hold(store.get(job.id), held.code)
             except Exception as exc:  # noqa: BLE001 - try again next pass; never a guess
                 logger.error("DEPOSIT job=%s failed: %s", job.id, type(exc).__name__)
+        if only is None:
+            counts["paid"] = self.paid_check()
         return counts
+
+    # ------------------------------------------------------------------ deposit paid (full pass only)
+    def paid_payments(self, job: store.Job, since: str) -> Decimal:
+        """The bill payer's confirmed, completed, not deleted payments dated on or after `since` (Famly takes a
+        payment off the balance, not off an invoice; the deposit invoice is the payer's first, Drew 2026-12-08)."""
+        total = Decimal("0")
+        for p in famly.list_payments(self.rest, job.institution_id, job.bill_payer_id):
+            if (p.get("confirmed") is True and p.get("transactionStatus") == "COMPLETED" and not p.get("deletedAt")
+                    and isinstance(p.get("date"), str) and p["date"][:10] >= since):
+                total += famly.amount_read(p.get("amount"))
+        return total
+
+    def paid_check(self) -> int:
+        """Installment 1 paid -> famly_deposit_status = deposit_paid, ONCE (live only). Paid then no longer covered
+        -> one Slack flag, HubSpot unchanged. Returns how many deals were marked paid.
+
+        Famly's payments are per BILL PAYER, so siblings sharing one are judged together: their installment 1
+        amounts summed against the payer's payments since the earliest of their invoices, all paid or none."""
+        since = (self.today - timedelta(days=PAID_LOOKBACK_DAYS)).isoformat()
+        groups: dict[tuple[str, str], list] = {}
+        for job, inst in store.paid_candidates(since):
+            if job.institution_id and job.bill_payer_id and inst.invoice_on:
+                groups.setdefault((job.institution_id, job.bill_payer_id), []).append((job, inst))
+        marked = 0
+        for members in groups.values():
+            lead = members[0][0]
+            written = [inst for _, inst in members if inst.paid_state == store.PAID_WRITTEN]
+            try:
+                due = sum((inst.amount for _, inst in members), Decimal("0"))
+                paid = self.paid_payments(lead, min(inst.invoice_on for _, inst in members)) >= due
+                # A refund check looks only at what was due when those deals were marked: a sibling's NEW
+                # deposit invoice raises the group's total but is not a refund.
+                still = (not written or self.paid_payments(lead, min(i.invoice_on for i in written))
+                         >= sum((i.amount for i in written), Decimal("0")))
+            except (ValueError, InvalidOperation, TypeError, ArithmeticError) as exc:
+                logger.error("DEPOSIT paid check job=%s unreadable: %s", lead.id, type(exc).__name__)
+                continue
+            except Exception as exc:  # noqa: BLE001 - try again next pass
+                logger.error("DEPOSIT paid check job=%s failed: %s", lead.id, type(exc).__name__)
+                continue
+            for job, inst in members:
+                marked += self._paid_one(job, inst, still if inst.paid_state == store.PAID_WRITTEN else paid)
+        return marked
+
+    def _paid_one(self, job: store.Job, inst: store.Inst, paid: bool) -> int:
+        if inst.paid_state == store.PAID_NONE and paid:
+            if not config.writes_allowed(job.deal_id):
+                logger.info("DEPOSIT paid job=%s deal=%s (dry: deposit_paid not written)", job.id, job.deal_id)
+                return 0
+            try:
+                self.hub.write_deposit_status(job.deal_id, DEPOSIT_STATUS_PAID)
+            except Exception as exc:  # noqa: BLE001 - stays none: the next full pass tries again
+                logger.error("DEPOSIT paid write job=%s failed: %s", job.id, type(exc).__name__)
+                return 0
+            store.paid_transition(job.id, store.PAID_NONE, store.PAID_WRITTEN)
+            logger.info("DEPOSIT paid job=%s deal=%s child=%s: deposit_paid written", job.id, job.deal_id,
+                        job.child_id)
+            return 1
+        if inst.paid_state == store.PAID_WRITTEN and not paid:
+            if store.paid_transition(job.id, store.PAID_WRITTEN, store.PAID_FLAGGED):
+                logger.info("DEPOSIT paid job=%s deal=%s no longer covered: flagged", job.id, job.deal_id)
+                self.notifier.notice(messages.paid_reversed_text(self.name(job), job.deal_id, inst.amount))
+        return 0
 
     def _facts_and_plan(self, job: store.Job):
         facts = reads.gather(self.hub, self.rest, self.public, job.deal_id, self.stages())

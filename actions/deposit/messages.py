@@ -88,5 +88,11 @@ def done_text(name: str, deal_id: str, what: str) -> str:
     return f"💷 Deposit for {_who(name, deal_id)}: {what}"
 
 
+def paid_reversed_text(name: str, deal_id: str, amount) -> str:
+    return (f"⚠️ Deposit for {_who(name, deal_id)} was marked paid in HubSpot, but the bill payer's payments in Famly "
+            f"now add up to less than the {money(amount)} deposit (a payment deleted or refunded?). "
+            "HubSpot was not changed: check Famly and move the deal back by hand if needed.")
+
+
 def as_date(text: str | None) -> date | None:
     return date.fromisoformat(text) if text else None
