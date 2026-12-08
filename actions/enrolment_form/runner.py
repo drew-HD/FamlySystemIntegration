@@ -38,7 +38,7 @@ def enabled() -> bool:
 def assert_mutation(text: str) -> None:
     """Exactly one mutation, calling only sendEmailForRecipients; nothing that creates, updates or deletes."""
     code = "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("#")).lower()
-    calls = re.findall(r"\b(\w+)\s*\(\s*\w+\s*:\s*\$", code)
+    calls = [c for c in re.findall(r"\b(\w+)\s*\(", code) if c != "enrolmentformsend"]   # every field with arguments
     if (code.count("mutation") != 1 or calls != ["sendemailforrecipients"]
             or not code.strip().startswith("mutation enrolmentformsend(") or "query" in code):
         raise AssertionError("not a single sendEmailForRecipients mutation")

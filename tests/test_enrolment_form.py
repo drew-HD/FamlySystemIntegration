@@ -55,6 +55,7 @@ class RunnerTests(On):
     def test_the_guard_refuses_any_other_mutation(self):
         for bad in ("mutation EnrolmentFormSend($a: A) { children { delete(ids: $a) { ok } } }",
                     "mutation EnrolmentFormSend($a: A) { sendEmailForRecipients(x: $a) { ok } create(y: $a) { ok } }",
+                    "mutation EnrolmentFormSend($a: A) { sendEmailForRecipients(x: $a) { ok } sendReminder(id: \"x\") { ok } }",
                     "query X { a }"):
             with self.assertRaises(AssertionError):
                 runner.assert_mutation(bad)
