@@ -138,7 +138,12 @@ def _open():
         connection.executescript(_SCHEMA)
         columns = {r[1] for r in connection.execute("PRAGMA table_info(deposit_installments)")}
         if "paid_state" not in columns:  # files made before the paid check (2026-12-08)
-            connection.execute("ALTER TABLE deposit_installments ADD COLUMN paid_state TEXT NOT NULL DEFAULT 'none'")
+            try:
+                connection.execute("ALTER TABLE deposit_installments ADD COLUMN paid_state TEXT NOT NULL "
+                                   "DEFAULT 'none'")
+            except sqlite3.OperationalError:  # another process added it first
+                if "paid_state" not in {r[1] for r in connection.execute("PRAGMA table_info(deposit_installments)")}:
+                    raise
         yield connection
     finally:
         connection.close()

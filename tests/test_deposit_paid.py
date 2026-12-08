@@ -176,6 +176,37 @@ class PaidTests(unittest.TestCase):
         self.assertNotIn("SECRET", "\n".join(logs.output))
         self.assertNotIn("Ada", "\n".join(logs.output))
 
+    def sibling(self, deal_id="222", amount="500.00", day="2026-12-04"):
+        _, job = store.enqueue(deal_id)
+        store.update(job.id, child_id="child-2", institution_id=INST, bill_payer_id=BP, status=store.DONE)
+        store.save_installments(job.id, [{"number": 1, "amount": amount, "on_date": day, "invoice_on": day}])
+        store.inst_transition(job.id, 1, "invoice_state", store.I_DUE, store.I_SENT, invoice_id="inv-sib")
+        return job.id
+
+    def test_siblings_sharing_a_payer_need_both_deposits(self):
+        self.sibling()
+        self.rest.payments = [pay(750)]          # covers either deposit alone, not both
+        self.sweep()
+        self.assertEqual(self.hub.statuses, [])
+        self.rest.payments.append(pay(500, "2026-12-06"))
+        self.sweep()
+        self.assertEqual(sorted(self.paid_writes()), [(DEAL, "deposit_paid"), ("222", "deposit_paid")])
+
+    def test_siblings_refund_flags_both(self):
+        self.sibling()
+        self.rest.payments = [pay(1250)]
+        self.sweep()
+        self.rest.payments = [pay(800)]
+        self.sweep()
+        self.assertEqual(len(self.note.notices), 2)
+        self.assertEqual(len(self.paid_writes()), 2)
+
+    def test_backfill_status_write_respects_paid(self):
+        self.rest.payments = [pay(750)]
+        self.sweep()
+        self.assertTrue(store.deal_paid(DEAL))
+        self.assertFalse(store.deal_paid("999"))
+
     def test_old_store_file_gets_the_column(self):
         path = Path(self.tmp.name) / "old.sqlite3"
         import sqlite3

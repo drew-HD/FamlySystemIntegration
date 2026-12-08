@@ -112,7 +112,8 @@ def run(hub, rest, public, *, confirm: bool, limit: int | None = None, out_path:
             raise Stop(f"read-back mismatch on child {child_id}; run stopped")
         note(deal, child_id, stage, amount, "added_paid")
         try:                                       # HubSpot never blocks Famly
-            hub.write_deposit_status(deal["id"], DEPOSIT_STATUS_ADDED)
+            if not store.deal_paid(deal["id"]):    # deposit_paid is never overwritten
+                hub.write_deposit_status(deal["id"], DEPOSIT_STATUS_ADDED)
         except Exception:  # noqa: BLE001
             counts["status_write_failed"] = counts.get("status_write_failed", 0) + 1
 

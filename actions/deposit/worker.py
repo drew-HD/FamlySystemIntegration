@@ -131,38 +131,50 @@ class Worker:
 
     def paid_check(self) -> int:
         """Installment 1 paid -> famly_deposit_status = deposit_paid, ONCE (live only). Paid then no longer covered
-        -> one Slack flag, HubSpot unchanged. Returns how many deals were marked paid."""
+        -> one Slack flag, HubSpot unchanged. Returns how many deals were marked paid.
+
+        Famly's payments are per BILL PAYER, so siblings sharing one are judged together: their installment 1
+        amounts summed against the payer's payments since the earliest of their invoices, all paid or none."""
         since = (self.today - timedelta(days=PAID_LOOKBACK_DAYS)).isoformat()
-        marked = 0
+        groups: dict[tuple[str, str], list] = {}
         for job, inst in store.paid_candidates(since):
-            if not job.institution_id or not job.bill_payer_id or not inst.invoice_on:
-                continue
+            if job.institution_id and job.bill_payer_id and inst.invoice_on:
+                groups.setdefault((job.institution_id, job.bill_payer_id), []).append((job, inst))
+        marked = 0
+        for members in groups.values():
+            lead = members[0][0]
             try:
-                paid = self.paid_payments(job, inst.invoice_on) >= inst.amount
+                due = sum((inst.amount for _, inst in members), Decimal("0"))
+                paid = self.paid_payments(lead, min(inst.invoice_on for _, inst in members)) >= due
             except (ValueError, InvalidOperation, TypeError, ArithmeticError) as exc:
-                logger.error("DEPOSIT paid check job=%s unreadable: %s", job.id, type(exc).__name__)
+                logger.error("DEPOSIT paid check job=%s unreadable: %s", lead.id, type(exc).__name__)
                 continue
             except Exception as exc:  # noqa: BLE001 - try again next pass
-                logger.error("DEPOSIT paid check job=%s failed: %s", job.id, type(exc).__name__)
+                logger.error("DEPOSIT paid check job=%s failed: %s", lead.id, type(exc).__name__)
                 continue
-            if inst.paid_state == store.PAID_NONE and paid:
-                if not config.writes_allowed(job.deal_id):
-                    logger.info("DEPOSIT paid job=%s deal=%s (dry: deposit_paid not written)", job.id, job.deal_id)
-                    continue
-                try:
-                    self.hub.write_deposit_status(job.deal_id, DEPOSIT_STATUS_PAID)
-                except Exception as exc:  # noqa: BLE001 - stays none: the next full pass tries again
-                    logger.error("DEPOSIT paid write job=%s failed: %s", job.id, type(exc).__name__)
-                    continue
-                store.paid_transition(job.id, store.PAID_NONE, store.PAID_WRITTEN)
-                marked += 1
-                logger.info("DEPOSIT paid job=%s deal=%s child=%s: deposit_paid written", job.id, job.deal_id,
-                            job.child_id)
-            elif inst.paid_state == store.PAID_WRITTEN and not paid:
-                if store.paid_transition(job.id, store.PAID_WRITTEN, store.PAID_FLAGGED):
-                    logger.info("DEPOSIT paid job=%s deal=%s no longer covered: flagged", job.id, job.deal_id)
-                    self.notifier.notice(messages.paid_reversed_text(self.name(job), job.deal_id, inst.amount))
+            for job, inst in members:
+                marked += self._paid_one(job, inst, paid)
         return marked
+
+    def _paid_one(self, job: store.Job, inst: store.Inst, paid: bool) -> int:
+        if inst.paid_state == store.PAID_NONE and paid:
+            if not config.writes_allowed(job.deal_id):
+                logger.info("DEPOSIT paid job=%s deal=%s (dry: deposit_paid not written)", job.id, job.deal_id)
+                return 0
+            try:
+                self.hub.write_deposit_status(job.deal_id, DEPOSIT_STATUS_PAID)
+            except Exception as exc:  # noqa: BLE001 - stays none: the next full pass tries again
+                logger.error("DEPOSIT paid write job=%s failed: %s", job.id, type(exc).__name__)
+                return 0
+            store.paid_transition(job.id, store.PAID_NONE, store.PAID_WRITTEN)
+            logger.info("DEPOSIT paid job=%s deal=%s child=%s: deposit_paid written", job.id, job.deal_id,
+                        job.child_id)
+            return 1
+        if inst.paid_state == store.PAID_WRITTEN and not paid:
+            if store.paid_transition(job.id, store.PAID_WRITTEN, store.PAID_FLAGGED):
+                logger.info("DEPOSIT paid job=%s deal=%s no longer covered: flagged", job.id, job.deal_id)
+                self.notifier.notice(messages.paid_reversed_text(self.name(job), job.deal_id, inst.amount))
+        return 0
 
     def _facts_and_plan(self, job: store.Job):
         facts = reads.gather(self.hub, self.rest, self.public, job.deal_id, self.stages())
