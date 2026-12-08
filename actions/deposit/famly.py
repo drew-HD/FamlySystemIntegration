@@ -8,6 +8,10 @@
                   status "" = unpaid (read back as PENDING), "PAID_EXTERN" = paid outside Famly.
                   The UI ADDS to the list; whether a server POST does the same is checked by deposit-probe.
   list invoices   GET  /v2/invoicing/invoices?target=Famly.Daycare:Institution|{institutionId}&billPayerIds=...
+  list payments   GET  /v2/invoicing/payments?target=Famly.Daycare:Institution|{institutionId}&billPayerIds=...
+                  -> {"payments": [{id, amount, date, confirmed, transactionStatus ("COMPLETED"), deletedAt,
+                     invoiceIds (empty: Famly takes a payment off the bill payer's balance, not off an invoice), ...}],
+                     "billPayers": [... bank details ...], ...}  (read-only probe 2026-12-08)
   create invoice  GraphQL CreateInvoice, mode "Preview" (nothing saved) or "Persist" (the real invoice).
                   An invoice is per BILL PAYER: it carries every child of that payer.
 
@@ -58,6 +62,22 @@ def list_invoices(rest, institution_id: str, bill_payer_id: str) -> Any:
     return rest.get("/v2/invoicing/invoices",
                     params={"target": f"Famly.Daycare:Institution|{institution_id}",
                             "billPayerIds": bill_payer_id})
+
+
+PAYMENT_FIELDS = ("id", "amount", "date", "confirmed", "transactionStatus", "deletedAt")
+
+
+def list_payments(rest, institution_id: str, bill_payer_id: str) -> list[dict]:
+    """The bill payer's payments, each cut down to PAYMENT_FIELDS: the response also carries the payer's bank
+    details and name, which are dropped here and never kept."""
+    body = rest.get("/v2/invoicing/payments",
+                    params={"target": f"Famly.Daycare:Institution|{institution_id}", "billPayerIds": bill_payer_id})
+    rows = body.get("payments") if isinstance(body, dict) else None
+    if not isinstance(rows, list):
+        raise ValueError("payments list missing from the response")
+    if body.get("next"):  # a further page: never decide on part of the list
+        raise ValueError("payments list has more pages")
+    return [{k: r.get(k) for k in PAYMENT_FIELDS} for r in rows if isinstance(r, dict)]
 
 
 def invoice_variables(bill_payer_id: str, invoice_date: str, due_date: str, range_from: str,
