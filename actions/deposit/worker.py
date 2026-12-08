@@ -143,9 +143,14 @@ class Worker:
         marked = 0
         for members in groups.values():
             lead = members[0][0]
+            written = [inst for _, inst in members if inst.paid_state == store.PAID_WRITTEN]
             try:
                 due = sum((inst.amount for _, inst in members), Decimal("0"))
                 paid = self.paid_payments(lead, min(inst.invoice_on for _, inst in members)) >= due
+                # A refund check looks only at what was due when those deals were marked: a sibling's NEW
+                # deposit invoice raises the group's total but is not a refund.
+                still = (not written or self.paid_payments(lead, min(i.invoice_on for i in written))
+                         >= sum((i.amount for i in written), Decimal("0")))
             except (ValueError, InvalidOperation, TypeError, ArithmeticError) as exc:
                 logger.error("DEPOSIT paid check job=%s unreadable: %s", lead.id, type(exc).__name__)
                 continue
@@ -153,7 +158,7 @@ class Worker:
                 logger.error("DEPOSIT paid check job=%s failed: %s", lead.id, type(exc).__name__)
                 continue
             for job, inst in members:
-                marked += self._paid_one(job, inst, paid)
+                marked += self._paid_one(job, inst, still if inst.paid_state == store.PAID_WRITTEN else paid)
         return marked
 
     def _paid_one(self, job: store.Job, inst: store.Inst, paid: bool) -> int:

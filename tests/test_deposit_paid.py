@@ -201,6 +201,17 @@ class PaidTests(unittest.TestCase):
         self.assertEqual(len(self.note.notices), 2)
         self.assertEqual(len(self.paid_writes()), 2)
 
+    def test_new_sibling_invoice_is_not_a_refund(self):
+        self.rest.payments = [pay(750)]
+        self.sweep()
+        self.sibling(day="2026-12-09")           # B's deposit invoiced after A was marked paid
+        self.sweep()
+        self.assertEqual(self.note.notices, [])
+        self.assertEqual(self.paid_writes(), [(DEAL, "deposit_paid")])
+        self.rest.payments.append(pay(500, "2026-12-09"))
+        self.sweep()
+        self.assertEqual(sorted(self.paid_writes()), [(DEAL, "deposit_paid"), ("222", "deposit_paid")])
+
     def test_backfill_status_write_respects_paid(self):
         self.rest.payments = [pay(750)]
         self.sweep()
