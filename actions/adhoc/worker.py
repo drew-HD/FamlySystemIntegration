@@ -32,6 +32,7 @@ from typing import Any, Callable
 
 from actions.adhoc_plan import planner
 from actions.billing_setup import runner as billing_setup
+from actions.enrolment_form import runner as enrolment_form
 
 from . import config, messages, new_child, store, writes, deal_writeback
 from . import invoice
@@ -527,6 +528,13 @@ def _contacts_and_payer(job, deps, plan, contacts, child_id: str, famly, outcome
             store.update(job.id, outcomes=outcomes)
             if autoinvoice == billing_setup.UNCONFIRMED:
                 problems.append(autoinvoice)
+    # The enrolment form (ENROLMENT_FORM=on) to the new child's family once a contact is on it: once, a problem only.
+    enrolment = enrolment_form.after_contacts(deps.internal, child_id, [o.rsplit(":", 1)[1] for o in made.outcomes])
+    if enrolment:
+        outcomes.append(f"enrolmentform:{enrolment}")
+        store.update(job.id, outcomes=outcomes)
+        if enrolment == enrolment_form.UNCONFIRMED:
+            problems.append(enrolment)
 
 
 def _resume_contacts(job, deps, plan, outcomes: list, problems: list, child_id: str) -> bool:

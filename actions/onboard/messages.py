@@ -103,6 +103,8 @@ _STATIC: dict[str, tuple[str, str]] = {
     "relation_added": (INFO, ""),
     "bill_payer_recipient_linked": (INFO, ""),
     "bill_payer_recipient_present": (INFO, ""),
+    "enrolment_form_sent": (INFO, ""),
+    "enrolment_form_unconfirmed": (CHECK, "The enrolment form could not be confirmed as sent to the family. Check in Famly and send it by hand if it is missing."),
     "bill_payer_recipient_unconfirmed": (CHECK, "The bill payer's contact was sent to Famly as an invoice recipient but could not be confirmed afterwards, so the parent may not see invoices. Check the bill payer's contacts in Famly."),
     "bill_payer_contact_not_found": (CHECK, "The bill payer's contact is not on the child in Famly, so it was not linked to the bill payer and the parent will not see invoices. Link it in Famly by hand."),
     "famly_contact_matches_two_deal_contacts": (NOT_DONE, "One contact on the child in Famly matches two different parents on the deal (they share an email address), so nothing was added for them. Check the parents' email addresses in HubSpot and the child's contacts in Famly."),
