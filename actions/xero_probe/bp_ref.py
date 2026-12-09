@@ -1,13 +1,14 @@
 """famly-bill-payer-ref-probe: can Famly set a bill payer's externalId (the BP code) WITHOUT clearing anything?
 
-`billPayers.update` (public API) requires the name; every other field is optional, and it is unknown whether an
-omitted field is kept or cleared (bank details included). This probe answers that on ONE bill payer whose
-children are ALL verified test children (isTestChild), and on nothing else.
+`billPayers.update` (public API) REPLACES the bill payer: probe 2026-12-09 showed a minimal update (name +
+externalId) CLEARED phone and email, and an empty externalId was ignored (not cleared). So the only safe update
+is an ECHO: read the bill payer fresh, send every input field back exactly as read, change only externalId,
+read again and compare. This probe tries that on ONE bill payer whose children are ALL verified test children.
 
   read    prints the bill payer's externalId and which fields are set (set/empty only, never a value).
-  update  (--confirm) sends {billPayerId, siteId, name (echoed), externalId: PROBE_REF}, reads back and reports
-          every field as same / changed / CLEARED; then a second update puts the old externalId back and reads
-          again. At most MAX_WRITES writes. Values are compared in memory only; never printed, logged or saved.
+  echo    (--confirm) ONE write: every field as just read + externalId = PROBE_REF; reads back and reports every
+          field as same / changed / CLEARED. No restore write (Famly ignores an empty externalId). Values are
+          held in memory only; never printed, logged or saved.
 """
 
 import copy
@@ -19,9 +20,9 @@ from actions.testchild_seed import runner as seed
 HERE = Path(__file__).parent
 READ_QUERY = HERE / "bp_ref_read.graphql"
 UPDATE_MUTATION = HERE / "bp_ref_update.graphql"
-STEPS = ("read", "update")
-PROBE_REF = "BP-PROBE"
-MAX_WRITES = 2
+STEPS = ("read", "echo")
+PROBE_REF = "BP-PROBE-2"
+MAX_WRITES = 1
 FIELDS = ("name", "phone", "address", "email", "accountNumber", "sortCode", "note", "externalId")
 
 
@@ -67,10 +68,18 @@ def compare(before: dict, after: dict, skip=("externalId",)) -> dict:
     return out
 
 
-def _update(gql, node: dict, external_id: str) -> None:
-    gql.execute(query_path=UPDATE_MUTATION, operation_name="XeroBpRefUpdate", variables={"billPayers": [{
-        "billPayerId": node["billPayerId"], "siteId": node["siteId"], "name": node["name"],
-        "externalId": external_id}]})
+ADDRESS_KEYS = ("street", "zip", "city", "state", "country")
+
+
+def echo_body(node: dict, external_id: str) -> dict:
+    """Every BillPayerUpdateInput field exactly as read; only externalId differs. A field read as null is sent as
+    null (omitting it would clear it just the same)."""
+    address = node.get("address")
+    return {"billPayerId": node["billPayerId"], "siteId": node["siteId"], "name": node["name"],
+            "phone": node.get("phone"),
+            "address": {k: address.get(k) for k in ADDRESS_KEYS} if isinstance(address, dict) else None,
+            "email": node.get("email"), "accountNumber": node.get("accountNumber"),
+            "sortCode": node.get("sortCode"), "note": node.get("note"), "externalId": external_id}
 
 
 def run(steps: list[str], confirm: bool, site_id: str, bill_payer_id: str, gql, rest,
@@ -78,8 +87,8 @@ def run(steps: list[str], confirm: bool, site_id: str, bill_payer_id: str, gql, 
     steps = list(dict.fromkeys(steps))
     if not steps or any(s not in STEPS for s in steps):
         raise ProbeRefused(f"choose --step from {', '.join(STEPS)}")
-    if "update" in steps and not confirm:
-        raise ProbeRefused("the update step needs --confirm")
+    if "echo" in steps and not confirm:
+        raise ProbeRefused("the echo step needs --confirm")
 
     def verified() -> dict:
         node = read_bill_payer(gql, site_id, bill_payer_id)
@@ -90,40 +99,21 @@ def run(steps: list[str], confirm: bool, site_id: str, bill_payer_id: str, gql, 
             raise ProbeRefused("the bill payer has a child that is not a verified test child; nothing written")
         return node
 
-    node = verified()
+    node = verified()  # the fresh read the echo is built from
     result = {"bill_payer_id": bill_payer_id, "externalId_before": node.get("externalId")}
     out(f"bill payer {bill_payer_id}: externalId {node.get('externalId')!r}")
     out("fields set: " + ", ".join(f"{f}={'set' if _set(node.get(f)) else 'empty'}" for f in FIELDS if f != "externalId"))
-    if "update" not in steps:
+    if "echo" not in steps:
         return result
 
-    writes = 0
-    original = node.get("externalId") or ""
-    try:
-        _update(gql, node, PROBE_REF)
-        writes += 1
-        after = verified()
-        result["set_ok"] = after.get("externalId") == PROBE_REF
-        result["after_set"] = compare(node, after)
-        out(f"after setting {PROBE_REF!r}: externalId {'OK' if result['set_ok'] else repr(after.get('externalId'))}")
-        out("  " + ", ".join(f"{k}={v}" for k, v in result["after_set"].items()))
-    finally:
-        # always try to put the old externalId back, even if the set or its read-back failed
-        if writes < MAX_WRITES:
-            try:
-                _update(gql, node, original)
-                writes += 1
-            except Exception:  # noqa: BLE001 - report, never hide
-                out(f"RESTORE FAILED: externalId may still be {PROBE_REF!r}; reset it by hand")
-                raise
-    restored = verified()
-    stored = restored.get("externalId")
-    result["restored"] = (stored or "") == original
-    result["restored_as"] = "null" if stored is None else ("empty string" if stored == "" else "value")
-    result["after_restore"] = compare(node, restored)
-    out(f"restored externalId: {'OK' if result['restored'] else 'NO: ' + repr(stored)} "
-        f"(stored as {result['restored_as']}; before: {'null' if node.get('externalId') is None else 'set'})")
-    out("  " + ", ".join(f"{k}={v}" for k, v in result["after_restore"].items()))
-    if any(v == "CLEARED" for v in result.get("after_set", {}).values()):
-        out("WARNING: the update CLEARED fields it was not given; fix them by hand on this test bill payer.")
+    gql.execute(query_path=UPDATE_MUTATION, operation_name="XeroBpRefUpdate",
+                variables={"billPayers": [echo_body(node, PROBE_REF)]})
+    after = verified()
+    result["set_ok"] = after.get("externalId") == PROBE_REF
+    result["after_echo"] = compare(node, after)
+    out(f"after the echo with {PROBE_REF!r}: externalId {'OK' if result['set_ok'] else repr(after.get('externalId'))}")
+    out("  " + ", ".join(f"{k}={v}" for k, v in result["after_echo"].items()))
+    bad = [k for k, v in result["after_echo"].items() if v != "same"]
+    out("ECHO SAFE: every field unchanged" if not bad and result["set_ok"]
+        else f"WARNING: fields not unchanged: {', '.join(bad) or '-'}; fix them by hand on this test bill payer.")
     return result

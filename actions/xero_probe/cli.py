@@ -52,13 +52,13 @@ class InvoiceProbe:
 class BillPayerRefProbe:
     NAME = "famly-bill-payer-ref-probe"
     HELP = ("Famly bill payer externalId probe on ONE bill payer whose children are all test children "
-            "(read; update sets then restores, needs --confirm)")
+            "(read; echo = one full-record update changing only externalId, needs --confirm)")
 
     @staticmethod
     def add_args(parser: argparse.ArgumentParser) -> None:
         from . import bp_ref
         parser.add_argument("--step", action="append", choices=bp_ref.STEPS, required=True)
-        parser.add_argument("--confirm", action="store_true", help=f"Required for update ({bp_ref.MAX_WRITES} writes)")
+        parser.add_argument("--confirm", action="store_true", help=f"Required for echo ({bp_ref.MAX_WRITES} write)")
         parser.add_argument("--site", required=True, choices=runner.SITES)
         parser.add_argument("--bill-payer-id", required=True)
 
