@@ -1,7 +1,7 @@
 """Step 1 of the Famly -> Xero sync: read-only probes. Nothing is written to Xero or Famly.
 
-  xero-auth            one-time OAuth consent; stores tokens in var/ (core/xero.py).
-  xero-probe           lists the connected Xero organisations, resolves HDCITY/HDWEST/HDCW by exact name and
+  xero-probe           per site (one Xero custom connection each): gets a token, checks the connection reaches
+                       exactly the expected company (core/xero.py SITE_ORGS), prints the granted scopes and
                        checks the accounts the sync posts to (REQUIRED_ACCOUNTS) exist, are active and typed right.
   famly-invoice-probe  reads one site's Famly invoices (per bill payer, up to --limit payers) and tallies the
                        line shape the account rules depend on: line types (which one is a deposit?), keys per
@@ -61,23 +61,22 @@ def check_accounts(accounts: list[dict]) -> list[str]:
     return problems
 
 
-def xero_probe(client, out: Callable[[str], None] = print) -> dict:
-    connections = client.connections()
-    out(f"connected Xero organisations: {len(connections)}")
-    for c in connections:
-        out(f"  {c.get('tenantId')}  {c.get('tenantName')}  ({c.get('tenantType')})")
-    try:
-        tenants = xero.resolve_tenants(connections)
-    except xero.XeroError as exc:
-        out(f"NOT RESOLVED: {exc}")
-        return {"resolved": False, "sites": {}}
-    result = {"resolved": True, "sites": {}}
-    for site, tenant_id in tenants.items():
-        accounts = client.accounts(tenant_id)
+def xero_probe(make_client: Callable[[str], Any], sites=SITES, out: Callable[[str], None] = print) -> dict:
+    """One site's failure (missing settings, wrong company, HTTP error) is reported and the next site runs."""
+    result = {}
+    for site in sites:
+        try:
+            client = make_client(site)
+            accounts = client.accounts()
+        except (xero.XeroError, xero.XeroConfigError) as exc:
+            out(f"{site}: FAILED: {exc}")
+            result[site] = {"ok": False, "error": str(exc)}
+            continue
         _save(f"accounts_{site}", accounts)
         problems = check_accounts(accounts)
-        result["sites"][site] = {"tenant_id": tenant_id, "problems": problems}
-        out(f"{site} -> {xero.SITE_ORGS[site]}: accounts {'OK' if not problems else 'PROBLEMS'}")
+        result[site] = {"ok": not problems, "problems": problems, "scopes": client.granted_scopes}
+        out(f"{site} -> {xero.SITE_ORGS[site]} ({client.tenant_id()}): accounts {'OK' if not problems else 'PROBLEMS'}")
+        out(f"  granted scopes: {client.granted_scopes or '(none listed)'}")
         for line in problems:
             out(f"  {line}")
         names = {str(a.get("Code")): a.get("Name") for a in accounts if isinstance(a, dict)}

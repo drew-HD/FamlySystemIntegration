@@ -23,7 +23,7 @@ Add new entries as one or two lines, in the pipeline file when there is one. Whe
 - FAMLY_SYNC_BILL_PAYER on | off (default off; the contact sync moves the HubSpot Bill Payer label only when on and FAMLY_SYNC_MODE=live).
 - FAMLY_WEBHOOK_SECRETS `site=secret,...` (one Famly webhook per nursery; unknown site = 404).
 - REFERENCE_DIR (outside the repo, shared by web, workers and cron), PREVIEW_STORE_PATH, ONBOARD_STORE_PATH.
-- Secrets (never print): XERO_CLIENT_SECRET and var/xero_tokens.json, FAMLY_ACCESS_TOKEN, HUBSPOT_TOKEN, SLACK_BOT_TOKEN, SLACK_SIGNING_SECRET, INTAKE_SHARED_SECRET.
+- Secrets (never print): XERO_<SITE>_CLIENT_SECRET, FAMLY_ACCESS_TOKEN, HUBSPOT_TOKEN, SLACK_BOT_TOKEN, SLACK_SIGNING_SECRET, INTAKE_SHARED_SECRET.
 
 ## Open work and parked
 - HubSpot workflow: add the deal record id to the plan_preview webhook body and remove the step that sets famly_plan_uploaded (no flag is written until the id is sent).

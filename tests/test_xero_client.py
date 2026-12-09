@@ -1,15 +1,11 @@
-"""core/xero.py: read-only transport, token refresh under a lock, retries, exact-name tenant resolution."""
+"""core/xero.py: per-company custom connection, read-only transport, retries, right-company check."""
 
-import json
-import os
-import stat
-import tempfile
 import unittest
-from pathlib import Path
+from unittest import mock
 
 from core import xero
 
-CFG = {"client_id": "cid", "client_secret": "csecret", "redirect_uri": "https://localhost/cb", "scopes": "x"}
+ENV = {"XERO_HDCITY_CLIENT_ID": "cid", "XERO_HDCITY_CLIENT_SECRET": "csecret"}
 
 
 class Resp:
@@ -25,108 +21,93 @@ class Resp:
 class FakeSession:
     """GET replies come from `gets` in order; POST (token endpoint only) from `posts`."""
 
-    def __init__(self, gets=(), posts=()):
-        self.gets, self.posts = list(gets), list(posts)
+    def __init__(self, gets=(), posts=None):
+        self.gets = list(gets)
+        self.posts = list(posts) if posts is not None else None
         self.calls = []
 
     def get(self, url, headers=None, params=None, timeout=None):
         self.calls.append(("GET", url, headers))
         return self.gets.pop(0)
 
-    def post(self, url, data=None, headers=None, timeout=None):
-        self.calls.append(("POST", url, data))
+    def post(self, url, data=None, auth=None, headers=None, timeout=None):
+        self.calls.append(("POST", url, data, auth))
+        if self.posts is None:
+            return token()
         return self.posts.pop(0)
 
     def __getattr__(self, name):  # put/patch/delete must never be reached
         raise AssertionError(f"session.{name} called")
 
 
-def token(access="new-access", refresh="new-refresh"):
-    return Resp(200, {"access_token": access, "refresh_token": refresh, "expires_in": 1800})
+def token(access="tok", scope="accounting.settings.read"):
+    return Resp(200, {"access_token": access, "expires_in": 1800, "scope": scope})
+
+
+CITY = [{"tenantId": "t-city", "tenantName": "HD City Ltd", "tenantType": "ORGANISATION"}]
 
 
 class Base(unittest.TestCase):
     def setUp(self):
-        self.dir = tempfile.TemporaryDirectory()
-        self.store = xero.TokenStore(Path(self.dir.name) / "xero_tokens.json")
+        patcher = mock.patch.dict("os.environ", ENV)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.now = 1_000_000.0
 
-    def tearDown(self):
-        self.dir.cleanup()
-
-    def seed(self, expires_in=1000):
-        self.store.write({"access_token": "old-access", "refresh_token": "old-refresh",
-                          "expires_at": self.now + expires_in})
-
-    def client(self, session):
-        return xero.XeroClient(store=self.store, session=session, cfg=CFG, sleep=lambda s: None,
-                               clock=lambda: self.now)
+    def client(self, session, site="HDCITY"):
+        return xero.XeroClient(site, session=session, sleep=lambda s: None, clock=lambda: self.now)
 
 
 class TokenTests(Base):
-    def test_valid_token_used_without_refresh(self):
-        self.seed()
-        s = FakeSession(gets=[Resp(200, [])])
-        self.client(s).connections()
-        self.assertEqual([c[0] for c in s.calls], ["GET"])
-        self.assertEqual(s.calls[0][2]["Authorization"], "Bearer old-access")
+    def test_client_credentials_grant_with_site_secrets(self):
+        s = FakeSession(gets=[Resp(200, CITY)])
+        c = self.client(s)
+        c.connections()
+        post = s.calls[0]
+        self.assertEqual(post[2], {"grant_type": "client_credentials"})
+        self.assertEqual(post[3], ("cid", "csecret"))
+        self.assertEqual(s.calls[1][2]["Authorization"], "Bearer tok")
+        self.assertEqual(c.granted_scopes, "accounting.settings.read")
 
-    def test_expired_token_refreshed_and_new_pair_stored_0600(self):
-        self.seed(expires_in=10)  # inside the 60 s margin
-        s = FakeSession(gets=[Resp(200, [])], posts=[token()])
-        self.client(s).connections()
-        self.assertEqual(s.calls[0][0], "POST")
-        self.assertEqual(s.calls[0][2]["refresh_token"], "old-refresh")
-        saved = json.loads(self.store.path.read_text())
-        self.assertEqual(saved["refresh_token"], "new-refresh")
-        self.assertEqual(stat.S_IMODE(os.stat(self.store.path).st_mode), 0o600)
-        self.assertFalse(self.store.path.with_suffix(".json.tmp").exists())
+    def test_token_reused_until_near_expiry(self):
+        s = FakeSession(gets=[Resp(200, [])] * 3)
+        c = self.client(s)
+        c.connections()
+        self.now += 1000
+        c.connections()
+        self.now += 760  # inside the 60 s margin
+        c.connections()
+        self.assertEqual([x[0] for x in s.calls], ["POST", "GET", "GET", "POST", "GET"])
 
-    def test_stale_memory_token_uses_pair_another_process_stored(self):
-        self.seed()
-        s = FakeSession(gets=[Resp(200, []), Resp(200, [])])
-        client = self.client(s)
-        client.connections()
-        self.store.write({"access_token": "other-access", "refresh_token": "other-refresh",
-                          "expires_at": self.now + 5000})
-        self.now += 990  # memory token now inside the margin; the file's pair is fresh
-        client.connections()
-        self.assertEqual([c[0] for c in s.calls], ["GET", "GET"])
-        self.assertEqual(s.calls[1][2]["Authorization"], "Bearer other-access")
-
-    def test_401_refreshes_once_then_raises(self):
-        self.seed()
-        s = FakeSession(gets=[Resp(401), Resp(401)], posts=[token()])
+    def test_401_new_token_once_then_raises(self):
+        s = FakeSession(gets=[Resp(401), Resp(401)])
         with self.assertRaises(xero.XeroError) as cm:
             self.client(s).connections()
         self.assertEqual(cm.exception.status_code, 401)
-        self.assertEqual([c[0] for c in s.calls], ["GET", "POST", "GET"])
+        self.assertEqual([x[0] for x in s.calls], ["POST", "GET", "POST", "GET"])
 
-    def test_failed_refresh_keeps_old_tokens_and_hides_body(self):
-        self.seed(expires_in=0)
-        s = FakeSession(posts=[Resp(400, {"error": "invalid_grant secret-ish"})])
+    def test_failed_token_hides_body(self):
+        s = FakeSession(posts=[Resp(400, {"error": "invalid_client secret-ish"})])
         with self.assertRaises(xero.XeroError) as cm:
             self.client(s).connections()
-        self.assertNotIn("invalid_grant", str(cm.exception))
-        self.assertEqual(json.loads(self.store.path.read_text())["refresh_token"], "old-refresh")
+        self.assertNotIn("invalid_client", str(cm.exception))
 
-    def test_no_token_file_is_a_config_error(self):
-        with self.assertRaises(xero.XeroConfigError):
-            self.client(FakeSession()).connections()
+    def test_missing_settings_is_a_config_error(self):
+        with self.assertRaises(xero.XeroConfigError) as cm:
+            self.client(FakeSession(), site="HDWEST")
+        self.assertIn("XERO_HDWEST_CLIENT_ID", str(cm.exception))
 
 
 class TransportTests(Base):
     def test_429_retried_then_ok_and_tenant_header_sent(self):
-        self.seed()
-        s = FakeSession(gets=[Resp(429, headers={"Retry-After": "2"}), Resp(200, {"Accounts": []})])
-        self.assertEqual(self.client(s).accounts("tenant-1"), [])
-        self.assertEqual(s.calls[-1][2]["xero-tenant-id"], "tenant-1")
+        s = FakeSession(gets=[Resp(200, CITY), Resp(429, headers={"Retry-After": "2"}), Resp(200, {"Accounts": []})])
+        self.assertEqual(self.client(s).accounts(), [])
+        self.assertEqual(s.calls[-1][2]["xero-tenant-id"], "t-city")
 
     def test_error_never_carries_the_body(self):
-        self.seed()
         s = FakeSession(gets=[Resp(400, {"Message": "Jane Parent"})])
         with self.assertRaises(xero.XeroError) as cm:
-            self.client(s).accounts("t")
+            self.client(s).connections()
         self.assertNotIn("Jane", str(cm.exception))
 
     def test_client_has_no_write_methods(self):
@@ -134,20 +115,17 @@ class TransportTests(Base):
             self.assertFalse(hasattr(xero.XeroClient, name))
 
 
-class ResolveTests(unittest.TestCase):
-    def conns(self, *pairs):
-        return [{"tenantId": i, "tenantName": n, "tenantType": "ORGANISATION"} for i, n in pairs]
-
-    def test_exact_names_resolve(self):
-        got = xero.resolve_tenants(self.conns(("a", "HD City Ltd"), ("b", "HD Westminster Ltd"),
-                                              ("c", "HD Southwark Ltd"), ("d", "Hatching Dragons Ltd")))
-        self.assertEqual(got, {"HDCITY": "a", "HDWEST": "b", "HDCW": "c"})
-
-    def test_missing_or_duplicate_org_refused(self):
+class RightCompanyTests(Base):
+    def test_wrong_company_refused(self):
+        s = FakeSession(gets=[Resp(200, [{"tenantId": "x", "tenantName": "HD Westminster Ltd"}])])
         with self.assertRaises(xero.XeroError) as cm:
-            xero.resolve_tenants(self.conns(("a", "HD City Ltd"), ("a2", "HD City Ltd"), ("b", "HD Westminster Ltd")))
-        self.assertIn("HDCITY", str(cm.exception))
-        self.assertIn("HDCW", str(cm.exception))
+            self.client(s).accounts()
+        self.assertIn("expected 'HD City Ltd'", str(cm.exception))
+
+    def test_more_than_one_company_refused(self):
+        s = FakeSession(gets=[Resp(200, CITY + [{"tenantId": "y", "tenantName": "HD City Ltd"}])])
+        with self.assertRaises(xero.XeroError):
+            self.client(s).tenant_id()
 
 
 if __name__ == "__main__":

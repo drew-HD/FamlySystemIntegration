@@ -48,7 +48,6 @@ from actions.plan_change.cli_worker import Status as plan_change_status
 from actions.plan_change.cli_worker import Worker as plan_change_worker
 from actions.hubspot_work_number import cli as hubspot_work_number_migrate
 from actions.deposit import cli_probe as deposit_probe
-from actions.xero_probe.cli import Auth as xero_auth
 from actions.xero_probe.cli import InvoiceProbe as famly_invoice_probe
 from actions.xero_probe.cli import Probe as xero_probe
 from actions.deposit import cli_invoice_probe as deposit_invoice_probe
@@ -139,7 +138,6 @@ ACTIONS = [
     adhoc_probe_write,
     deposit_probe,
     deposit_invoice_probe,
-    xero_auth,
     xero_probe,
     famly_invoice_probe,
     deposit_enqueue,

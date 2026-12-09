@@ -26,6 +26,35 @@ class AccountTests(unittest.TestCase):
         self.assertTrue(any(p.startswith("7100: missing") for p in problems))
 
 
+class FakeClient:
+    def __init__(self, site, accounts=GOOD, error=None):
+        self.site, self._accounts, self._error = site, accounts, error
+        self.granted_scopes = "accounting.settings.read"
+
+    def accounts(self):
+        if self._error:
+            raise self._error
+        return self._accounts
+
+    def tenant_id(self):
+        return "t-" + self.site
+
+
+class XeroProbeTests(unittest.TestCase):
+    def test_one_site_failing_does_not_stop_the_others(self):
+        def make(site):
+            if site == "HDWEST":
+                raise runner.xero.XeroConfigError("Xero settings missing: XERO_HDWEST_CLIENT_ID")
+            return FakeClient(site, accounts=GOOD[:3] if site == "HDCW" else GOOD)
+        out = []
+        with mock.patch.object(runner, "_save"):
+            result = runner.xero_probe(make, out=out.append)
+        self.assertTrue(result["HDCITY"]["ok"])
+        self.assertFalse(result["HDWEST"]["ok"])
+        self.assertEqual(result["HDCW"]["problems"], ["7100: missing"])
+        self.assertIn("granted scopes: accounting.settings.read", "\n".join(out))
+
+
 def invoice(inv_id, day, lines, **extra):
     return dict({"id": inv_id, "type": "invoice", "status": 1, "date": day, "lines": lines}, **extra)
 
