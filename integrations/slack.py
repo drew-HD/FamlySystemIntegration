@@ -937,13 +937,22 @@ def post_adhoc_gate(text: str, value: str) -> str | None:
         _button("Reject", ACTION_ADHOC_REJECT, value, "danger")]), "ad hoc approval request")
 
 
-def post_adhoc_match(text: str, value: str) -> str | None:
-    """The ad hoc child-match question: That's the child / Sibling: create a new child / Create a new child / Reject."""
-    return _post_onboard_blocks(text, _adhoc_blocks(text, [
-        _button("That's the child", ACTION_ADHOC_MATCH_YES, value, "primary"),
-        _button("Sibling: create a new child", ACTION_ADHOC_MATCH_SIBLING, value),
-        _button("Create a new child", ACTION_ADHOC_MATCH_NEW, value),
-        _button("Reject", ACTION_ADHOC_REJECT, value, "danger")]), "ad hoc child-match question")
+def post_adhoc_match(text: str, value: str, choices: list | None = None) -> str | None:
+    """The ad hoc child-match question: That's the child / Sibling: create a new child / Create a new child / Reject.
+    `choices` (several Famly children): [(label, value carrying that child's id)], one "That's <name>" button each,
+    each in its own actions block (an action_id must be unique within a block)."""
+    rest = [_button("Sibling: create a new child", ACTION_ADHOC_MATCH_SIBLING, value),
+            _button("Create a new child", ACTION_ADHOC_MATCH_NEW, value),
+            _button("Reject", ACTION_ADHOC_REJECT, value, "danger")]
+    if not choices:
+        return _post_onboard_blocks(text, _adhoc_blocks(text, [
+            _button("That's the child", ACTION_ADHOC_MATCH_YES, value, "primary"), *rest]),
+            "ad hoc child-match question")
+    blocks = [{"type": "section", "text": {"type": "mrkdwn", "text": text}}]
+    blocks += [{"type": "actions", "elements": [_button(label[:75], ACTION_ADHOC_MATCH_YES, choice_value)]}
+               for label, choice_value in choices]
+    blocks.append({"type": "actions", "elements": rest})
+    return _post_onboard_blocks(text, blocks, "ad hoc child-match question")
 
 
 def post_adhoc_hold(text: str, value: str) -> str | None:

@@ -170,7 +170,7 @@ def blocked_text(deal_id: str, done_at: str | None) -> str:
 
 
 def gate_text(plan: dict, digest: str, mode: str, changed: bool = False, child_name: str | None = None,
-              reopen: bool = False, invoice_on: bool = False, sibling: tuple[str, str | None] | None = None) -> str:
+              reopen: bool = False, invoice_on: bool = False, sibling: list | None = None) -> str:
     """The plan approval message. For an EXISTING child it carries the Famly child's name and id (Drew,
     2026-11-24); `child_name` comes from memory at post time and is never stored."""
     dry = DRY if mode == "dry" else ""
@@ -189,9 +189,9 @@ def gate_text(plan: dict, digest: str, mode: str, changed: bool = False, child_n
                          "run made the child but stopped before its contacts)")
     else:
         lines.append("Child doesn't exist in Famly, to be created")
-        if sibling:                                      # (Famly id, name from memory) of the sibling in Famly
-            lines.append(f"Sibling of {sibling[1] or 'name not available'} (Famly Id: {sibling[0]}): saved as "
-                         "siblings in the children registry after the child is created")
+        if sibling:                                      # [(Famly id, name from memory)] of the siblings in Famly
+            who = " and ".join(f"{name or 'name not available'} (Famly Id: {child_id})" for child_id, name in sibling)
+            lines.append(f"Sibling of {who}: saved as siblings in the children registry after the child is created")
         lines += _new_child_lines(plan)
     lines.append("Ad hoc only child" if plan["adHocOnly"] else "Standard child booking ad hoc")
     lines += operations_lines(plan, child_name, booked=False)
@@ -238,23 +238,26 @@ def _new_child_lines(plan: dict) -> list[str]:
     return lines
 
 
-def match_text(plan: dict, famly_name: str, child_id: str, mode: str, other_holds=()) -> str:
-    """The child-match question. Carries the Famly child's NAME and the deal id (the one Slack exception).
-    `other_holds`: the deal's other hold codes, listed so they can be fixed before an answer is given (the answer
-    re-plans the deal; a hold still there is posted again with Retry, and the answer is kept)."""
+def match_text(plan: dict, candidates, mode: str, other_holds=()) -> str:
+    """The child-match question. `candidates`: [(Famly id, name)], names read into memory for the post (the Slack
+    exception), with the deal id. `other_holds`: the deal's other hold codes, listed so they can be fixed before an
+    answer is given (the answer re-plans the deal; a hold still there is posted again with Retry)."""
     dry = DRY if mode == "dry" else ""
+    several = len(candidates) > 1
     why = ("A child in the children registry has the same date of birth and a similar name (it may be the same "
            "child, or a twin or sibling)." if plan["match"].get("reason") == "registry_similar" else
-           "A parent's email on this deal matches a child in Famly, but the name or date of birth on the deal is "
-           "different (it may be a sibling).")
+           f"A parent's email on this deal matches {'these children' if several else 'a child'} in Famly, but the "
+           "name or date of birth on the deal is different (it may be a sibling).")
+    names = [f"Famly child: *{name or 'name not available'}* (id {child_id})" for child_id, name in candidates]
+    pick = ("press *That's <name>* for the right one" if several else "press *That's the child*")
     return "\n".join([
         f"*{dry}Ad hoc: is this the correct child?*",
         f"Deal: {deal_link(plan['dealId'])} · Site: {site_name(plan.get('site'))}",
         why,
-        f"Famly child: *{famly_name or 'name not available'}* (id {child_id})",
-        "Check the deal in HubSpot. If this is the right child press *That's the child*; if the deal is for a "
-        "brother or sister of this child press *Sibling: create a new child*; if it is for an unrelated child press "
-        "*Create a new child*.",
+        *names,
+        f"Check the deal in HubSpot. If the deal is for {'one of these children' if several else 'this child'} {pick}; "
+        f"if it is for a brother or sister of {'these children' if several else 'this child'} press *Sibling: create "
+        "a new child*; if it is for an unrelated child press *Create a new child*.",
         *_other_hold_lines(other_holds, plan.get("details"))])
 
 
@@ -322,10 +325,10 @@ def done_text(plan: dict, booked_ids: list, outcomes: dict, problems: list, mode
     return "\n".join(lines)
 
 
-def siblings_text(deal_id: str, child_name: str | None, sibling_name: str | None, code: str) -> str:
+def siblings_text(deal_id: str, child_name: str | None, sibling_names, code: str) -> str:
     """After a "Sibling: create a new child" answer and the create: both children's NAMES (the Slack exception)
     and the deal link."""
     text = (f"👪 Siblings: *{child_name or 'name not available'}* (deal {deal_link(deal_id)}) and "
-            f"*{sibling_name or 'name not available'}*.")
+            + " and ".join(f"*{n or 'name not available'}*" for n in sibling_names) + ".")
     return text + (" Saved in the children registry." if code in ("added", "already")
                    else " ⚠️ The link could not be saved in the children registry; ask an admin.")

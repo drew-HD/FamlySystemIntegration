@@ -43,16 +43,30 @@ _RESULT_CODES = {
 }
 
 
-def button_value(job_id: str, plan_hash: str, nonce: str | None) -> str:
-    return f"{job_id}:{plan_hash[:HASH_PREFIX]}:{nonce or ''}"
+def button_value(job_id: str, plan_hash: str, nonce: str | None, child_id: str | None = None) -> str:
+    """`child_id`: on a "That's <name>" button when the question offers several Famly children."""
+    value = f"{job_id}:{plan_hash[:HASH_PREFIX]}:{nonce or ''}"
+    return f"{value}:{child_id}" if child_id else value
 
 
 def _parse(value: str | None) -> tuple[str | None, str | None, str | None]:
     if not value or ":" not in value:
         return None, None, None
     job_id, _, rest = value.partition(":")
-    prefix, _, nonce = rest.partition(":")
+    prefix, _, rest = rest.partition(":")
+    nonce = rest.partition(":")[0]
     return job_id or None, prefix or None, nonce or None
+
+
+def _picked_child(value: str | None) -> str | None:
+    """The Famly child id a "That's <name>" button carries (the 4th part), if any."""
+    parts = (value or "").split(":", 3)
+    return parts[3] or None if len(parts) == 4 else None
+
+
+def _candidates(job) -> list[str]:
+    """The Famly children the job's planned question offered (from the stored plan, never from the button)."""
+    return [str(c) for c in (((job.plan or {}).get("match") or {}).get("candidateIds") or [])]
 
 
 def handle_click(action_id: str, value: str | None, user: str | None) -> str:
@@ -108,10 +122,18 @@ def _decide(action_id: str, value: str | None, user: str | None) -> str:
         return MSG_HANDLED
     if action_id in MATCH_ANSWERS and job.question == "match":
         decision, message = MATCH_ANSWERS[action_id]
-        if decision in ("confirmed", "sibling") and not job.candidate_child_id:
-            return MSG_STALE
-        if store.transition(job.id, store.AWAITING_APPROVAL, store.QUEUED, match_decision=decision,
-                            approval_nonce=None):
+        fields: dict = {"match_decision": decision}
+        candidates = _candidates(job)
+        if decision == "confirmed":
+            picked = _picked_child(value) or job.candidate_child_id
+            if not picked or picked not in candidates:       # only a child the question offered
+                return MSG_STALE
+            fields["candidate_child_id"] = picked
+        elif decision == "sibling":
+            if not candidates:
+                return MSG_STALE
+            fields["sibling_ids"] = candidates
+        if store.transition(job.id, store.AWAITING_APPROVAL, store.QUEUED, approval_nonce=None, **fields):
             logger.info("ADHOC MATCH job=%s deal=%s decision=%s user=%s", job.id, job.deal_id, decision, user)
             return message
         return MSG_HANDLED
@@ -135,7 +157,8 @@ def _retry(job, nonce, user) -> str:
     # carried: the planner applies it before the deal's own match, so after a HubSpot fix it could book the wrong child.
     carried = job.match_decision if job.match_decision in CARRIED_ON_RETRY else None
     result = store.enqueue(job.deal_id, mode, source=job.source, match_decision=carried,
-                           candidate_child_id=job.candidate_child_id if carried else None)
+                           candidate_child_id=job.candidate_child_id if carried else None,
+                           sibling_ids=job.sibling_ids if carried == "sibling" else None)
     logger.info("ADHOC RETRY job=%s deal=%s result=%s new_job=%s user=%s", job.id, job.deal_id, result.outcome,
                 result.job.id, user)
     return {store.CREATED: MSG_RETRY_QUEUED, store.ALREADY_QUEUED: MSG_RETRY_BUSY,

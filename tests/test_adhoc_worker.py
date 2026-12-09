@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from actions.adhoc import approval, cli_enqueue, store, worker
+from actions.adhoc import approval, cli_enqueue, notifier, store, worker
 from actions.adhoc import writes as writes_mod
 from integrations import slack
 
@@ -39,7 +39,8 @@ class FakeNotifier:
         return None if self.fail else f"C1:{len(self.sent)}"
 
     def gate(self, text, job_id, plan_hash, nonce): return self._post("gate", text, job=job_id, hash=plan_hash, nonce=nonce)
-    def match(self, text, job_id, plan_hash, nonce): return self._post("match", text, job=job_id, hash=plan_hash, nonce=nonce)
+    def match(self, text, job_id, plan_hash, nonce, choices=None):
+        return self._post("match", text, job=job_id, hash=plan_hash, nonce=nonce, choices=choices)
     def hold(self, text, job_id, nonce): return self._post("hold", text, job=job_id, hash="", nonce=nonce)
     def notice(self, text): return self._post("notice", text) is not None
 
@@ -270,9 +271,39 @@ class ApprovalTests(Case):
         self.assertEqual(self.calls[0], {"confirmed_child_id": None, "force_new": True})
         self.assertEqual(store.get(job.id).question, "plan")
 
-    def test_a_mismatch_with_several_candidates_gets_no_question(self):
-        _r, job = self.run_job(plan(holds=[worker.MATCH_HOLD], child=(), candidates=["a", "b"]))
+    def test_more_than_four_candidates_gets_no_question(self):
+        _r, job = self.run_job(plan(holds=[worker.MATCH_HOLD], child=(), candidates=["a", "b", "c", "d", "e"]))
         self.assertEqual((job.status, self.notifier.sent[-1]["kind"]), (store.HELD, "hold"))
+
+    def test_two_candidates_get_one_button_each_and_only_an_offered_child_is_accepted(self):
+        job = self.waiting(plan(holds=[worker.MATCH_HOLD], child=(), candidates=["a", "b"]))
+        question = self.notifier.sent[-1]
+        self.assertEqual((job.status, job.candidate_child_id), (store.AWAITING_APPROVAL, None))
+        self.assertEqual(question["choices"], [("a", "Zed Quill"), ("b", "Zed Quill")])
+        self.assertIn("(id a)", question["text"])
+        self.assertIn("(id b)", question["text"])
+        base = self.notifier.value()
+        forged = approval.button_value(question["job"], question["hash"], question["nonce"], "z")
+        self.assertEqual(approval.handle_click(slack.ACTION_ADHOC_MATCH_YES, forged, "u"), approval.MSG_STALE)
+        self.assertEqual(approval.handle_click(slack.ACTION_ADHOC_MATCH_YES, base, "u"), approval.MSG_STALE)  # no pick
+        picked = approval.button_value(question["job"], question["hash"], question["nonce"], "b")
+        self.assertEqual(approval.handle_click(slack.ACTION_ADHOC_MATCH_YES, picked, "u"), approval.MSG_MATCH_YES)
+        self.assertEqual((store.get(job.id).match_decision, store.get(job.id).candidate_child_id), ("confirmed", "b"))
+        self.calls.clear()
+        self.step(plan(child=("b",)))
+        self.assertEqual(self.calls[0], {"confirmed_child_id": "b", "force_new": False})
+
+    def test_sibling_with_two_candidates_stores_both_and_retry_carries_them(self):
+        job = self.waiting(plan(holds=[worker.MATCH_HOLD, "session_date_past"], child=(), candidates=["a", "b"]))
+        self.assertEqual(approval.handle_click(slack.ACTION_ADHOC_MATCH_SIBLING, self.notifier.value(), "u"),
+                         approval.MSG_MATCH_SIBLING)
+        self.assertEqual(store.get(job.id).sibling_ids, ["a", "b"])
+        self.step(plan(holds=["session_date_past"], child=()))
+        approval.handle_click(slack.ACTION_ADHOC_RETRY, self.notifier.value(), "u")
+        fresh = store.active_for_deal("1")
+        self.assertEqual((fresh.match_decision, fresh.sibling_ids), ("sibling", ["a", "b"]))
+        self.step(plan(child=()))
+        self.assertIn("Sibling of Zed Quill (Famly Id: a) and Zed Quill (Famly Id: b)", self.notifier.sent[-1]["text"])
 
     def test_the_question_is_asked_with_other_holds_and_lists_them(self):
         _r, job = self.run_job(plan(holds=[worker.MATCH_HOLD, "session_date_past"], child=(), candidates=["a"]))
@@ -329,7 +360,7 @@ class ApprovalTests(Case):
     def test_sibling_without_a_candidate_is_stale(self):
         job = self.waiting(plan(holds=[worker.MATCH_HOLD], child=(), candidates=["c9"]))
         value = self.notifier.value()
-        store.update(job.id, candidate_child_id=None)
+        store.update(job.id, plan_json=dict(store.get(job.id).plan, match={"childIds": []}))
         self.assertEqual(approval.handle_click(slack.ACTION_ADHOC_MATCH_SIBLING, value, "u"), approval.MSG_STALE)
         self.assertEqual(store.get(job.id).status, store.AWAITING_APPROVAL)
 
@@ -461,6 +492,22 @@ class LiveWriteTests(Case):
 
 
 class SlackWiringTests(unittest.TestCase):
+    def test_several_children_get_a_button_each_in_its_own_block(self):
+        seen = {}
+
+        def fake_post(text, blocks, label):
+            seen["blocks"] = blocks
+            return "C:1"
+        with mock.patch.object(slack, "_post_onboard_blocks", fake_post):
+            notifier.SlackNotifier().match("t", "job", "h" * 20, "n", choices=[("a", "Ann"), ("b", None)])
+        actions = [b["elements"] for b in seen["blocks"] if b["type"] == "actions"]
+        self.assertEqual([[e["action_id"] for e in block] for block in actions],
+                         [[slack.ACTION_ADHOC_MATCH_YES], [slack.ACTION_ADHOC_MATCH_YES],
+                          [slack.ACTION_ADHOC_MATCH_SIBLING, slack.ACTION_ADHOC_MATCH_NEW, slack.ACTION_ADHOC_REJECT]])
+        self.assertEqual([actions[0][0]["text"]["text"], actions[1][0]["text"]["text"]],
+                         ["That's Ann (a)", "That's name not available (b)"])
+        self.assertTrue(actions[0][0]["value"].endswith(":a") and actions[1][0]["value"].endswith(":b"))
+
     def test_the_posters_build_the_right_buttons_and_clicks_are_routed_to_the_ad_hoc_handler(self):
         seen = {}
 

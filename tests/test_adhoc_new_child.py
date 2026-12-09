@@ -735,10 +735,10 @@ class FakeRegistry:
 
 
 class SiblingTests(NewChildCase):
-    def run_with(self, decision, registry_on=True):
+    def run_with(self, decision, registry_on=True, siblings=None):
         self.writes, registry = FakeWrites(), FakeRegistry()
         job = store.enqueue("1", "live").job
-        store.update(job.id, match_decision=decision, candidate_child_id="c9")
+        store.update(job.id, match_decision=decision, candidate_child_id="c9", sibling_ids=siblings)
         deps = self.deps(new_plan())
         deps.registry = registry if registry_on else None
         worker.run_once(deps)
@@ -766,3 +766,9 @@ class SiblingTests(NewChildCase):
         self.assertIn("siblings:failed", job.outcomes)
         notice = next(m["text"] for m in self.notifier.sent if m["text"].startswith("👪 Siblings"))
         self.assertIn("could not be saved", notice)
+
+    def test_sibling_of_two_children_links_both(self):
+        job, registry = self.run_with("sibling", siblings=["c9", "c8"])
+        self.assertEqual(registry.siblings, [("new-1", ["c9", "c8"], "1")])
+        notice = next(m["text"] for m in self.notifier.sent if m["text"].startswith("👪 Siblings"))
+        self.assertIn("and *Zed Quill* and *Zed Quill*.", notice)               # both siblings named
