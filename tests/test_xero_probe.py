@@ -39,7 +39,10 @@ class FakeRest:
             if isinstance(self.site_wide, Exception):
                 raise self.site_wide
             return self.site_wide
-        return self.by_payer[params["billPayerIds"]]
+        body = self.by_payer[params["billPayerIds"]]
+        if isinstance(body, Exception):
+            raise body
+        return body
 
 
 class InvoiceTallyTests(unittest.TestCase):
@@ -81,10 +84,13 @@ class InvoiceTallyTests(unittest.TestCase):
         self.assertIn("line type CUSTOM: 1  spanning months: 0  negative: 1", text)
 
     def test_unknown_shape_counted_and_limit_applied(self):
-        rest = FakeRest({"a": {"weird": 1}, "b": {"invoices": []}}, site_wide=[])
-        _, text = self.run_probe(rest, ["a", "b", "c"], limit=2)
+        rest = FakeRest({"a": {"weird": 1}, "b": {"invoices": [], "next": "cur"},
+                         "c": RestHTTPError("x", 500, "")}, site_wide=[])
+        _, text = self.run_probe(rest, ["a", "b", "c", "d"], limit=3)
+        self.assertIn("PAGED responses (more not read, counts low): 1", text)
+        self.assertIn("bill payer reads failed with HTTP 500: 1", text)
         self.assertIn("UNKNOWN response shape weird: 1", text)
-        self.assertIn("2 of 3 bill payer(s) read", text)
+        self.assertIn("3 of 4 bill payer(s) read", text)
         self.assertIn("site-wide invoice listing (no billPayerIds): 0 invoice(s)", text)
 
 

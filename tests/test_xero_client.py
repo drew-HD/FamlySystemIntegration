@@ -82,6 +82,18 @@ class TokenTests(Base):
         self.assertEqual(stat.S_IMODE(os.stat(self.store.path).st_mode), 0o600)
         self.assertFalse(self.store.path.with_suffix(".json.tmp").exists())
 
+    def test_stale_memory_token_uses_pair_another_process_stored(self):
+        self.seed()
+        s = FakeSession(gets=[Resp(200, []), Resp(200, [])])
+        client = self.client(s)
+        client.connections()
+        self.store.write({"access_token": "other-access", "refresh_token": "other-refresh",
+                          "expires_at": self.now + 5000})
+        self.now += 990  # memory token now inside the margin; the file's pair is fresh
+        client.connections()
+        self.assertEqual([c[0] for c in s.calls], ["GET", "GET"])
+        self.assertEqual(s.calls[1][2]["Authorization"], "Bearer other-access")
+
     def test_401_refreshes_once_then_raises(self):
         self.seed()
         s = FakeSession(gets=[Resp(401), Resp(401)], posts=[token()])

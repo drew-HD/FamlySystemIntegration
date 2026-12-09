@@ -119,6 +119,8 @@ class Tally:
         self.multi_month_invoices = 0
         self.examples = defaultdict(list)     # line type -> invoice ids
         self.shapes = Counter()               # unknown response shapes (top-level key names)
+        self.paged = 0                        # responses saying there is a further page (undercounted)
+        self.errors = Counter()               # HTTP status of bill payers whose read failed
 
     def add_invoice(self, inv: dict) -> None:
         self.invoices += 1
@@ -166,6 +168,10 @@ class Tally:
             out.append(f"  billed vs invoice month: {dict(self.billed_vs_invoice[kind])}")
             out.append(f"  keys: {', '.join(sorted(self.line_keys[kind]))}")
             out.append(f"  example invoice ids: {', '.join(str(i) for i in self.examples[kind])}")
+        if self.paged:
+            out.append(f"PAGED responses (more not read, counts low): {self.paged}")
+        for status, n in sorted(self.errors.items()):
+            out.append(f"bill payer reads failed with HTTP {status}: {n}")
         for shape, n in self.shapes.items():
             out.append(f"UNKNOWN response shape {shape}: {n}")
         return out
@@ -188,8 +194,14 @@ def famly_invoice_probe(site: str, rest, bill_payer_ids: list[str], institution_
     tally, raw = Tally(), {}
     payers = sorted(set(bill_payer_ids))[:limit]
     for bp in payers:
-        body = famly.list_invoices(rest, institution_id, bp)
+        try:
+            body = famly.list_invoices(rest, institution_id, bp)
+        except RestHTTPError as exc:
+            tally.errors[exc.status_code] += 1
+            continue
         raw[bp] = body
+        if isinstance(body, dict) and body.get("next"):
+            tally.paged += 1
         invoices = _invoices(body)
         if invoices is None:
             tally.shapes[",".join(sorted(body)) if isinstance(body, dict) else type(body).__name__] += 1
