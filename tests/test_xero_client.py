@@ -130,3 +130,68 @@ class RightCompanyTests(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+INV = "/api.xro/2.0/Invoices"
+ID = "/0b6b7705-4ea6-4dd3-b11a-38ecaf50f4ee"
+
+
+class WriteGuardTests(Base):
+    """Drew 2026-12-09: the tokens can write all of accounting; code allows only invoices and contacts, never
+    sending. Every refusal must happen before the session is touched."""
+
+    def ok(self, method, path, body):
+        return xero.check_write(method, path, body)
+
+    def refused(self, method, path, body):
+        with self.assertRaises(xero.XeroWriteRefused):
+            xero.check_write(method, path, body)
+
+    def test_allowed_invoice_and_contact_writes(self):
+        self.assertEqual(self.ok("POST", INV, {"Invoices": [{"Type": "ACCREC"}]}), "Invoices")
+        self.assertEqual(self.ok("POST", INV + ID, {"Type": "ACCREC", "Status": "VOIDED"}), "Invoices")
+        self.assertEqual(self.ok("PUT", "/api.xro/2.0/Contacts", {"Contacts": [{"Name": "x"}]}), "Contacts")
+        self.assertEqual(self.ok("POST", "/api.xro/2.0/Contacts" + ID, {"Name": "x"}), "Contacts")
+
+    def test_other_endpoints_refused(self):
+        for ep in ("Payments", "CreditNotes", "BankTransactions", "ManualJournals", "Items", "Accounts",
+                   "Overpayments", "Prepayments", "BatchPayments", "ContactGroups", "RepeatingInvoices"):
+            self.refused("PUT", f"/api.xro/2.0/{ep}", {ep: [{}]})
+
+    def test_sending_and_sub_resources_refused(self):
+        for tail in ("/Email", "/OnlineInvoice", "/Attachments/a.pdf", "/History", "/RequestToPay"):
+            self.refused("POST", INV + ID + tail, {"Type": "ACCREC"})
+        self.refused("POST", INV + "?unitdp=4", {"Invoices": [{"Type": "ACCREC"}]})
+        self.refused("POST", INV + "/../Payments", {"Invoices": [{"Type": "ACCREC"}]})
+        self.refused("POST", "/api.xro/2.0/invoices", {"Invoices": [{"Type": "ACCREC"}]})
+
+    def test_invoice_body_rules(self):
+        self.refused("PUT", INV, {"Invoices": [{"Type": "ACCPAY"}]})          # a bill
+        self.refused("PUT", INV, {"Invoices": [{}]})                           # no type
+        self.refused("PUT", INV, {"Invoices": [{"Type": "ACCREC", "SentToContact": True}]})
+        self.refused("PUT", INV, {"Invoices": [{"Type": "ACCREC"}, {"Type": "ACCREC", "Payments": []}]})
+        self.refused("PUT", INV, {"Invoices": []})
+        self.refused("PUT", INV, {"Invoices": [{"Type": "ACCREC"}], "Contacts": [{}]})
+        self.refused("PUT", INV, [{"Type": "ACCREC"}])
+
+    def test_delete_and_patch_refused(self):
+        for method in ("DELETE", "PATCH", "GET"):
+            self.refused(method, INV + ID, {"Type": "ACCREC"})
+
+    def test_refused_write_never_reaches_session(self):
+        s = FakeSession()
+        c = self.client(s)
+        with self.assertRaises(xero.XeroWriteRefused):
+            c._write("POST", INV + ID + "/Email", {"Type": "ACCREC"}, "t")
+        self.assertEqual(s.calls, [])
+
+    def test_allowed_write_sent_once_no_retry(self):
+        class S(FakeSession):
+            def put(self, url, headers=None, json=None, timeout=None):
+                self.calls.append(("PUT", url, headers))
+                return Resp(500)
+        s = S()
+        with self.assertRaises(xero.XeroError):
+            self.client(s)._write("PUT", INV, {"Invoices": [{"Type": "ACCREC"}]}, "t-city")
+        self.assertEqual([x[0] for x in s.calls], ["POST", "PUT"])
+        self.assertEqual(s.calls[1][2]["xero-tenant-id"], "t-city")

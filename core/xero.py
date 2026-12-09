@@ -6,8 +6,14 @@ connection is tied to ONE organisation and gets its access token with the client
 redirect, no refresh token, nothing stored on disk); the token lives in memory for its 30 minutes.
 
 HARD RULES (pinned by tests):
-  * `XeroClient` IS READ ONLY: the only API method it sends is GET. The token endpoint (POST) is the one
-    other call, and it only fetches an access token.
+  * WRITE GUARD (Drew 2026-12-09): the connections' tokens can write ALL of accounting, so the code is the
+    limit. Xero is for accounting only: nothing may ever be sent to a parent. Every write goes through
+    `_write`, which calls `check_write` BEFORE anything is sent; it allows only POST/PUT to
+    /api.xro/2.0/Invoices or /api.xro/2.0/Contacts (optionally /<uuid>), nothing below them (no /Email,
+    /OnlineInvoice, /Attachments, /History), never DELETE/PATCH, never another endpoint (Payments,
+    CreditNotes, BankTransactions, ManualJournals, Items, Accounts...). Invoices must be sales invoices
+    (Type ACCREC) and never SentToContact. `_write` has no caller in step 1.
+  * Reads are GET only. The token endpoint (POST) only fetches an access token.
   * ONE COMPANY PER CLIENT: the connection must list exactly one organisation and its name must be the one in
     SITE_ORGS for that site, else XeroError (a mixed-up client id would post to the wrong company).
   * NEVER LOGS VALUES: a log line carries method, path and status only; an error never carries a body.
@@ -17,6 +23,7 @@ HARD RULES (pinned by tests):
 
 import logging
 import os
+import re
 import time
 from typing import Any, Callable
 
@@ -51,6 +58,45 @@ class XeroError(RuntimeError):
 
 class XeroConfigError(ConfigError):
     """A Xero setting is missing."""
+
+
+class XeroWriteRefused(XeroError):
+    """`check_write` refused a write; nothing was sent."""
+
+
+WRITE_METHODS = ("POST", "PUT")
+NEVER_ON_INVOICE = ("Payments", "Prepayments", "Overpayments", "CreditNotes")
+_UUID = r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
+WRITE_PATH = re.compile(rf"/api\.xro/2\.0/(Invoices|Contacts)(/{_UUID})?")
+
+
+def check_write(method: str, path: str, body: Any) -> str:
+    """Raise XeroWriteRefused unless this write is allowed; returns the object kind (Invoices / Contacts).
+    Pure: no I/O, so it runs before anything leaves the process."""
+    if method not in WRITE_METHODS:
+        raise XeroWriteRefused(f"{method} refused: only POST/PUT may write")
+    match = WRITE_PATH.fullmatch(path or "")
+    if not match:
+        raise XeroWriteRefused(f"{method} {path} refused: only Invoices and Contacts may be written")
+    kind = match.group(1)
+    if not isinstance(body, dict):
+        raise XeroWriteRefused(f"{method} {path} refused: the body must be an object")
+    other = "Contacts" if kind == "Invoices" else "Invoices"
+    if other in body:
+        raise XeroWriteRefused(f"{method} {path} refused: {other} in a {kind} body")
+    items = body.get(kind) if kind in body else [body]
+    if not isinstance(items, list) or not items or not all(isinstance(i, dict) for i in items):
+        raise XeroWriteRefused(f"{method} {path} refused: no {kind} in the body")
+    if kind == "Invoices":
+        for inv in items:
+            if inv.get("Type") != "ACCREC":
+                raise XeroWriteRefused(f"{method} {path} refused: only sales invoices (Type ACCREC)")
+            if inv.get("SentToContact") not in (None, False):
+                raise XeroWriteRefused(f"{method} {path} refused: invoices are never sent (SentToContact)")
+            money = [k for k in NEVER_ON_INVOICE if k in inv]
+            if money:
+                raise XeroWriteRefused(f"{method} {path} refused: {', '.join(money)} never written with an invoice")
+    return kind
 
 
 def credentials(site: str) -> tuple[str, str]:
@@ -137,6 +183,24 @@ class XeroClient:
             except ValueError:
                 raise XeroError(f"GET {path} returned a non-JSON body", status) from None
         raise XeroError(f"GET {path} failed")
+
+    def _write(self, method: str, path: str, body: dict, tenant_id: str) -> Any:
+        """The ONE write path. check_write runs first; a refused write never reaches the session. Sent once,
+        never retried (a retried POST could create a duplicate). No caller in step 1."""
+        check_write(method, path, body)
+        headers = {"Authorization": f"Bearer {self._access_token()}", "Accept": "application/json",
+                   "Content-Type": "application/json", "xero-tenant-id": tenant_id}
+        try:
+            response = getattr(self._session, method.lower())(f"{API_BASE}{path}", headers=headers, json=body,
+                                                              timeout=DEFAULT_TIMEOUT)
+        except requests.RequestException as exc:
+            raise XeroError(f"{method} {path} failed: {type(exc).__name__}") from None
+        if response.status_code != 200:
+            raise XeroError(f"{method} {path} failed with HTTP {response.status_code}", response.status_code)
+        try:
+            return response.json()
+        except ValueError:
+            raise XeroError(f"{method} {path} returned a non-JSON body", response.status_code) from None
 
     @staticmethod
     def _backoff(attempt: int, retry_after: Any) -> float:
