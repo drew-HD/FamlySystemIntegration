@@ -91,7 +91,25 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(result["after_set"]["email"], "CLEARED")
         self.assertEqual(result["after_set"]["phone"], "same")
         self.assertIn("WARNING", text)
+        self.assertEqual(gql.updates[1]["externalId"], "")  # None before -> restored as empty
+        self.assertIn("before: null", text)
         self.assertNotIn("12345678", text)
+
+    def test_restore_runs_when_the_read_back_fails(self):
+        gql = FakeGql(BP)
+        real = gql.execute
+        reads = []
+
+        def flaky(query_path, variables, operation_name):
+            if operation_name == "XeroBpRefRead":
+                reads.append(1)
+                if len(reads) == 2:  # the read right after the set
+                    raise RuntimeError("network")
+            return real(query_path, variables, operation_name)
+        gql.execute = flaky
+        with self.assertRaises(RuntimeError):
+            run(gql, steps=("update",), confirm=True)
+        self.assertEqual([u["externalId"] for u in gql.updates], [bp_ref.PROBE_REF, ""])
 
 
 if __name__ == "__main__":

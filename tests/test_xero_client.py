@@ -208,5 +208,14 @@ class ContactEmailGuardTests(unittest.TestCase):
             with self.subTest(body=body), self.assertRaises(xero.XeroWriteRefused):
                 xero.check_write("POST", self.PATH, body)
 
+    def test_key_case_does_not_bypass_the_guard(self):
+        for path, body in ((self.PATH, {"contacts": [{"name": "x", "emailaddress": "a@b.c"}]}),
+                           (self.PATH, {"Name": "x", "contactPersons": [{"emailAddress": "a@b.c"}]}),
+                           (INV, {"invoices": [{"type": "ACCPAY"}]}),
+                           (INV, {"Invoices": [{"Type": "ACCREC", "senttocontact": True}]}),
+                           (INV, {"Invoices": [{"Type": "ACCREC", "payments": []}]})):
+            with self.subTest(body=body), self.assertRaises(xero.XeroWriteRefused):
+                xero.check_write("POST", path, body)
+
     def test_clearing_the_email_allowed(self):
         self.assertEqual(xero.check_write("POST", self.PATH + ID, {"Name": "x", "EmailAddress": ""}), "Contacts")

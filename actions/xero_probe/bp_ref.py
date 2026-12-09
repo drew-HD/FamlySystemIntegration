@@ -99,22 +99,31 @@ def run(steps: list[str], confirm: bool, site_id: str, bill_payer_id: str, gql, 
 
     writes = 0
     original = node.get("externalId") or ""
-    _update(gql, node, PROBE_REF)
-    writes += 1
-    after = verified()
-    result["set_ok"] = after.get("externalId") == PROBE_REF
-    result["after_set"] = compare(node, after)
-    out(f"after setting {PROBE_REF!r}: externalId {'OK' if result['set_ok'] else repr(after.get('externalId'))}")
-    out("  " + ", ".join(f"{k}={v}" for k, v in result["after_set"].items()))
-
-    if writes < MAX_WRITES:
-        _update(gql, after, original)
+    try:
+        _update(gql, node, PROBE_REF)
         writes += 1
-        restored = verified()
-        result["restored"] = (restored.get("externalId") or "") == original
-        result["after_restore"] = compare(node, restored)
-        out(f"restored externalId: {'OK' if result['restored'] else 'NO: ' + repr(restored.get('externalId'))}")
-        out("  " + ", ".join(f"{k}={v}" for k, v in result["after_restore"].items()))
-    if any(v == "CLEARED" for v in result["after_set"].values()):
+        after = verified()
+        result["set_ok"] = after.get("externalId") == PROBE_REF
+        result["after_set"] = compare(node, after)
+        out(f"after setting {PROBE_REF!r}: externalId {'OK' if result['set_ok'] else repr(after.get('externalId'))}")
+        out("  " + ", ".join(f"{k}={v}" for k, v in result["after_set"].items()))
+    finally:
+        # always try to put the old externalId back, even if the set or its read-back failed
+        if writes < MAX_WRITES:
+            try:
+                _update(gql, node, original)
+                writes += 1
+            except Exception:  # noqa: BLE001 - report, never hide
+                out(f"RESTORE FAILED: externalId may still be {PROBE_REF!r}; reset it by hand")
+                raise
+    restored = verified()
+    stored = restored.get("externalId")
+    result["restored"] = (stored or "") == original
+    result["restored_as"] = "null" if stored is None else ("empty string" if stored == "" else "value")
+    result["after_restore"] = compare(node, restored)
+    out(f"restored externalId: {'OK' if result['restored'] else 'NO: ' + repr(stored)} "
+        f"(stored as {result['restored_as']}; before: {'null' if node.get('externalId') is None else 'set'})")
+    out("  " + ", ".join(f"{k}={v}" for k, v in result["after_restore"].items()))
+    if any(v == "CLEARED" for v in result.get("after_set", {}).values()):
         out("WARNING: the update CLEARED fields it was not given; fix them by hand on this test bill payer.")
     return result

@@ -81,6 +81,7 @@ def check_write(method: str, path: str, body: Any) -> str:
     kind = match.group(1)
     if not isinstance(body, dict):
         raise XeroWriteRefused(f"{method} {path} refused: the body must be an object")
+    body = _canon(body)  # Xero's JSON binding ignores key case: so does the guard
     other = "Contacts" if kind == "Invoices" else "Invoices"
     if other in body:
         raise XeroWriteRefused(f"{method} {path} refused: {other} in a {kind} body")
@@ -101,6 +102,19 @@ def check_write(method: str, path: str, body: Any) -> str:
             if _has_email(contact):
                 raise XeroWriteRefused(f"{method} {path} refused: Xero contacts never hold an email")
     return kind
+
+
+_CANON = {k.lower(): k for k in ("Invoices", "Contacts", "Type", "SentToContact", "EmailAddress", "ContactPersons",
+                                  "IncludeInEmails", *NEVER_ON_INVOICE)}
+
+
+def _canon(value: Any) -> Any:
+    """A copy with every key the guard reads spelt the canonical way, whatever its case."""
+    if isinstance(value, dict):
+        return {_CANON.get(str(k).lower(), k): _canon(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_canon(v) for v in value]
+    return value
 
 
 def _has_email(contact: dict) -> bool:
