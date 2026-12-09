@@ -12,7 +12,11 @@ class SlackNotifier:
 
     def match(self, text: str, job_id: str, plan_hash: str, nonce: str, choices=None) -> str | None:
         """`choices` (several Famly children): [(Famly id, name)] -> one "That's <name>" button each."""
-        buttons = [(f"That's {name or 'name not available'} ({child_id})",
+        def label(child_id, name):                      # Slack caps a button at 75 characters: cut the name, never the id
+            room = 75 - len(f"That's  ({child_id})")
+            name = name or "name not available"
+            return f"That's {name if len(name) <= room else name[:max(room - 1, 1)] + '…'} ({child_id})"
+        buttons = [(label(child_id, name),
                     approval.button_value(job_id, plan_hash, nonce, child_id)) for child_id, name in choices or []]
         return slack.post_adhoc_match(text, approval.button_value(job_id, plan_hash, nonce), buttons or None)
 

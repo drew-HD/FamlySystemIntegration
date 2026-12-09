@@ -244,8 +244,8 @@ def match_text(plan: dict, candidates, mode: str, other_holds=()) -> str:
     answer is given (the answer re-plans the deal; a hold still there is posted again with Retry)."""
     dry = DRY if mode == "dry" else ""
     several = len(candidates) > 1
-    why = ("A child in the children registry has the same date of birth and a similar name (it may be the same "
-           "child, or a twin or sibling)." if plan["match"].get("reason") == "registry_similar" else
+    why = (("Children in the children registry have" if several else "A child in the children registry has")
+           + " the same date of birth and a similar name (it may be the same child, or a twin or sibling)." if plan["match"].get("reason") == "registry_similar" else
            f"A parent's email on this deal matches {'these children' if several else 'a child'} in Famly, but the "
            "name or date of birth on the deal is different (it may be a sibling).")
     names = [f"Famly child: *{name or 'name not available'}* (id {child_id})" for child_id, name in candidates]
