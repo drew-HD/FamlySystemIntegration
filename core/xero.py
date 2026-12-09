@@ -13,6 +13,7 @@ HARD RULES (pinned by tests):
     /OnlineInvoice, /Attachments, /History), never DELETE/PATCH, never another endpoint (Payments,
     CreditNotes, BankTransactions, ManualJournals, Items, Accounts...). Invoices must be sales invoices
     (Type ACCREC) and never SentToContact. A contact never carries an email (EmailAddress or a ContactPerson's).
+    Callers: `save_contact` (step 2, actions/xero_sync/contacts.py).
   * Reads are GET only. The token endpoint (POST) only fetches an access token.
   * ONE COMPANY PER CLIENT: the connection must list exactly one organisation and its name must be the one in
     SITE_ORGS for that site, else XeroError (a mixed-up client id would post to the wrong company).
@@ -266,3 +267,32 @@ class XeroClient:
         if not isinstance(rows, list):
             raise XeroError("Accounts list missing from the response")
         return rows
+
+    def list_contacts(self, max_pages: int = 200) -> list[dict]:
+        """Every contact of this company, archived included (a code on an archived contact must still be seen).
+        Paged 100 at a time; more than `max_pages` pages is an error, never a partial list."""
+        out: list[dict] = []
+        for page in range(1, max_pages + 1):
+            body = self.get(f"{ACCOUNTING}/Contacts", params={"page": page, "includeArchived": "true"},
+                            tenant_id=self.tenant_id())
+            rows = body.get("Contacts") if isinstance(body, dict) else None
+            if not isinstance(rows, list):
+                raise XeroError("Contacts list missing from the response")
+            out.extend(r for r in rows if isinstance(r, dict))
+            if len(rows) < 100:
+                return out
+        raise XeroError(f"more than {max_pages} pages of contacts")
+
+    def save_contact(self, contact: dict, contact_id: str | None = None) -> dict:
+        """Create (PUT /Contacts) or update (POST /Contacts/<id>) ONE contact, through the guarded `_write`
+        (no email ever). Returns the saved contact."""
+        if contact_id:
+            body = self._write("POST", f"{ACCOUNTING}/Contacts/{contact_id}", {"Contacts": [contact]},
+                               self.tenant_id())
+        else:
+            body = self._write("PUT", f"{ACCOUNTING}/Contacts", {"Contacts": [contact]}, self.tenant_id())
+        rows = body.get("Contacts") if isinstance(body, dict) else None
+        if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict) or not rows[0].get("ContactID"):
+            raise XeroError("the contact save returned no contact")
+        return rows[0]
+

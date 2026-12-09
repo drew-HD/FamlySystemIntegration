@@ -1,0 +1,16 @@
+# xero-contacts-sync: one site's bill payers. Name and email are held in memory for one run (the Xero contact's
+# name; the match against existing Xero contacts) and never logged or stored. No bank or tax fields.
+query XeroSyncBillPayers($siteIds: [SiteId!]!, $next: BillPayerCursor) {
+  billPayers {
+    listBySiteIds(siteIds: $siteIds, nextToken: $next) {
+      result {
+        billPayerId
+        name
+        email
+        deletedAt
+        children { childId }
+      }
+      next
+    }
+  }
+}

@@ -1,0 +1,190 @@
+"""xero-contacts-sync: BP code store, match rules, write order and retry, holds, dry runs."""
+
+import tempfile
+import unittest
+from pathlib import Path
+
+from actions.xero_sync import contacts as cs
+from actions.xero_sync import store
+from core import xero
+
+
+class Tmp(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.path = Path(self.dir.name) / "xero_sync.sqlite3"
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+
+class StoreTests(Tmp):
+    def test_codes_count_per_site_and_are_stable(self):
+        a = store.allocate("bp1", "HDCW", "CW", self.path)
+        b = store.allocate("bp2", "HDCW", "CW", self.path)
+        c = store.allocate("bp3", "HDCITY", "CL", self.path)
+        self.assertEqual((a, b, c), ("BP0001CW", "BP0002CW", "BP0001CL"))
+        self.assertEqual(store.allocate("bp1", "HDCW", "CW", self.path), "BP0001CW")
+        self.assertEqual(store.get("bp1", self.path)["status"], store.PENDING)
+
+    def test_held_without_code_then_allocated_and_numbers_never_reused(self):
+        self.assertTrue(store.mark_held("bp1", "HDCW", "urn_only", self.path))
+        self.assertFalse(store.mark_held("bp1", "HDCW", "urn_only", self.path))  # same note: no repost
+        self.assertTrue(store.mark_held("bp1", "HDCW", "email_only", self.path))
+        store.allocate("bp2", "HDCW", "CW", self.path)
+        self.assertEqual(store.allocate("bp1", "HDCW", "CW", self.path), "BP0002CW")
+        store.mark_held("bp2", "HDCW", "xero_rejected", self.path)  # keeps its code
+        self.assertEqual(store.get("bp2", self.path)["code"], "BP0001CW")
+        self.assertEqual(store.allocate("bp3", "HDCW", "CW", self.path), "BP0003CW")
+
+    def test_format_guards(self):
+        with self.assertRaises(ValueError):
+            store.format_code(10000, "CW")
+        with self.assertRaises(ValueError):
+            store.format_code(1, "C1")
+
+
+def payer(pid="bp1", email="Parent@Example.com", kids=("c1",), name="Pat Parent"):
+    return cs.BillPayer(pid, name, email.lower(), list(kids))
+
+
+def contact(cid, email="", account="", name="Old Name", status="ACTIVE", persons=None):
+    return {"ContactID": cid, "Name": name, "EmailAddress": email, "AccountNumber": account,
+            "ContactStatus": status, "ContactPersons": persons or []}
+
+
+class MatchTests(unittest.TestCase):
+    def v(self, contacts, urns=frozenset({"HD0001CW"})):
+        return cs.match(payer(), set(urns), contacts)[0]
+
+    def test_rules(self):
+        both = contact("x", "parent@example.com", "HD0001CW")
+        self.assertEqual(self.v([]), "create")
+        self.assertEqual(self.v([contact("y", "other@x.com", "HD9999CW")]), "create")
+        self.assertEqual(self.v([both]), "link")
+        self.assertEqual(self.v([contact("x", "PARENT@example.com", "hd0001cw")]), "link")  # case ignored
+        self.assertEqual(self.v([contact("x", "parent@example.com", "")]), "hold:email_only")
+        self.assertEqual(self.v([contact("x", "", "HD0001CW")]), "hold:urn_only")
+        self.assertEqual(self.v([both, contact("z", "parent@example.com")]), "hold:ambiguous")
+        self.assertEqual(self.v([contact("x", "parent@example.com"), contact("z", "", "HD0001CW")]),
+                         "hold:ambiguous")
+        self.assertEqual(self.v([dict(both, ContactStatus="ARCHIVED")]), "hold:contact_archived")
+        self.assertEqual(self.v([dict(both, ContactPersons=[{"EmailAddress": "a@b.c"}])]),
+                         "hold:contact_person_email")
+
+    def test_payer_without_email_and_urn_match_is_held(self):
+        p = payer(email="")
+        self.assertEqual(cs.match(p, {"HD0001CW"}, [contact("x", "", "HD0001CW")])[0], "hold:urn_only")
+        self.assertEqual(cs.match(p, set(), [contact("x", "", "HD0001CW")])[0], "create")
+
+
+UUID = "0b6b7705-4ea6-4dd3-b11a-38ecaf50f4ee"  # the real guard wants a uuid path
+
+
+class FakeXero:
+    def __init__(self, contacts=(), fail=None):
+        self.contacts = [dict(c) for c in contacts]
+        self.saves = []
+        self.fail = fail
+
+    def list_contacts(self):
+        return [dict(c) for c in self.contacts]
+
+    def save_contact(self, body, contact_id=None):
+        xero.check_write("POST" if contact_id else "PUT",
+                         f"/api.xro/2.0/Contacts{'/' + UUID if contact_id else ''}", {"Contacts": [body]})
+        self.saves.append((contact_id, dict(body)))
+        if self.fail:
+            raise self.fail
+        if contact_id:
+            c = next(c for c in self.contacts if c["ContactID"] == contact_id)
+            c.update(body)
+            return dict(c)
+        c = dict(contact(f"new{len(self.saves)}"), **body)
+        self.contacts.append(c)
+        return dict(c)
+
+
+class SyncTests(Tmp):
+    def run_site(self, client, payers, live=True, urns=None):
+        self.posts = getattr(self, "posts", [])
+        return cs.run_site("HDCW", "CW", payers, urns if urns is not None else {"c1": "HD0001CW"}, client, live,
+                           self.posts.append, store_path=self.path)
+
+    def test_create_stores_code_first_and_never_sends_an_email(self):
+        client = FakeXero()
+        rows = self.run_site(client, [payer()])
+        self.assertEqual(rows[0].outcome, cs.CREATED)
+        self.assertEqual(client.saves, [(None, {"Name": "Pat Parent", "AccountNumber": "BP0001CW"})])
+        self.assertEqual(store.get("bp1", self.path)["status"], store.LINKED)
+
+    def test_link_clears_email_and_sets_code(self):
+        client = FakeXero([contact("x", "parent@example.com", "HD0001CW")])
+        rows = self.run_site(client, [payer()])
+        self.assertEqual(rows[0].outcome, cs.LINKED_EXISTING)
+        self.assertEqual(client.saves, [("x", {"Name": "Pat Parent", "AccountNumber": "BP0001CW",
+                                               "EmailAddress": ""})])
+
+    def test_failed_write_keeps_pending_code_and_retry_makes_no_second_contact(self):
+        client = FakeXero(fail=xero.XeroError("boom", 500))
+        with self.assertRaises(xero.XeroError):
+            self.run_site(client, [payer()])
+        self.assertEqual(store.get("bp1", self.path)["status"], store.PENDING)
+        # the write had reached Xero after all: the contact now carries the code
+        client = FakeXero([contact("n1", "", "BP0001CW", name="Pat Parent")])
+        rows = self.run_site(client, [payer()])
+        self.assertEqual(rows[0].outcome, cs.LINKED_OK)
+        self.assertEqual(client.saves, [])
+        self.assertEqual(store.get("bp1", self.path)["status"], store.LINKED)
+
+    def test_pending_code_reused_when_the_write_never_landed(self):
+        with self.assertRaises(xero.XeroError):
+            self.run_site(FakeXero(fail=xero.XeroError("boom", 500)), [payer()])
+        client = FakeXero()
+        self.run_site(client, [payer()])
+        self.assertEqual(client.saves[0][1]["AccountNumber"], "BP0001CW")
+
+    def test_rejected_write_held_and_posted_once(self):
+        for _ in range(2):
+            rows = self.run_site(FakeXero(fail=xero.XeroError("dup", 400)), [payer()])
+        self.assertEqual(rows[0].note, cs.XERO_REJECTED)
+        self.assertEqual(len(self.posts), 1)
+        self.assertIn("Pat Parent", self.posts[0])
+        self.assertNotIn("example.com", self.posts[0])
+
+    def test_hold_writes_nothing_to_xero(self):
+        client = FakeXero([contact("x", "", "HD0001CW")])
+        rows = self.run_site(client, [payer()])
+        self.assertEqual((rows[0].outcome, rows[0].note), (cs.HELD, cs.URN_ONLY))
+        self.assertEqual(client.saves, [])
+        self.assertIsNone(store.get("bp1", self.path)["code"])
+
+    def test_contact_already_carrying_a_bp_code_is_held(self):
+        client = FakeXero([contact("x", "parent@example.com", "BP0007CW")])
+        rows = self.run_site(client, [payer()], urns={"c1": "BP0007CW"})
+        self.assertEqual(rows[0].note, cs.ALREADY_CODED)
+        self.assertEqual(client.saves, [])
+
+    def test_linked_payer_only_name_updated(self):
+        self.run_site(FakeXero(), [payer()])
+        client = FakeXero([contact("n1", "", "BP0001CW", name="Pat Parent")])
+        self.assertEqual(self.run_site(client, [payer(name="Pat New")])[0].outcome, cs.NAME_UPDATED)
+        self.assertEqual(client.saves, [("n1", {"Name": "Pat New"})])
+
+    def test_linked_code_gone_from_xero_is_held(self):
+        self.run_site(FakeXero(), [payer()])
+        rows = self.run_site(FakeXero(), [payer()])
+        self.assertEqual(rows[0].note, cs.CODE_CONTACT_MISSING)
+
+    def test_dry_run_writes_nothing(self):
+        client = FakeXero([contact("x", "parent@example.com", "HD0001CW")])
+        rows = self.run_site(client, [payer(), payer("bp2", "new@x.com", ("c2",)), payer("bp3", "", ("c3",))],
+                             live=False, urns={"c1": "HD0001CW", "c2": "HD0002CW", "c3": "HD0003CW"})
+        self.assertEqual([r.outcome for r in rows], [cs.WOULD_LINK, cs.WOULD_CREATE, cs.WOULD_CREATE])
+        self.assertEqual(client.saves, [])
+        self.assertEqual(store.all_rows(self.path), [])
+        self.assertEqual(self.posts, [])
+
+
+if __name__ == "__main__":
+    unittest.main()
