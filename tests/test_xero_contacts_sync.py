@@ -171,10 +171,39 @@ class SyncTests(Tmp):
         self.assertEqual(self.run_site(client, [payer(name="Pat New")])[0].outcome, cs.NAME_UPDATED)
         self.assertEqual(client.saves, [("n1", {"Name": "Pat New"})])
 
-    def test_linked_code_gone_from_xero_is_held(self):
+    def test_linked_code_gone_from_xero_stays_held_every_run(self):
         self.run_site(FakeXero(), [payer()])
-        rows = self.run_site(FakeXero(), [payer()])
-        self.assertEqual(rows[0].note, cs.CODE_CONTACT_MISSING)
+        for _ in range(3):
+            client = FakeXero([contact("x", "parent@example.com", "HD0001CW")])  # would otherwise link/create
+            rows = self.run_site(client, [payer()])
+            self.assertEqual(rows[0].note, cs.CODE_CONTACT_MISSING)
+            self.assertEqual(client.saves, [])
+        self.assertEqual(len(self.posts), 1)
+
+    def test_two_payers_matching_one_contact_in_one_run(self):
+        client = FakeXero([contact("x", "parent@example.com", "HD0001CW")])
+        rows = self.run_site(client, [payer("bp1"), payer("bp2")])
+        self.assertEqual(rows[0].outcome, cs.LINKED_EXISTING)
+        self.assertEqual((rows[1].outcome, rows[1].note), (cs.HELD, cs.ALREADY_CODED))
+        self.assertEqual(len(client.saves), 1)
+
+    def test_two_payers_matching_one_contact_dry_run(self):
+        rows = self.run_site(FakeXero([contact("x", "parent@example.com", "HD0001CW")]),
+                             [payer("bp1"), payer("bp2")], live=False)
+        self.assertEqual([r.outcome for r in rows], [cs.WOULD_LINK, cs.HELD])
+
+    def test_split_billing_second_payer_of_same_child_created(self):
+        client = FakeXero()
+        rows = self.run_site(client, [payer("bp1", "a@x.com"), payer("bp2", "b@x.com")])
+        self.assertEqual([r.outcome for r in rows], [cs.CREATED, cs.CREATED])
+        self.assertEqual([s[1]["AccountNumber"] for s in client.saves], ["BP0001CW", "BP0002CW"])
+
+    def test_same_code_on_two_xero_contacts_is_held(self):
+        self.run_site(FakeXero(), [payer()])
+        client = FakeXero([contact("a", "", "BP0001CW"), contact("b", "", "BP0001CW")])
+        rows = self.run_site(client, [payer()])
+        self.assertEqual(rows[0].note, cs.AMBIGUOUS)
+        self.assertEqual(client.saves, [])
 
     def test_dry_run_writes_nothing(self):
         client = FakeXero([contact("x", "parent@example.com", "HD0001CW")])

@@ -141,10 +141,28 @@ class SiteSync:
         self.store_path = store_path
         self.contacts: list[dict] = []
         self.by_code: dict[str, dict] = {}
+        self.dup_codes: set = set()
+        # emails / URNs / contact ids a payer has claimed this run (link or would-link): a second payer matching
+        # one of them is held, never linked or created over it
+        self.claimed_emails: set = set()
+        self.claimed_urns: set = set()
+        self.claimed_ids: set = set()
 
     def load(self) -> None:
         self.contacts = self.client.list_contacts()
-        self.by_code = {_account(c): c for c in self.contacts if CODE_RE.match(_account(c))}
+        for c in self.contacts:
+            code = _account(c)
+            if CODE_RE.match(code):
+                if code in self.by_code:
+                    self.dup_codes.add(code)
+                self.by_code[code] = c
+
+    def _claim(self, contact: dict | None, payer: BillPayer, urns: set) -> None:
+        if payer.email:
+            self.claimed_emails.add(payer.email)
+        if contact is not None:  # a create claims no URN: a second payer of the same child (split bills) is fine
+            self.claimed_urns.update(urns)
+            self.claimed_ids.add(contact.get("ContactID"))
 
     def hold(self, payer: BillPayer, note: str, code: str = "") -> Row:
         if self.live and store.mark_held(payer.id, self.site, note, self.store_path):
@@ -157,16 +175,22 @@ class SiteSync:
         saved = store.get(payer.id, self.store_path)  # read in dry runs too; only live writes
         code = (saved or {}).get("code") or ""
         if code:
+            if code in self.dup_codes:
+                return self.hold(payer, AMBIGUOUS, code)
             contact = self.by_code.get(code)
             if contact is not None:
                 return self._linked(payer, code, contact)
-            if saved.get("status") == store.LINKED:
+            if saved.get("xero_contact_id"):  # it was linked once: never matched or created again (sticky)
                 return self.hold(payer, CODE_CONTACT_MISSING, code)
         verdict, contact = match(payer, urns, self.contacts)
         if verdict.startswith("hold:"):
             return self.hold(payer, verdict[5:], code)
         if contact is not None and CODE_RE.match(_account(contact)):
             return self.hold(payer, ALREADY_CODED, code)
+        if (payer.email and payer.email in self.claimed_emails) or (urns & self.claimed_urns) \
+                or (contact is not None and contact.get("ContactID") in self.claimed_ids):
+            return self.hold(payer, ALREADY_CODED, code)
+        self._claim(contact, payer, urns)
         if not self.live:
             return Row(payer.id, self.site, WOULD_LINK if contact else WOULD_CREATE, "",
                        (contact or {}).get("ContactID", ""))
@@ -182,6 +206,8 @@ class SiteSync:
             raise
         store.mark_linked(payer.id, saved_contact["ContactID"], self.store_path)
         self.by_code[code] = saved_contact
+        if contact is not None:  # the local copy now matches Xero: code set, email gone
+            contact.update({"AccountNumber": code, "EmailAddress": ""})
         logger.info("xero contacts: bill payer %s %s as %s", payer.id, "linked" if contact else "created", code)
         return Row(payer.id, self.site, LINKED_EXISTING if contact else CREATED, code, saved_contact["ContactID"])
 
@@ -189,8 +215,6 @@ class SiteSync:
         cid = contact.get("ContactID", "")
         if contact.get("ContactStatus") == "ARCHIVED":
             return self.hold(payer, CODE_ARCHIVED, code)
-        if self.live:
-            store.mark_linked(payer.id, cid, self.store_path)
         if payer.name and str(contact.get("Name") or "").strip() != payer.name:
             if not self.live:
                 return Row(payer.id, self.site, WOULD_UPDATE_NAME, code, cid)
@@ -200,7 +224,10 @@ class SiteSync:
                 if exc.status_code == 400:
                     return self.hold(payer, XERO_REJECTED, code)
                 raise
+            store.mark_linked(payer.id, cid, self.store_path)
             return Row(payer.id, self.site, NAME_UPDATED, code, cid)
+        if self.live:
+            store.mark_linked(payer.id, cid, self.store_path)
         return Row(payer.id, self.site, LINKED_OK, code, cid)
 
 
