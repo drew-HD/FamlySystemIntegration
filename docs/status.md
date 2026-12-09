@@ -1,6 +1,6 @@
 # Status (current state, not a log)
 
-History: docs/archive/ (status_to_2026-11-18.md, tasks_to_2026-12-04.md, old handovers and reports). Per-pipeline rules and status: docs/pipelines/<name>.md (onboarding, adhoc, deposits, billing-setup, plans, famly-sync, hubspot, registry).
+History: docs/archive/ (status_to_2026-11-18.md, tasks_to_2026-12-04.md, old handovers and reports). Per-pipeline rules and status: docs/pipelines/<name>.md (onboarding, adhoc, deposits, billing-setup, plans, famly-sync, hubspot, registry, xero-sync).
 Add new entries as one or two lines, in the pipeline file when there is one. When this file passes 5 KB, move the oldest detail into the archive.
 
 ## Live / built (detail in docs/pipelines/)
@@ -23,7 +23,7 @@ Add new entries as one or two lines, in the pipeline file when there is one. Whe
 - FAMLY_SYNC_BILL_PAYER on | off (default off; the contact sync moves the HubSpot Bill Payer label only when on and FAMLY_SYNC_MODE=live).
 - FAMLY_WEBHOOK_SECRETS `site=secret,...` (one Famly webhook per nursery; unknown site = 404).
 - REFERENCE_DIR (outside the repo, shared by web, workers and cron), PREVIEW_STORE_PATH, ONBOARD_STORE_PATH.
-- Secrets (never print): FAMLY_ACCESS_TOKEN, HUBSPOT_TOKEN, SLACK_BOT_TOKEN, SLACK_SIGNING_SECRET, INTAKE_SHARED_SECRET.
+- Secrets (never print): XERO_CLIENT_SECRET and var/xero_tokens.json, FAMLY_ACCESS_TOKEN, HUBSPOT_TOKEN, SLACK_BOT_TOKEN, SLACK_SIGNING_SECRET, INTAKE_SHARED_SECRET.
 
 ## Open work and parked
 - HubSpot workflow: add the deal record id to the plan_preview webhook body and remove the step that sets famly_plan_uploaded (no flag is written until the id is sent).

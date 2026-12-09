@@ -4,7 +4,7 @@ Why: a developer's `.env` holds LIVE Slack, HubSpot and Famly credentials, and `
 code that imports it. A test whose code path ended in a real client (the plan flag's `HubSpotDealWriter` did)
 would then have talked to the real services. So, once, when the `tests` package is imported:
 
-  1. every credential is BLANKED in the environment (Slack, HubSpot and Famly settings, and anything named
+  1. every credential is BLANKED in the environment (Slack, HubSpot, Famly and Xero settings, and anything named
      like a token, secret or password). They are set to "" and not removed, so `load_dotenv(override=False)`
      cannot put the real values back. A test that needs a token sets a fake one with `mock.patch.dict`;
   2. any outbound HTTP request raises `RealNetworkAttempted` (at `requests.adapters.HTTPAdapter.send`, the
@@ -25,7 +25,7 @@ import socket
 from contextlib import contextmanager
 from unittest import mock
 
-CREDENTIAL_PREFIXES = ("SLACK_", "HUBSPOT_", "FAMLY_")
+CREDENTIAL_PREFIXES = ("SLACK_", "HUBSPOT_", "FAMLY_", "XERO_")
 CREDENTIAL_WORDS = ("TOKEN", "SECRET", "PASSWORD", "API_KEY", "CREDENTIAL")
 LOCAL_HOSTS = {"127.0.0.1", "::1", "localhost", "0.0.0.0", ""}
 
