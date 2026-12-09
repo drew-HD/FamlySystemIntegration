@@ -607,8 +607,9 @@ def _create_new_child(job, deps, plan, outcomes: list, problems: list) -> str | 
                                               dob.isoformat() if dob else "", plan.get("site"), urn, job.deal_id)
         outcomes.append(f"registry:{code}")
         store.update(job.id, outcomes=outcomes)
-        if job.match_decision == "sibling" and job.candidate_child_id:
-            _record_sibling(job, deps, child_id, registry_match.deal_child_name(deal), outcomes)
+    if job.match_decision == "sibling" and job.candidate_child_id:
+        from actions.registry import match as registry_match
+        _record_sibling(job, deps, child_id, registry_match.deal_child_name(deal), outcomes)
     _contacts_and_payer(job, deps, plan, contacts, child_id, famly, outcomes, problems, fresh_child=True)
     return child_id
 
@@ -618,7 +619,8 @@ def _record_sibling(job, deps, child_id: str, child_name: str | None, outcomes: 
     Slack notice with both names. A flag, never a stop (the child is already created)."""
     sibling = job.candidate_child_id
     try:
-        code = deps.registry.record_siblings(child_id, [sibling], job.deal_id)
+        code = (deps.registry.record_siblings(child_id, [sibling], job.deal_id) if deps.registry is not None
+                else "failed")                     # no registry: said in the notice, never silent
     except Exception as exc:  # noqa: BLE001
         logger.error("adhoc: job %s sibling record hit %s", job.id, type(exc).__name__)
         code = "failed"

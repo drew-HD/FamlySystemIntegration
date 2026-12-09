@@ -310,6 +310,29 @@ class ApprovalTests(Case):
         self.step(plan(child=()))                                             # fixed: straight to the plan
         self.assertEqual((self.calls[0]["force_new"], store.get(fresh.id).question), (True, "plan"))
 
+    def test_a_second_retry_still_carries_sibling_but_never_that_s_the_child(self):
+        job = self.waiting(plan(holds=[worker.MATCH_HOLD, "session_date_past"], child=(), candidates=["c9"]))
+        approval.handle_click(slack.ACTION_ADHOC_MATCH_SIBLING, self.notifier.value(), "u")
+        for _ in range(2):                                                    # held, Retry, held, Retry
+            self.step(plan(holds=["session_date_past"], child=()))
+            approval.handle_click(slack.ACTION_ADHOC_RETRY, self.notifier.value(), "u")
+        self.assertEqual(store.active_for_deal("1").match_decision, "sibling")
+        store.set_status(store.active_for_deal("1").id, store.HELD)
+        _r, other = self.run_job(plan(holds=[worker.MATCH_HOLD, "session_date_past"], child=(), candidates=["c9"]),
+                                 deal="2")
+        approval.handle_click(slack.ACTION_ADHOC_MATCH_YES, self.notifier.value(), "u")
+        self.step(plan(holds=["session_date_past"], child=("c9",)))
+        approval.handle_click(slack.ACTION_ADHOC_RETRY, self.notifier.value(), "u")
+        fresh = store.active_for_deal("2")
+        self.assertEqual((fresh.match_decision, fresh.candidate_child_id), (None, None))   # asked again
+
+    def test_sibling_without_a_candidate_is_stale(self):
+        job = self.waiting(plan(holds=[worker.MATCH_HOLD], child=(), candidates=["c9"]))
+        value = self.notifier.value()
+        store.update(job.id, candidate_child_id=None)
+        self.assertEqual(approval.handle_click(slack.ACTION_ADHOC_MATCH_SIBLING, value, "u"), approval.MSG_STALE)
+        self.assertEqual(store.get(job.id).status, store.AWAITING_APPROVAL)
+
     def test_a_retry_without_an_answer_carries_nothing(self):
         self.run_job(plan(holds=["session_date_past"]))
         approval.handle_click(slack.ACTION_ADHOC_RETRY, self.notifier.value(), "u")

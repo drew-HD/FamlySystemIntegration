@@ -67,6 +67,8 @@ def handle_click(action_id: str, value: str | None, user: str | None) -> str:
     return text
 
 
+CARRIED_ON_RETRY = ("new", "sibling")
+
 # The child-match answers: button -> (the job's match_decision, the reply). "sibling" plans like "new" and, once the
 # child is created, records it as a sibling of the candidate in the children registry.
 MATCH_ANSWERS = {
@@ -128,10 +130,12 @@ def _retry(job, nonce, user) -> str:
         return MSG_RETRY_OFF
     if not store.consume_hold_nonce(job.id, nonce):
         return MSG_RETRY_HANDLED
-    result = store.enqueue(job.deal_id, mode, source=job.source)
-    if result.outcome == store.CREATED and job.match_decision:
-        # The child-match answer was given on this deal already: the fresh job keeps it, so it is not asked again.
-        store.update(result.job.id, match_decision=job.match_decision, candidate_child_id=job.candidate_child_id)
+    # A "new" / "sibling" answer is carried to the fresh job in the same INSERT, so it is not asked again. It never
+    # overrides a match the deal carries (planner: force_new only when nothing matched). "That's the child" is NOT
+    # carried: the planner applies it before the deal's own match, so after a HubSpot fix it could book the wrong child.
+    carried = job.match_decision if job.match_decision in CARRIED_ON_RETRY else None
+    result = store.enqueue(job.deal_id, mode, source=job.source, match_decision=carried,
+                           candidate_child_id=job.candidate_child_id if carried else None)
     logger.info("ADHOC RETRY job=%s deal=%s result=%s new_job=%s user=%s", job.id, job.deal_id, result.outcome,
                 result.job.id, user)
     return {store.CREATED: MSG_RETRY_QUEUED, store.ALREADY_QUEUED: MSG_RETRY_BUSY,

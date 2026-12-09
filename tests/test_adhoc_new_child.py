@@ -735,12 +735,12 @@ class FakeRegistry:
 
 
 class SiblingTests(NewChildCase):
-    def run_with(self, decision):
+    def run_with(self, decision, registry_on=True):
         self.writes, registry = FakeWrites(), FakeRegistry()
         job = store.enqueue("1", "live").job
         store.update(job.id, match_decision=decision, candidate_child_id="c9")
         deps = self.deps(new_plan())
-        deps.registry = registry
+        deps.registry = registry if registry_on else None
         worker.run_once(deps)
         approval.handle_click(slack.ACTION_ADHOC_APPROVE, self.notifier.value(), "u")
         worker.run_once(deps)
@@ -759,3 +759,10 @@ class SiblingTests(NewChildCase):
         job, registry = self.run_with("new")
         self.assertEqual((job.status, registry.siblings), (store.DONE, []))
         self.assertFalse(any(m["text"].startswith("👪") for m in self.notifier.sent))
+
+    def test_sibling_with_no_registry_is_flagged_not_silent(self):
+        job, _registry = self.run_with("sibling", registry_on=False)
+        self.assertEqual(job.status, store.DONE)
+        self.assertIn("siblings:failed", job.outcomes)
+        notice = next(m["text"] for m in self.notifier.sent if m["text"].startswith("👪 Siblings"))
+        self.assertIn("could not be saved", notice)
