@@ -127,7 +127,9 @@ class PreviewOnlyGuardTests(unittest.TestCase):
         pattern = re.compile(r"""["']PUT["']|\.put\(""")
         offenders = [str(p) for p in Path(".").rglob("*.py")
                      if not any(part in ("tests", ".git", "venv", ".venv") for part in p.parts)
-                     and p.as_posix() not in ("actions/plan_estimate/runner.py", "actions/plan_update/editor.py")
+                     # core/xero.py: Xero, not Famly; its PUT is behind its own check_write guard (test_xero_client)
+                     and p.as_posix() not in ("actions/plan_estimate/runner.py", "actions/plan_update/editor.py",
+                                              "core/xero.py")
                      and pattern.search(p.read_text("utf-8"))]
         self.assertEqual(offenders, [])
         # the plan editor (the plan pipeline's one SAVE, CLAUDE.md) sends exactly two PUTs: preview and save
