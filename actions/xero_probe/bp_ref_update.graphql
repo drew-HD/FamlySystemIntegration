@@ -1,0 +1,8 @@
+# famly-bill-payer-ref-probe: the minimal update (id, site, name echoed, externalId). One bill payer per call.
+mutation XeroBpRefUpdate($billPayers: [BillPayerUpdateInput!]!) {
+  billPayers {
+    update(billPayers: $billPayers) {
+      billPayerId
+    }
+  }
+}

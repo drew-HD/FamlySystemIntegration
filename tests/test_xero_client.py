@@ -195,3 +195,18 @@ class WriteGuardTests(Base):
             self.client(s)._write("PUT", INV, {"Invoices": [{"Type": "ACCREC"}]}, "t-city")
         self.assertEqual([x[0] for x in s.calls], ["POST", "PUT"])
         self.assertEqual(s.calls[1][2]["xero-tenant-id"], "t-city")
+
+
+class ContactEmailGuardTests(unittest.TestCase):
+    PATH = "/api.xro/2.0/Contacts"
+
+    def test_contact_with_email_refused(self):
+        for body in ({"Contacts": [{"Name": "x", "EmailAddress": "a@b.c"}]},
+                     {"Name": "x", "ContactPersons": [{"EmailAddress": "a@b.c"}]},
+                     {"Name": "x", "ContactPersons": [{"FirstName": "y", "IncludeInEmails": True}]},
+                     {"Name": "x", "ContactPersons": ["a@b.c"]}):
+            with self.subTest(body=body), self.assertRaises(xero.XeroWriteRefused):
+                xero.check_write("POST", self.PATH, body)
+
+    def test_clearing_the_email_allowed(self):
+        self.assertEqual(xero.check_write("POST", self.PATH + ID, {"Name": "x", "EmailAddress": ""}), "Contacts")

@@ -12,7 +12,7 @@ HARD RULES (pinned by tests):
     /api.xro/2.0/Invoices or /api.xro/2.0/Contacts (optionally /<uuid>), nothing below them (no /Email,
     /OnlineInvoice, /Attachments, /History), never DELETE/PATCH, never another endpoint (Payments,
     CreditNotes, BankTransactions, ManualJournals, Items, Accounts...). Invoices must be sales invoices
-    (Type ACCREC) and never SentToContact. `_write` has no caller in step 1.
+    (Type ACCREC) and never SentToContact. A contact never carries an email (EmailAddress or a ContactPerson's).
   * Reads are GET only. The token endpoint (POST) only fetches an access token.
   * ONE COMPANY PER CLIENT: the connection must list exactly one organisation and its name must be the one in
     SITE_ORGS for that site, else XeroError (a mixed-up client id would post to the wrong company).
@@ -96,7 +96,22 @@ def check_write(method: str, path: str, body: Any) -> str:
             money = [k for k in NEVER_ON_INVOICE if k in inv]
             if money:
                 raise XeroWriteRefused(f"{method} {path} refused: {', '.join(money)} never written with an invoice")
+    else:
+        for contact in items:
+            if _has_email(contact):
+                raise XeroWriteRefused(f"{method} {path} refused: Xero contacts never hold an email")
     return kind
+
+
+def _has_email(contact: dict) -> bool:
+    """Drew 2026-12-09: no email on a Xero contact, so Xero can never mail a parent."""
+    if str(contact.get("EmailAddress") or "").strip():
+        return True
+    for person in contact.get("ContactPersons") or []:
+        if not isinstance(person, dict) or str(person.get("EmailAddress") or "").strip() \
+                or person.get("IncludeInEmails"):
+            return True
+    return False
 
 
 def credentials(site: str) -> tuple[str, str]:

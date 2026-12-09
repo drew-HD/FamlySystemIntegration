@@ -47,3 +47,35 @@ class InvoiceProbe:
         payers = [bp.id for bp in fetch_bill_payers([institution_id]) if bp.id]
         return runner.famly_invoice_probe(args.site, RestClient(), payers, institution_id,
                                           limit=args.limit, since=args.since)
+
+
+class BillPayerRefProbe:
+    NAME = "famly-bill-payer-ref-probe"
+    HELP = ("Famly bill payer externalId probe on ONE bill payer whose children are all test children "
+            "(read; update sets then restores, needs --confirm)")
+
+    @staticmethod
+    def add_args(parser: argparse.ArgumentParser) -> None:
+        from . import bp_ref
+        parser.add_argument("--step", action="append", choices=bp_ref.STEPS, required=True)
+        parser.add_argument("--confirm", action="store_true", help=f"Required for update ({bp_ref.MAX_WRITES} writes)")
+        parser.add_argument("--site", required=True, choices=runner.SITES)
+        parser.add_argument("--bill-payer-id", required=True)
+
+    @staticmethod
+    def handle(args: argparse.Namespace):
+        from actions.pull_roster.runner import _public_client
+        from core.rest_client import RestClient
+        from integrations import catalogue
+
+        from . import bp_ref
+        entry = catalogue.load_sites().get(args.site)
+        site_id = entry.get("institutionId") if isinstance(entry, dict) else None
+        if not site_id:
+            print(f"Refused: no institution id for {args.site} in the catalogue", file=sys.stderr)
+            raise SystemExit(3)
+        try:
+            return bp_ref.run(args.step, args.confirm, site_id, args.bill_payer_id, _public_client(), RestClient())
+        except bp_ref.ProbeRefused as exc:
+            print(f"Refused: {exc}", file=sys.stderr)
+            raise SystemExit(3) from None

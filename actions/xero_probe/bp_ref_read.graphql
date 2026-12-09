@@ -1,0 +1,23 @@
+# famly-bill-payer-ref-probe: one site's bill payers with every field the update could clear. Values stay in
+# memory for a same/changed/cleared comparison only; never printed, logged or saved.
+query XeroBpRefRead($siteIds: [SiteId!]!, $next: BillPayerCursor) {
+  billPayers {
+    listBySiteIds(siteIds: $siteIds, nextToken: $next) {
+      result {
+        billPayerId
+        siteId
+        name
+        phone
+        address { street zip city state country }
+        email
+        accountNumber
+        sortCode
+        note
+        externalId
+        deletedAt
+        children { childId }
+      }
+      next
+    }
+  }
+}
