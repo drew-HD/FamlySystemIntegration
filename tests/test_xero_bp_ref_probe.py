@@ -8,7 +8,11 @@ from actions.xero_probe import bp_ref
 BP = {"billPayerId": "bp1", "siteId": "site", "name": "Test Payer", "phone": "+447000000000",
       "address": {"street": "1 St", "zip": "E1", "city": "L", "state": None, "country": "GB"},
       "email": "t@example.com", "accountNumber": "12345678", "sortCode": "000000", "note": "n",
-      "externalId": None, "deletedAt": None, "children": [{"childId": "c1"}]}
+      "externalId": None, "deletedAt": None,
+      "accountDetails": {"accountName": "T", "accountNumber": "12345678", "sortCode": "000000", "iban": None,
+                         "bic": None},
+      "billingReference": "ref", "socialSecurityNumber": None, "tags": [{"id": "tag1"}],
+      "invoiceRecipients": [{"contactId": "k1"}], "children": [{"childId": "c1"}]}
 
 
 class FakeGql:
@@ -55,61 +59,67 @@ class GuardTests(unittest.TestCase):
 
     def test_update_needs_confirm(self):
         with self.assertRaises(bp_ref.ProbeRefused):
-            run(FakeGql(BP), steps=("update",))
+            run(FakeGql(BP), steps=("echo",))
 
     def test_non_test_child_refused_before_any_write(self):
         node = dict(BP, children=[{"childId": "c1"}, {"childId": "real"}])
         gql = FakeGql(node)
         with self.assertRaises(bp_ref.ProbeRefused):
-            run(gql, steps=("update",), confirm=True)
+            run(gql, steps=("echo",), confirm=True)
         self.assertEqual(gql.updates, [])
 
     def test_childless_or_missing_bill_payer_refused(self):
         for node in (dict(BP, children=[]), dict(BP, billPayerId="nope"), dict(BP, deletedAt="2026-01-01")):
             gql = FakeGql(node)
             with self.subTest(node=node["billPayerId"]), self.assertRaises(bp_ref.ProbeRefused):
-                run(gql, steps=("update",), confirm=True)
+                run(gql, steps=("echo",), confirm=True)
             self.assertEqual(gql.updates, [])
 
 
-class UpdateTests(unittest.TestCase):
-    def test_minimal_body_then_restore(self):
+class EchoTests(unittest.TestCase):
+    def test_echo_sends_every_field_as_read_and_only_changes_the_code(self):
         gql = FakeGql(dict(BP, externalId="old"))
-        result, _ = run(gql, steps=("update",), confirm=True)
+        result, text = run(gql, steps=("echo",), confirm=True)
         self.assertEqual(len(gql.updates), bp_ref.MAX_WRITES)
-        self.assertEqual(gql.updates[0], {"billPayerId": "bp1", "siteId": "site", "name": "Test Payer",
-                                          "externalId": bp_ref.PROBE_REF})
-        self.assertEqual(gql.updates[1]["externalId"], "old")
+        sent = gql.updates[0]
+        self.assertEqual(sent["externalId"], bp_ref.PROBE_REF)
+        for f in ("name", "phone", "address", "email", "accountNumber", "sortCode", "note"):
+            self.assertEqual(sent[f], BP[f], f)
+        self.assertEqual(set(sent), {"billPayerId", "siteId", "name", "phone", "address", "email", "accountNumber",
+                                     "sortCode", "note", "externalId"})
         self.assertTrue(result["set_ok"])
-        self.assertTrue(result["restored"])
-        self.assertEqual(set(result["after_set"].values()), {"same"})
+        self.assertIn("ECHO SAFE", text)
+        for value in ("12345678", "t@example.com", "+447000000000"):
+            self.assertNotIn(value, text)
+
+    def test_null_fields_sent_as_null(self):
+        gql = FakeGql(dict(BP, address=None, accountNumber=None))
+        run(gql, steps=("echo",), confirm=True)
+        self.assertIsNone(gql.updates[0]["address"])
+        self.assertIn("accountNumber", gql.updates[0])
+        self.assertIsNone(gql.updates[0]["accountNumber"])
+
+    def test_fields_the_update_cannot_send_are_compared_too(self):
+        gql = FakeGql(BP, clear_on_update=("accountDetails", "tags", "invoiceRecipients"))
+        result, text = run(gql, steps=("echo",), confirm=True)
+        for f in ("accountDetails", "tags", "invoiceRecipients"):
+            self.assertEqual(result["after_echo"][f], "CLEARED", f)
+        self.assertNotIn("accountDetails", gql.updates[0])
+        self.assertNotIn("ECHO SAFE", text)
+
+    def test_address_with_null_parts_passed_through(self):
+        gql = FakeGql(dict(BP, address={"street": None, "zip": None, "city": "L", "state": None, "country": "GB"}))
+        run(gql, steps=("echo",), confirm=True)
+        self.assertEqual(gql.updates[0]["address"], {"street": None, "zip": None, "city": "L", "state": None,
+                                                     "country": "GB"})
 
     def test_cleared_fields_reported(self):
         gql = FakeGql(BP, clear_on_update=("accountNumber", "email"))
-        result, text = run(gql, steps=("update",), confirm=True)
-        self.assertEqual(result["after_set"]["accountNumber"], "CLEARED")
-        self.assertEqual(result["after_set"]["email"], "CLEARED")
-        self.assertEqual(result["after_set"]["phone"], "same")
+        result, text = run(gql, steps=("echo",), confirm=True)
+        self.assertEqual(result["after_echo"]["accountNumber"], "CLEARED")
         self.assertIn("WARNING", text)
-        self.assertEqual(gql.updates[1]["externalId"], "")  # None before -> restored as empty
-        self.assertIn("before: null", text)
+        self.assertNotIn("ECHO SAFE", text)
         self.assertNotIn("12345678", text)
-
-    def test_restore_runs_when_the_read_back_fails(self):
-        gql = FakeGql(BP)
-        real = gql.execute
-        reads = []
-
-        def flaky(query_path, variables, operation_name):
-            if operation_name == "XeroBpRefRead":
-                reads.append(1)
-                if len(reads) == 2:  # the read right after the set
-                    raise RuntimeError("network")
-            return real(query_path, variables, operation_name)
-        gql.execute = flaky
-        with self.assertRaises(RuntimeError):
-            run(gql, steps=("update",), confirm=True)
-        self.assertEqual([u["externalId"] for u in gql.updates], [bp_ref.PROBE_REF, ""])
 
 
 if __name__ == "__main__":
