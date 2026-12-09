@@ -23,7 +23,9 @@ UPDATE_MUTATION = HERE / "bp_ref_update.graphql"
 STEPS = ("read", "echo")
 PROBE_REF = "BP-PROBE-2"
 MAX_WRITES = 1
-FIELDS = ("name", "phone", "address", "email", "accountNumber", "sortCode", "note", "externalId")
+FIELDS = ("name", "phone", "address", "email", "accountNumber", "sortCode", "note", "externalId",
+          # not in BillPayerUpdateInput: compared only, to catch the replace wiping them
+          "accountDetails", "billingReference", "socialSecurityNumber", "tags", "invoiceRecipients")
 
 
 class ProbeRefused(Exception):
@@ -45,6 +47,8 @@ def read_bill_payer(gql, site_id: str, bill_payer_id: str) -> dict | None:
 
 
 def _set(value: Any) -> bool:
+    if isinstance(value, list):
+        return any(_set(v) for v in value)
     if isinstance(value, dict):
         return any(_set(v) for v in value.values())
     return bool(str(value or "").strip())

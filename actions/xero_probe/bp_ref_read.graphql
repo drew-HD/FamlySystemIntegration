@@ -1,5 +1,6 @@
 # famly-bill-payer-ref-probe: one site's bill payers with every field the update could clear. Values stay in
-# memory for a same/changed/cleared comparison only; never printed, logged or saved.
+# memory for a same/changed/cleared comparison only; never printed, logged or saved. The fields after
+# externalId cannot be sent by the update: they are read only to see whether the replace wipes them.
 query XeroBpRefRead($siteIds: [SiteId!]!, $next: BillPayerCursor) {
   billPayers {
     listBySiteIds(siteIds: $siteIds, nextToken: $next) {
@@ -14,6 +15,11 @@ query XeroBpRefRead($siteIds: [SiteId!]!, $next: BillPayerCursor) {
         sortCode
         note
         externalId
+        accountDetails { accountName accountNumber sortCode iban bic }
+        billingReference
+        socialSecurityNumber
+        tags { id }
+        invoiceRecipients { contactId }
         deletedAt
         children { childId }
       }

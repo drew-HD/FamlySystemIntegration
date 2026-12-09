@@ -8,7 +8,11 @@ from actions.xero_probe import bp_ref
 BP = {"billPayerId": "bp1", "siteId": "site", "name": "Test Payer", "phone": "+447000000000",
       "address": {"street": "1 St", "zip": "E1", "city": "L", "state": None, "country": "GB"},
       "email": "t@example.com", "accountNumber": "12345678", "sortCode": "000000", "note": "n",
-      "externalId": None, "deletedAt": None, "children": [{"childId": "c1"}]}
+      "externalId": None, "deletedAt": None,
+      "accountDetails": {"accountName": "T", "accountNumber": "12345678", "sortCode": "000000", "iban": None,
+                         "bic": None},
+      "billingReference": "ref", "socialSecurityNumber": None, "tags": [{"id": "tag1"}],
+      "invoiceRecipients": [{"contactId": "k1"}], "children": [{"childId": "c1"}]}
 
 
 class FakeGql:
@@ -94,6 +98,20 @@ class EchoTests(unittest.TestCase):
         self.assertIsNone(gql.updates[0]["address"])
         self.assertIn("accountNumber", gql.updates[0])
         self.assertIsNone(gql.updates[0]["accountNumber"])
+
+    def test_fields_the_update_cannot_send_are_compared_too(self):
+        gql = FakeGql(BP, clear_on_update=("accountDetails", "tags", "invoiceRecipients"))
+        result, text = run(gql, steps=("echo",), confirm=True)
+        for f in ("accountDetails", "tags", "invoiceRecipients"):
+            self.assertEqual(result["after_echo"][f], "CLEARED", f)
+        self.assertNotIn("accountDetails", gql.updates[0])
+        self.assertNotIn("ECHO SAFE", text)
+
+    def test_address_with_null_parts_passed_through(self):
+        gql = FakeGql(dict(BP, address={"street": None, "zip": None, "city": "L", "state": None, "country": "GB"}))
+        run(gql, steps=("echo",), confirm=True)
+        self.assertEqual(gql.updates[0]["address"], {"street": None, "zip": None, "city": "L", "state": None,
+                                                     "country": "GB"})
 
     def test_cleared_fields_reported(self):
         gql = FakeGql(BP, clear_on_update=("accountNumber", "email"))
