@@ -118,7 +118,7 @@ class Job:
     reask_count: int = 0
     question: str | None = None            # what an awaiting_approval job is asking: "plan" or "match"
     candidate_child_id: str | None = None  # the Famly child a "match" question offers
-    match_decision: str | None = None      # "confirmed" (the candidate is the child) | "new" (create a new child)
+    match_decision: str | None = None      # "confirmed" (the candidate is the child) | "new" (create a new child) | "sibling" (new child, a sibling of the candidate)
     write_sent: bool = False               # 1 once the booking request has been SENT: a job never sends a second
     outcomes: list | None = None           # codes of what the write phase did (contact:<id>:<code>, billpayer:<code>, ...)
     child_create_sent: bool = False        # 1 once the NEW-child create request has been SENT: never sent twice
@@ -200,7 +200,8 @@ class Enqueued:
     job: Job
 
 
-def enqueue(deal_id: str, mode: str, source: str = "cli", *, reopen: bool = False) -> Enqueued:
+def enqueue(deal_id: str, mode: str, source: str = "cli", *, reopen: bool = False,
+            match_decision: str | None = None, candidate_child_id: str | None = None) -> Enqueued:
     """Enqueue a job for `deal_id` with ONE atomic INSERT: a deal that is already `done` creates no job (unless
     `reopen`, a person's `adhoc-enqueue --reopen-done`; the job is marked and its approval warns); a deal with an
     active job returns it (the unique index decides, not a check made first)."""
@@ -220,9 +221,11 @@ def enqueue(deal_id: str, mode: str, source: str = "cli", *, reopen: bool = Fals
     try:
         with _open() as connection:
             connection.execute(
-                "INSERT INTO adhoc_jobs (id, deal_id, status, mode, source, created_at, updated_at, reopen) "
-                "VALUES (?, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), ?, ?)",
-                (job_id, deal_id, QUEUED, mode, source, _now(), 1 if reopen else 0))
+                "INSERT INTO adhoc_jobs (id, deal_id, status, mode, source, created_at, updated_at, reopen, "
+                "match_decision, candidate_child_id) "
+                "VALUES (?, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), ?, ?, ?, ?)",
+                (job_id, deal_id, QUEUED, mode, source, _now(), 1 if reopen else 0, match_decision,
+                 candidate_child_id))
     except sqlite3.IntegrityError:
         active = active_for_deal(deal_id)
         if active is not None:
