@@ -42,6 +42,7 @@ logger = logging.getLogger(__name__)
 POLL_SECONDS = 10.0
 STAGE_NOT_ELIGIBLE = "stage_not_eligible"
 MATCH_HOLD = "parent_email_matches_a_different_child"
+MAX_MATCH_CANDIDATES = 4         # more Famly children than this on one email: held, checked by a person
 PLAN_UNSTABLE = "plan_unstable"
 
 
@@ -254,9 +255,9 @@ def _process(job: store.Job, deps: Deps, run_mode: str) -> None:
     if holds:
         candidates = plan["match"].get("candidateIds") or []
         match_holds = [h for h in holds if h in (MATCH_HOLD, planner.REGISTRY_SIMILAR)]
-        if len(match_holds) == 1 and len(candidates) == 1 and job.match_decision is None:
+        if len(match_holds) == 1 and 1 <= len(candidates) <= MAX_MATCH_CANDIDATES and job.match_decision is None:
             # Asked whatever the other holds are (Drew, 2026-12-09); they are listed under the question.
-            _ask_match(job, deps, plan, digest, candidates[0], run_mode,
+            _ask_match(job, deps, plan, digest, [str(c) for c in candidates], run_mode,
                        other_holds=[h for h in holds if h not in match_holds])
         else:
             _hold(job, deps, holds, run_mode, plan=plan, flags=flags, digest=digest)
@@ -607,7 +608,7 @@ def _create_new_child(job, deps, plan, outcomes: list, problems: list) -> str | 
                                               dob.isoformat() if dob else "", plan.get("site"), urn, job.deal_id)
         outcomes.append(f"registry:{code}")
         store.update(job.id, outcomes=outcomes)
-    if job.match_decision == "sibling" and job.candidate_child_id:
+    if job.match_decision == "sibling" and _sibling_ids(job):
         from actions.registry import match as registry_match
         _record_sibling(job, deps, child_id, registry_match.deal_child_name(deal), outcomes)
     _contacts_and_payer(job, deps, plan, contacts, child_id, famly, outcomes, problems, fresh_child=True)
@@ -617,17 +618,24 @@ def _create_new_child(job, deps, plan, outcomes: list, problems: list) -> str | 
 def _record_sibling(job, deps, child_id: str, child_name: str | None, outcomes: list) -> None:
     """The "Sibling: create a new child" answer: the new child and the candidate as siblings in the registry, and a
     Slack notice with both names. A flag, never a stop (the child is already created)."""
-    sibling = job.candidate_child_id
+    siblings = _sibling_ids(job)
     try:
-        code = (deps.registry.record_siblings(child_id, [sibling], job.deal_id) if deps.registry is not None
+        code = (deps.registry.record_siblings(child_id, siblings, job.deal_id) if deps.registry is not None
                 else "failed")                     # no registry: said in the notice, never silent
     except Exception as exc:  # noqa: BLE001
         logger.error("adhoc: job %s sibling record hit %s", job.id, type(exc).__name__)
         code = "failed"
-    logger.info("adhoc: siblings job=%s child=%s sibling=%s code=%s", job.id, child_id, sibling, code)
+    logger.info("adhoc: siblings job=%s child=%s siblings=%s code=%s", job.id, child_id, ",".join(siblings), code)
     outcomes.append(f"siblings:{code}")
     store.update(job.id, outcomes=outcomes)
-    deps.notifier.notice(messages.siblings_text(job.deal_id, child_name, deps.child_name(sibling), code))
+    deps.notifier.notice(messages.siblings_text(job.deal_id, child_name, [deps.child_name(c) for c in siblings],
+                                                code))
+
+
+def _sibling_ids(job) -> list[str]:
+    """A "sibling" answer's Famly children: every candidate (stored on the click); a job answered before the list
+    existed has just its one candidate."""
+    return [str(c) for c in (job.sibling_ids or ([job.candidate_child_id] if job.candidate_child_id else []))]
 
 
 def _nonce() -> str:
@@ -641,8 +649,8 @@ def _ask_plan(job, deps, plan, digest, run_mode, changed: bool) -> None:
     ids = plan["match"]["childIds"]
     name = deps.child_name(ids[0]) if len(ids) == 1 else None            # memory only, for the message
     sibling = None
-    if job.match_decision == "sibling" and job.candidate_child_id and not ids:
-        sibling = (job.candidate_child_id, deps.child_name(job.candidate_child_id))     # memory only
+    if job.match_decision == "sibling" and _sibling_ids(job) and not ids:
+        sibling = [(c, deps.child_name(c)) for c in _sibling_ids(job)]                  # names: memory only
     ref = deps.notifier.gate(messages.gate_text(plan, digest, run_mode, changed, child_name=name,
                                                 reopen=getattr(job, "reopen", False),
                                                 invoice_on=config.invoice_on(), sibling=sibling),
@@ -650,13 +658,17 @@ def _ask_plan(job, deps, plan, digest, run_mode, changed: bool) -> None:
     _record_post(job, ref)
 
 
-def _ask_match(job, deps, plan, digest, candidate: str, run_mode: str, other_holds=()) -> None:
+def _ask_match(job, deps, plan, digest, candidates: list, run_mode: str, other_holds=()) -> None:
+    """One candidate: "That's the child" (candidate_child_id). Several: one "That's <name>" button each, the
+    picked id is checked on click against the plan's candidateIds. Names are read into memory for the post only."""
     nonce = _nonce()
+    single = candidates[0] if len(candidates) == 1 else None
     store.set_status(job.id, store.AWAITING_APPROVAL, approval_nonce=nonce, question="match",
-                     candidate_child_id=candidate, approval_ref=None)
-    text = messages.match_text(plan, deps.child_name(candidate), candidate, run_mode,   # the name is not stored
-                               other_holds=other_holds)
-    _record_post(job, deps.notifier.match(text, job.id, digest, nonce))
+                     candidate_child_id=single, approval_ref=None)
+    named = [(c, deps.child_name(c)) for c in candidates]
+    text = messages.match_text(plan, named, run_mode, other_holds=other_holds)
+    ref = deps.notifier.match(text, job.id, digest, nonce, choices=named if not single else None)
+    _record_post(job, ref)
 
 
 def _hold(job, deps, codes, run_mode, plan=None, flags=None, digest=None) -> None:

@@ -72,7 +72,8 @@ CREATE TABLE IF NOT EXISTS adhoc_jobs (
     match_decision TEXT,
     write_sent INTEGER NOT NULL DEFAULT 0,
     outcomes TEXT,
-    child_create_sent INTEGER NOT NULL DEFAULT 0
+    child_create_sent INTEGER NOT NULL DEFAULT 0,
+    sibling_ids TEXT
 );
 CREATE UNIQUE INDEX IF NOT EXISTS adhoc_one_active_per_deal
     ON adhoc_jobs (deal_id) WHERE status IN ('queued', 'awaiting_approval', 'writing');
@@ -87,12 +88,13 @@ _ADDED_COLUMNS = (
     ("child_create_sent", "INTEGER NOT NULL DEFAULT 0"),
     ("reopen", "INTEGER NOT NULL DEFAULT 0"),
     ("invoice_state", "TEXT"), ("invoice_id", "TEXT"),
+    ("sibling_ids", "TEXT"),
 )
 
 _UPDATABLE = {"mode", "plan_hash", "plan_json", "holds", "flags", "child_id", "last_error_code", "approval_nonce",
               "approved_hash", "approval_ref", "reask_count", "question", "candidate_child_id", "match_decision",
-              "outcomes"}
-_JSON_FIELDS = {"holds", "flags", "outcomes"}
+              "outcomes", "sibling_ids"}
+_JSON_FIELDS = {"holds", "flags", "outcomes", "sibling_ids"}
 
 
 @dataclass
@@ -117,7 +119,8 @@ class Job:
     approval_ref: str | None = None
     reask_count: int = 0
     question: str | None = None            # what an awaiting_approval job is asking: "plan" or "match"
-    candidate_child_id: str | None = None  # the Famly child a "match" question offers
+    candidate_child_id: str | None = None  # the Famly child a "match" question offers (one candidate), or the one picked
+    sibling_ids: list | None = None        # a "sibling" answer: every candidate (Famly ids), linked after the create
     match_decision: str | None = None      # "confirmed" (the candidate is the child) | "new" (create a new child) | "sibling" (new child, a sibling of the candidate)
     write_sent: bool = False               # 1 once the booking request has been SENT: a job never sends a second
     outcomes: list | None = None           # codes of what the write phase did (contact:<id>:<code>, billpayer:<code>, ...)
@@ -185,7 +188,7 @@ def _to_job(row: sqlite3.Row) -> Job:
         candidate_child_id=row["candidate_child_id"], match_decision=row["match_decision"],
         write_sent=bool(row["write_sent"]), outcomes=_loads(row["outcomes"]),
         child_create_sent=bool(row["child_create_sent"]), reopen=bool(row["reopen"]),
-        invoice_state=row["invoice_state"], invoice_id=row["invoice_id"])
+        invoice_state=row["invoice_state"], invoice_id=row["invoice_id"], sibling_ids=_loads(row["sibling_ids"]))
 
 
 # --------------------------------------------------------------------------- #
@@ -201,7 +204,8 @@ class Enqueued:
 
 
 def enqueue(deal_id: str, mode: str, source: str = "cli", *, reopen: bool = False,
-            match_decision: str | None = None, candidate_child_id: str | None = None) -> Enqueued:
+            match_decision: str | None = None, candidate_child_id: str | None = None,
+            sibling_ids: list | None = None) -> Enqueued:
     """Enqueue a job for `deal_id` with ONE atomic INSERT: a deal that is already `done` creates no job (unless
     `reopen`, a person's `adhoc-enqueue --reopen-done`; the job is marked and its approval warns); a deal with an
     active job returns it (the unique index decides, not a check made first)."""
@@ -222,10 +226,10 @@ def enqueue(deal_id: str, mode: str, source: str = "cli", *, reopen: bool = Fals
         with _open() as connection:
             connection.execute(
                 "INSERT INTO adhoc_jobs (id, deal_id, status, mode, source, created_at, updated_at, reopen, "
-                "match_decision, candidate_child_id) "
-                "VALUES (?, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), ?, ?, ?, ?)",
+                "match_decision, candidate_child_id, sibling_ids) "
+                "VALUES (?, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), ?, ?, ?, ?, ?)",
                 (job_id, deal_id, QUEUED, mode, source, _now(), 1 if reopen else 0, match_decision,
-                 candidate_child_id))
+                 candidate_child_id, _encode("sibling_ids", sibling_ids) if sibling_ids else None))
     except sqlite3.IntegrityError:
         active = active_for_deal(deal_id)
         if active is not None:
