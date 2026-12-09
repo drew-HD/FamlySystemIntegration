@@ -270,11 +270,51 @@ class ApprovalTests(Case):
         self.assertEqual(self.calls[0], {"confirmed_child_id": None, "force_new": True})
         self.assertEqual(store.get(job.id).question, "plan")
 
-    def test_a_mismatch_with_several_candidates_or_other_holds_gets_no_question(self):
+    def test_a_mismatch_with_several_candidates_gets_no_question(self):
         _r, job = self.run_job(plan(holds=[worker.MATCH_HOLD], child=(), candidates=["a", "b"]))
         self.assertEqual((job.status, self.notifier.sent[-1]["kind"]), (store.HELD, "hold"))
-        _r, job = self.run_job(plan(holds=[worker.MATCH_HOLD, "session_date_past"], child=(), candidates=["a"]), deal="2")
-        self.assertEqual((job.status, self.notifier.sent[-1]["kind"]), (store.HELD, "hold"))
+
+    def test_the_question_is_asked_with_other_holds_and_lists_them(self):
+        _r, job = self.run_job(plan(holds=[worker.MATCH_HOLD, "session_date_past"], child=(), candidates=["a"]))
+        question = self.notifier.sent[-1]
+        self.assertEqual((job.status, job.question, question["kind"]), (store.AWAITING_APPROVAL, "match", "match"))
+        self.assertIn("Also needs fixing", question["text"])
+        self.assertIn("Sibling: create a new child", question["text"])
+
+    def test_sibling_is_planned_as_a_new_child_and_the_approval_names_the_sibling(self):
+        job = self.waiting(plan(holds=[worker.MATCH_HOLD], child=(), candidates=["c9"]))
+        self.assertEqual(approval.handle_click(slack.ACTION_ADHOC_MATCH_SIBLING, self.notifier.value(), "u"),
+                         approval.MSG_MATCH_SIBLING)
+        self.assertEqual(store.get(job.id).match_decision, "sibling")
+        self.calls.clear()
+        self.step(plan(child=()))
+        self.assertEqual(self.calls[0], {"confirmed_child_id": None, "force_new": True})
+        self.assertEqual(store.get(job.id).question, "plan")
+        self.assertIn("Sibling of Zed Quill (Famly Id: c9)", self.notifier.sent[-1]["text"])
+
+    def test_an_answer_with_a_hold_still_there_holds_and_retry_keeps_the_answer(self):
+        job = self.waiting(plan(holds=[worker.MATCH_HOLD, "session_date_past"], child=(), candidates=["c9"]))
+        value = self.notifier.value()
+        approval.handle_click(slack.ACTION_ADHOC_MATCH_SIBLING, value, "u")
+        self.assertEqual(approval.handle_click(slack.ACTION_ADHOC_MATCH_SIBLING, value, "u"), approval.MSG_HANDLED)
+        self.step(plan(holds=["session_date_past"], child=()))                # the date is still missing
+        held = store.get(job.id)
+        self.assertEqual((held.status, held.match_decision, self.notifier.sent[-1]["kind"]),
+                         (store.HELD, "sibling", "hold"))
+        self.assertEqual(approval.handle_click(slack.ACTION_ADHOC_RETRY, self.notifier.value(), "u"),
+                         approval.MSG_RETRY_QUEUED)
+        fresh = store.active_for_deal("1")
+        self.assertNotEqual(fresh.id, job.id)
+        self.assertEqual((fresh.match_decision, fresh.candidate_child_id), ("sibling", "c9"))
+        self.calls.clear()
+        self.step(plan(child=()))                                             # fixed: straight to the plan
+        self.assertEqual((self.calls[0]["force_new"], store.get(fresh.id).question), (True, "plan"))
+
+    def test_a_retry_without_an_answer_carries_nothing(self):
+        self.run_job(plan(holds=["session_date_past"]))
+        approval.handle_click(slack.ACTION_ADHOC_RETRY, self.notifier.value(), "u")
+        fresh = store.active_for_deal("1")
+        self.assertEqual((fresh.match_decision, fresh.candidate_child_id), (None, None))
 
     def test_retry_on_a_hold_starts_a_fresh_job_once(self):
         _r, job = self.run_job(plan(holds=["session_date_past"]))
@@ -410,7 +450,8 @@ class SlackWiringTests(unittest.TestCase):
             slack.post_adhoc_hold("t", "v")
         self.assertEqual(seen["ad hoc approval request"], [slack.ACTION_ADHOC_APPROVE, slack.ACTION_ADHOC_REJECT])
         self.assertEqual(seen["ad hoc child-match question"],
-                         [slack.ACTION_ADHOC_MATCH_YES, slack.ACTION_ADHOC_MATCH_NEW, slack.ACTION_ADHOC_REJECT])
+                         [slack.ACTION_ADHOC_MATCH_YES, slack.ACTION_ADHOC_MATCH_SIBLING, slack.ACTION_ADHOC_MATCH_NEW,
+                          slack.ACTION_ADHOC_REJECT])
         self.assertEqual(seen["ad hoc hold notice"], [slack.ACTION_ADHOC_RETRY])
         import web_registry
         with mock.patch.object(web_registry.adhoc_approval, "handle_click", return_value="ok") as handler:

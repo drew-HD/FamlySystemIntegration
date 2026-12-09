@@ -118,7 +118,7 @@ class Job:
     reask_count: int = 0
     question: str | None = None            # what an awaiting_approval job is asking: "plan" or "match"
     candidate_child_id: str | None = None  # the Famly child a "match" question offers
-    match_decision: str | None = None      # "confirmed" (the candidate is the child) | "new" (create a new child)
+    match_decision: str | None = None      # "confirmed" (the candidate is the child) | "new" (create a new child) | "sibling" (new child, a sibling of the candidate)
     write_sent: bool = False               # 1 once the booking request has been SENT: a job never sends a second
     outcomes: list | None = None           # codes of what the write phase did (contact:<id>:<code>, billpayer:<code>, ...)
     child_create_sent: bool = False        # 1 once the NEW-child create request has been SENT: never sent twice

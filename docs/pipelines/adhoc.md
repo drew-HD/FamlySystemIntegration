@@ -11,6 +11,7 @@ Read this before changing this pipeline. Rules moved word for word from CLAUDE.m
 - Ad hoc invoice (branch adhoc-invoice, fakes only): after a verified booking the worker previews the bill payer's invoice for the following Sunday and sends it only if the total equals the approved to-pay amount, then moves the deal to Invoice Sent. ADHOC_INVOICE=on (default off). Probe first: `adhoc-probe-write --confirm --step invoice-preview`.
 - Ad hoc worker service (`famly-adhoc-worker`, installed and active): `run_forever` is a robust loop (drain, idle sleep 10 s, errors by type, clean SIGTERM); template `deploy/famly-adhoc-worker.service.example`, NOT installed; restart the unit after editing `.env`.
 - Ad hoc + registry (branch adhoc-registry, stages 2-3): registry match before create, operations child booked without tag, registry rows, Slack and HubSpot note/`famly_followup` reports. Fakes only. Needs the HubSpot property `famly_followup` (dropdown) before live.
+- Child-match question (branch adhoc-sibling, fakes only, Drew 2026-12-09): asked whenever the email/registry match hold has one candidate, even with other holds (listed under it); buttons That's the child / Sibling: create a new child / Create a new child / Reject. Sibling plans as a new child, then records the registry sibling link and posts a 👪 notice with both names. An answer re-plans; a hold still there posts Retry, and Retry copies the answer to the fresh job.
 
 ## Design docs
 docs/adhoc_design.md, docs/adhoc_3b_design.md

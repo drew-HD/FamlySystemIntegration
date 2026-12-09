@@ -721,3 +721,41 @@ class DealWriterTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FakeRegistry:
+    """The registry calls the new-child path makes; records the sibling links."""
+    def __init__(self):
+        self.siblings = []
+
+    def record_new_child(self, *a): return "added"
+    def record_siblings(self, child_id, others, deal_id):
+        self.siblings.append((child_id, list(others), deal_id))
+        return "added"
+
+
+class SiblingTests(NewChildCase):
+    def run_with(self, decision):
+        self.writes, registry = FakeWrites(), FakeRegistry()
+        job = store.enqueue("1", "live").job
+        store.update(job.id, match_decision=decision, candidate_child_id="c9")
+        deps = self.deps(new_plan())
+        deps.registry = registry
+        worker.run_once(deps)
+        approval.handle_click(slack.ACTION_ADHOC_APPROVE, self.notifier.value(), "u")
+        worker.run_once(deps)
+        return store.latest_for_deal("1"), registry
+
+    def test_sibling_records_the_link_after_the_create_and_posts_both_names(self):
+        job, registry = self.run_with("sibling")
+        self.assertEqual((job.status, job.child_id), (store.DONE, "new-1"))
+        self.assertEqual(registry.siblings, [("new-1", ["c9"], "1")])
+        self.assertIn("siblings:added", job.outcomes)
+        notice = next(m["text"] for m in self.notifier.sent if m["text"].startswith("👪 Siblings"))
+        self.assertIn("Zed Quill", notice)                                       # the sibling's Famly name
+        self.assertIn("Saved in the children registry", notice)
+
+    def test_create_a_new_child_records_no_sibling_link(self):
+        job, registry = self.run_with("new")
+        self.assertEqual((job.status, registry.siblings), (store.DONE, []))
+        self.assertFalse(any(m["text"].startswith("👪") for m in self.notifier.sent))

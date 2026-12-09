@@ -80,8 +80,10 @@ ACTION_ADHOC_APPROVE = "adhoc_approve"
 ACTION_ADHOC_REJECT = "adhoc_reject"
 ACTION_ADHOC_MATCH_YES = "adhoc_match_yes"
 ACTION_ADHOC_MATCH_NEW = "adhoc_match_new"
+ACTION_ADHOC_MATCH_SIBLING = "adhoc_match_sibling"
 ACTION_ADHOC_RETRY = "adhoc_retry"
 ADHOC_ACTIONS = (ACTION_ADHOC_APPROVE, ACTION_ADHOC_REJECT, ACTION_ADHOC_MATCH_YES, ACTION_ADHOC_MATCH_NEW,
+                 ACTION_ADHOC_MATCH_SIBLING,
                  ACTION_ADHOC_RETRY)
 
 # The deposit pipeline's buttons (actions/deposit/approval.py). Value `<job_id>:<nonce>`.
@@ -936,9 +938,10 @@ def post_adhoc_gate(text: str, value: str) -> str | None:
 
 
 def post_adhoc_match(text: str, value: str) -> str | None:
-    """The ad hoc child-match question: That's the child / Create a new child / Reject."""
+    """The ad hoc child-match question: That's the child / Sibling: create a new child / Create a new child / Reject."""
     return _post_onboard_blocks(text, _adhoc_blocks(text, [
         _button("That's the child", ACTION_ADHOC_MATCH_YES, value, "primary"),
+        _button("Sibling: create a new child", ACTION_ADHOC_MATCH_SIBLING, value),
         _button("Create a new child", ACTION_ADHOC_MATCH_NEW, value),
         _button("Reject", ACTION_ADHOC_REJECT, value, "danger")]), "ad hoc child-match question")
 

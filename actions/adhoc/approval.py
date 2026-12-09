@@ -22,6 +22,8 @@ MSG_APPROVED = "✅ Approved. The worker will re-check the plan and then act on 
 MSG_REJECTED = "🚫 Rejected. Nothing was written."
 MSG_MATCH_YES = "✅ Noted: that is the child. The worker will plan again and post the booking for approval."
 MSG_MATCH_NEW = "✅ Noted: create a new child. The worker will plan again and post the booking for approval."
+MSG_MATCH_SIBLING = ("✅ Noted: a sibling, create a new child. The worker will plan again and post the booking for "
+                     "approval.")
 MSG_HANDLED = "This request has already been handled."
 MSG_STALE = "⚠️ This request is out of date (the plan changed). Use the newer message."
 MSG_UNKNOWN = "⚠️ Unknown ad hoc job."
@@ -34,6 +36,7 @@ MSG_RETRY_OFF = "The ad hoc pipeline is switched off. Nothing was queued."
 
 _RESULT_CODES = {
     MSG_APPROVED: "approved", MSG_REJECTED: "rejected", MSG_MATCH_YES: "match_confirmed", MSG_MATCH_NEW: "match_new",
+    MSG_MATCH_SIBLING: "match_sibling",
     MSG_HANDLED: "already_handled", MSG_STALE: "stale", MSG_UNKNOWN: "unknown", MSG_RETRY_QUEUED: "retry_queued",
     MSG_RETRY_HANDLED: "retry_already_used", MSG_RETRY_STALE: "retry_stale", MSG_RETRY_BUSY: "retry_job_active",
     MSG_RETRY_DONE: "retry_already_done", MSG_RETRY_OFF: "retry_mode_off",
@@ -64,6 +67,15 @@ def handle_click(action_id: str, value: str | None, user: str | None) -> str:
     return text
 
 
+# The child-match answers: button -> (the job's match_decision, the reply). "sibling" plans like "new" and, once the
+# child is created, records it as a sibling of the candidate in the children registry.
+MATCH_ANSWERS = {
+    slack.ACTION_ADHOC_MATCH_YES: ("confirmed", MSG_MATCH_YES),
+    slack.ACTION_ADHOC_MATCH_NEW: ("new", MSG_MATCH_NEW),
+    slack.ACTION_ADHOC_MATCH_SIBLING: ("sibling", MSG_MATCH_SIBLING),
+}
+
+
 def _decide(action_id: str, value: str | None, user: str | None) -> str:
     job_id, prefix, nonce = _parse(value)
     job = store.get(job_id) if job_id else None
@@ -92,15 +104,14 @@ def _decide(action_id: str, value: str | None, user: str | None) -> str:
             logger.info("ADHOC APPROVED job=%s deal=%s user=%s", job.id, job.deal_id, user)
             return MSG_APPROVED
         return MSG_HANDLED
-    if action_id in (slack.ACTION_ADHOC_MATCH_YES, slack.ACTION_ADHOC_MATCH_NEW) and job.question == "match":
-        yes = action_id == slack.ACTION_ADHOC_MATCH_YES
-        if yes and not job.candidate_child_id:
+    if action_id in MATCH_ANSWERS and job.question == "match":
+        decision, message = MATCH_ANSWERS[action_id]
+        if decision in ("confirmed", "sibling") and not job.candidate_child_id:
             return MSG_STALE
-        if store.transition(job.id, store.AWAITING_APPROVAL, store.QUEUED, match_decision="confirmed" if yes else "new",
+        if store.transition(job.id, store.AWAITING_APPROVAL, store.QUEUED, match_decision=decision,
                             approval_nonce=None):
-            logger.info("ADHOC MATCH job=%s deal=%s decision=%s user=%s", job.id, job.deal_id,
-                        "confirmed" if yes else "new", user)
-            return MSG_MATCH_YES if yes else MSG_MATCH_NEW
+            logger.info("ADHOC MATCH job=%s deal=%s decision=%s user=%s", job.id, job.deal_id, decision, user)
+            return message
         return MSG_HANDLED
     return MSG_STALE                      # a button that does not fit the question the job is asking
 
@@ -118,6 +129,9 @@ def _retry(job, nonce, user) -> str:
     if not store.consume_hold_nonce(job.id, nonce):
         return MSG_RETRY_HANDLED
     result = store.enqueue(job.deal_id, mode, source=job.source)
+    if result.outcome == store.CREATED and job.match_decision:
+        # The child-match answer was given on this deal already: the fresh job keeps it, so it is not asked again.
+        store.update(result.job.id, match_decision=job.match_decision, candidate_child_id=job.candidate_child_id)
     logger.info("ADHOC RETRY job=%s deal=%s result=%s new_job=%s user=%s", job.id, job.deal_id, result.outcome,
                 result.job.id, user)
     return {store.CREATED: MSG_RETRY_QUEUED, store.ALREADY_QUEUED: MSG_RETRY_BUSY,

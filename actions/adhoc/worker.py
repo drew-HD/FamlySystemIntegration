@@ -230,7 +230,8 @@ def run_forever(poll: float = POLL_SECONDS, deps: Deps | None = None, *, should_
 def _process(job: store.Job, deps: Deps, run_mode: str) -> None:
     store.update(job.id, mode=run_mode)
     confirmed = job.candidate_child_id if job.match_decision == "confirmed" else None
-    plan = deps.plan_deal(job.deal_id, confirmed_child_id=confirmed, force_new=job.match_decision == "new")
+    plan = deps.plan_deal(job.deal_id, confirmed_child_id=confirmed,
+                          force_new=job.match_decision in ("new", "sibling"))
     if "error" in plan:
         code = plan["error"]
         if code == "deal_not_found":
@@ -252,9 +253,11 @@ def _process(job: store.Job, deps: Deps, run_mode: str) -> None:
 
     if holds:
         candidates = plan["match"].get("candidateIds") or []
-        if (holds in ([MATCH_HOLD], [planner.REGISTRY_SIMILAR]) and len(candidates) == 1
-                and job.match_decision is None):
-            _ask_match(job, deps, plan, digest, candidates[0], run_mode)
+        match_holds = [h for h in holds if h in (MATCH_HOLD, planner.REGISTRY_SIMILAR)]
+        if len(match_holds) == 1 and len(candidates) == 1 and job.match_decision is None:
+            # Asked whatever the other holds are (Drew, 2026-12-09); they are listed under the question.
+            _ask_match(job, deps, plan, digest, candidates[0], run_mode,
+                       other_holds=[h for h in holds if h not in match_holds])
         else:
             _hold(job, deps, holds, run_mode, plan=plan, flags=flags, digest=digest)
         return
@@ -604,8 +607,25 @@ def _create_new_child(job, deps, plan, outcomes: list, problems: list) -> str | 
                                               dob.isoformat() if dob else "", plan.get("site"), urn, job.deal_id)
         outcomes.append(f"registry:{code}")
         store.update(job.id, outcomes=outcomes)
+        if job.match_decision == "sibling" and job.candidate_child_id:
+            _record_sibling(job, deps, child_id, registry_match.deal_child_name(deal), outcomes)
     _contacts_and_payer(job, deps, plan, contacts, child_id, famly, outcomes, problems, fresh_child=True)
     return child_id
+
+
+def _record_sibling(job, deps, child_id: str, child_name: str | None, outcomes: list) -> None:
+    """The "Sibling: create a new child" answer: the new child and the candidate as siblings in the registry, and a
+    Slack notice with both names. A flag, never a stop (the child is already created)."""
+    sibling = job.candidate_child_id
+    try:
+        code = deps.registry.record_siblings(child_id, [sibling], job.deal_id)
+    except Exception as exc:  # noqa: BLE001
+        logger.error("adhoc: job %s sibling record hit %s", job.id, type(exc).__name__)
+        code = "failed"
+    logger.info("adhoc: siblings job=%s child=%s sibling=%s code=%s", job.id, child_id, sibling, code)
+    outcomes.append(f"siblings:{code}")
+    store.update(job.id, outcomes=outcomes)
+    deps.notifier.notice(messages.siblings_text(job.deal_id, child_name, deps.child_name(sibling), code))
 
 
 def _nonce() -> str:
@@ -618,17 +638,22 @@ def _ask_plan(job, deps, plan, digest, run_mode, changed: bool) -> None:
                      reask_count=job.reask_count + (1 if changed else 0))
     ids = plan["match"]["childIds"]
     name = deps.child_name(ids[0]) if len(ids) == 1 else None            # memory only, for the message
+    sibling = None
+    if job.match_decision == "sibling" and job.candidate_child_id and not ids:
+        sibling = (job.candidate_child_id, deps.child_name(job.candidate_child_id))     # memory only
     ref = deps.notifier.gate(messages.gate_text(plan, digest, run_mode, changed, child_name=name,
                                                 reopen=getattr(job, "reopen", False),
-                                                invoice_on=config.invoice_on()), job.id, digest, nonce)
+                                                invoice_on=config.invoice_on(), sibling=sibling),
+                             job.id, digest, nonce)
     _record_post(job, ref)
 
 
-def _ask_match(job, deps, plan, digest, candidate: str, run_mode: str) -> None:
+def _ask_match(job, deps, plan, digest, candidate: str, run_mode: str, other_holds=()) -> None:
     nonce = _nonce()
     store.set_status(job.id, store.AWAITING_APPROVAL, approval_nonce=nonce, question="match",
                      candidate_child_id=candidate, approval_ref=None)
-    text = messages.match_text(plan, deps.child_name(candidate), candidate, run_mode)   # the name is not stored
+    text = messages.match_text(plan, deps.child_name(candidate), candidate, run_mode,   # the name is not stored
+                               other_holds=other_holds)
     _record_post(job, deps.notifier.match(text, job.id, digest, nonce))
 
 
