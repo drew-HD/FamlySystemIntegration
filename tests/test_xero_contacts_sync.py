@@ -75,6 +75,14 @@ class MatchTests(unittest.TestCase):
         self.assertEqual(self.v([contact("x", "parent@example.com"), contact("z", "parent@example.com")]),
                          "hold:ambiguous")
 
+    def test_name_or_urn_match_with_another_email_held(self):
+        self.assertEqual(self.v([contact("x", "someone@else.com", "", name="Pat Parent")]), "hold:email_mismatch")
+        self.assertEqual(self.v([contact("x", "someone@else.com", "HD0001CW")]), "hold:email_mismatch")
+        self.assertEqual(self.v([contact("x", "", "HD0042CW", name="Pat Parent")]), "hold:urn_mismatch")
+
+    def test_old_reference_in_account_number_held(self):
+        self.assertEqual(self.v([contact("x", "parent@example.com", "ACC-77")]), "hold:account_number_in_use")
+
     def test_other_child_urn_archived_and_person_email_held(self):
         self.assertEqual(self.v([contact("x", "parent@example.com", "HD0042CW")]), "hold:urn_mismatch")
         self.assertEqual(self.v([contact("x", "parent@example.com", status="ARCHIVED")]), "hold:contact_archived")
@@ -211,6 +219,27 @@ class SyncTests(Tmp):
         self.assertNotIn("@x.com", self.posts[0])
         self.run_site(client, payers, urns={f"c{i}": f"HD{i + 100:04d}CW" for i in range(35)})
         self.assertEqual(len(self.posts), 1)  # same holds next run: no new post
+
+    def test_holds_posted_even_if_a_later_payer_stops_the_run(self):
+        class Boom(FakeXero):
+            def save_contact(self, body, contact_id=None):
+                raise xero.XeroError("down", 503)
+        client = Boom([contact("x", "p0@x.com", "HD0042CW")])
+        with self.assertRaises(xero.XeroError):
+            self.run_site(client, [payer("bp0", "p0@x.com", ("c0",)), payer("bp1", "new@x.com", ("c1",))],
+                          urns={"c0": "HD0100CW", "c1": "HD0101CW"})
+        self.assertEqual(len(self.posts), 1)
+        self.assertIn("1 bill payer(s) newly held", self.posts[0])
+
+    def test_second_payer_with_same_name_held_live_and_dry(self):
+        for live in (True, False):
+            with self.subTest(live=live):
+                path = Path(self.dir.name) / f"s{live}.sqlite3"
+                rows = cs.run_site("HDCW", "CW", [payer("bp1", "", ("c1",)), payer("bp2", "", ("c2",))],
+                                   {}, FakeXero([contact("x", "", "", name="Pat Parent")]), live, [].append,
+                                   store_path=path)
+                self.assertEqual(rows[0].outcome, cs.LINKED_EXISTING if live else cs.WOULD_LINK)
+                self.assertEqual(rows[1].outcome, cs.HELD)
 
     def test_split_billing_second_payer_of_same_child_created(self):
         client = FakeXero()

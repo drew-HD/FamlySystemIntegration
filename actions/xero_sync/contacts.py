@@ -6,7 +6,8 @@ Per bill payer:
   (b) else ONE Xero contact matched by the payer's email (case ignored), else by a child's URN as AccountNumber,
       else by exact name (Drew 2026-12-10), with no other contact matching any of the three -> link it
       (AccountNumber = code, email cleared). Several contacts, another child's URN on it, a contact already
-      carrying a BP code, an archived contact, or a contact person with an email = HELD, nothing written. New
+      carrying a BP code, an archived contact, a URN/name match with a different email, an Account Number holding
+      another reference, or a contact person with an email = HELD, nothing written. New
       holds go to Slack as ONE summary per site per run (names + ids).
   (c) no contact matches either -> create (Name, AccountNumber = code; never an email).
 Write order: code stored (pending) FIRST, then ONE Xero write (never retried), then linked + contact id. A pending
@@ -43,12 +44,15 @@ CREATED, WOULD_CREATE = "created", "would_create"
 HELD = "held"
 # hold notes
 AMBIGUOUS, URN_MISMATCH = "ambiguous", "urn_mismatch"
+EMAIL_MISMATCH, ACCOUNT_IN_USE = "email_mismatch", "account_number_in_use"
 ALREADY_CODED, ARCHIVED, PERSON_EMAIL = "contact_has_bp_code", "contact_archived", "contact_person_email"
 CODE_ARCHIVED, XERO_REJECTED = "code_contact_archived", "xero_rejected"
 CODE_CONTACT_MISSING = "code_contact_missing"
 HOLD_TEXT = {
     AMBIGUOUS: "more than one Xero contact matches (by email, URN or name)",
     URN_MISMATCH: "the matching Xero contact carries another child's URN",
+    EMAIL_MISMATCH: "a Xero contact matches by URN or name but has a different email",
+    ACCOUNT_IN_USE: "the matching Xero contact's Account Number holds another reference (not a URN)",
     ALREADY_CODED: "the matching Xero contact is already linked to another bill payer",
     ARCHIVED: "the matching Xero contact is archived",
     PERSON_EMAIL: "the matching Xero contact has a contact person with an email (cannot be cleared safely)",
@@ -127,6 +131,10 @@ def match(payer: BillPayer, urns: set, contacts: list[dict]) -> tuple[str, dict 
     account = _account(c)
     if URN_SHAPE.match(account) and account not in urns:
         return f"hold:{URN_MISMATCH}", None
+    if account and not URN_SHAPE.match(account) and not CODE_RE.match(account):
+        return f"hold:{ACCOUNT_IN_USE}", None  # an old reference we would overwrite
+    if not by_email and _email(c):
+        return f"hold:{EMAIL_MISMATCH}", None  # URN/name match on a contact with someone else's email
     if c.get("ContactStatus") == "ARCHIVED":
         return f"hold:{ARCHIVED}", None
     if _person_email(c):
@@ -246,11 +254,13 @@ def run_site(site: str, suffix: str, payers: list[BillPayer], urns_by_child: dic
     sync = SiteSync(site, suffix, client, live, post, store_path)
     sync.load()
     rows = []
-    for payer in payers[:limit] if limit else payers:
-        urns = {str(urns_by_child.get(c) or "").strip().upper() for c in payer.child_ids} - {""}
-        rows.append(sync.one(payer, urns))
-    if sync.new_holds:
-        post(summary_text(site, sync.new_holds))
+    try:
+        for payer in payers[:limit] if limit else payers:
+            urns = {str(urns_by_child.get(c) or "").strip().upper() for c in payer.child_ids} - {""}
+            rows.append(sync.one(payer, urns))
+    finally:  # holds already stored must reach Slack even if a later payer stops the run
+        if sync.new_holds:
+            post(summary_text(site, sync.new_holds))
     return rows
 
 
