@@ -441,7 +441,7 @@ class SiteRun:
         due = store.fees_7100(self.site, month, self.store_path)
         done = store.released_7100(self.site, month, self.store_path)  # posted releases minus flagged drops
         if due < done:
-            key = f"7100-drop:{self.site}:{month}:{done - due}"
+            key = f"7100-drop:{self.site}:{month}:{store.count_drops(self.site, month, self.store_path) + 1}"
             if not store.get_journal(key, self.store_path):
                 store.set_journal(key, self.site, "7100-drop", month, done - due, store.J_FLAGGED, self.store_path)
                 self.flag(f"{month}: 7100 fees released to 1000 exceed what is still invoiced by "

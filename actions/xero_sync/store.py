@@ -266,6 +266,12 @@ def count_7100(site: str, month: str, path: Path | None = None) -> int:
                             (site, month)).fetchone()[0]
 
 
+def count_drops(site: str, month: str, path: Path | None = None) -> int:
+    with connect(path) as conn:
+        return conn.execute("SELECT COUNT(*) FROM journals WHERE site = ? AND kind = '7100-drop' AND month = ?",
+                            (site, month)).fetchone()[0]
+
+
 def journals_7100(site: str, month: str, statuses: tuple, path: Path | None = None) -> list[dict]:
     marks = ", ".join("?" for _ in statuses)
     with connect(path) as conn:

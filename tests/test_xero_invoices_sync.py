@@ -425,6 +425,19 @@ class ReviewFixTests(SyncBase):
         journals = [w[1] for w in client.writes if w[0] == "journal"]
         self.assertEqual([j["JournalLines"][0]["LineAmount"] for j in journals], [1500.0, 200.0])
 
+    def test_two_equal_drops_both_flagged_and_later_additions_released(self):
+        client = FakeXero()
+        jan = lambda no, amt, status=1: inv([line("PLAN", amt, "c1", *JAN)] if status == 1 else [], no=no,
+                                            status=status, amount=amt if status == 1 else 0)
+        self.run_site(client, [jan(101, 500.0), jan(102, 500.0), jan(103, 100.0)], today=date(2027, 1, 1))
+        self.run_site(client, [jan(101, 0, 2), jan(102, 500.0), jan(103, 100.0)], today=date(2027, 1, 2))
+        self.run_site(client, [jan(101, 0, 2), jan(102, 0, 2), jan(103, 100.0)], today=date(2027, 1, 3))
+        self.assertEqual(sum("exceed" in p for p in self.posts), 2)
+        self.run_site(client, [jan(101, 0, 2), jan(102, 0, 2), jan(103, 100.0), jan(104, 50.0)],
+                      today=date(2027, 1, 4))
+        journals = [w[1] for w in client.writes if w[0] == "journal"]
+        self.assertEqual([j["JournalLines"][0]["LineAmount"] for j in journals], [1100.0, 50.0])
+
     def test_cancel_finds_and_voids_a_pending_future_journal(self):
         client = FakeXero()
         self.run_site(client, [self.PLAN3()])
