@@ -33,6 +33,29 @@ CREATE TABLE IF NOT EXISTS bill_payer_codes (
     updated_at      TEXT NOT NULL,
     UNIQUE (site, number)
 );
+CREATE TABLE IF NOT EXISTS invoices (
+    famly_invoice_id TEXT PRIMARY KEY,
+    site             TEXT NOT NULL,
+    invoice_no       TEXT,
+    xero_invoice_id  TEXT,
+    status           TEXT NOT NULL,
+    note             TEXT,
+    total_cents      INTEGER,
+    fee_month        TEXT,
+    fee_7100_cents   INTEGER NOT NULL DEFAULT 0,
+    updated_at       TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS journals (
+    key              TEXT PRIMARY KEY,
+    site             TEXT NOT NULL,
+    kind             TEXT NOT NULL,
+    famly_invoice_id TEXT,
+    month            TEXT NOT NULL,
+    amount_cents     INTEGER NOT NULL,
+    xero_journal_id  TEXT,
+    status           TEXT NOT NULL,
+    updated_at       TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS shared_codes (
     bill_payer_id         TEXT PRIMARY KEY,
     primary_bill_payer_id TEXT NOT NULL,
@@ -153,3 +176,110 @@ def code_for(bill_payer_id: str, path: Path | None = None) -> str:
         return own["code"]
     primary = shared_primary(bill_payer_id, path)
     return ((get(primary, path) or {}).get("code") or "") if primary else ""
+
+
+def contact_for(bill_payer_id: str, path: Path | None = None) -> str:
+    """The Xero contact id a Famly bill payer's invoices go to: its own linked row, else its primary's (shared)."""
+    own = get(bill_payer_id, path)
+    if own and own.get("status") == LINKED and own.get("xero_contact_id"):
+        return own["xero_contact_id"]
+    primary = shared_primary(bill_payer_id, path)
+    row = get(primary, path) if primary else None
+    return row["xero_contact_id"] if row and row.get("status") == LINKED and row.get("xero_contact_id") else ""
+
+
+# ---- invoices and journals (step 3): ids, numbers and amounts in pence only ----
+INV_PENDING, INV_PUSHED, INV_VOIDED, INV_SKIPPED, INV_HELD = "pending", "pushed", "voided", "skipped", "held"
+J_PENDING, J_POSTED, J_VOIDED, J_FLAGGED, J_HELD = "pending", "posted", "voided", "flagged", "held"
+
+
+def get_invoice(famly_invoice_id: str, path: Path | None = None) -> dict | None:
+    with connect(path) as conn:
+        row = conn.execute("SELECT * FROM invoices WHERE famly_invoice_id = ?", (famly_invoice_id,)).fetchone()
+    return dict(row) if row else None
+
+
+def set_invoice(famly_invoice_id: str, site: str, status: str, path: Path | None = None, **fields) -> bool:
+    """Insert or update one invoice row. True when status or note changed (= worth a Slack line)."""
+    allowed = {"invoice_no", "xero_invoice_id", "note", "total_cents", "fee_month", "fee_7100_cents"}
+    if set(fields) - allowed:
+        raise ValueError("unknown invoice field")
+    with connect(path) as conn:
+        old = conn.execute("SELECT status, note FROM invoices WHERE famly_invoice_id = ?",
+                           (famly_invoice_id,)).fetchone()
+        changed = not old or old["status"] != status or ("note" in fields and old["note"] != fields["note"])
+        if old:
+            sets = ", ".join(f"{k} = ?" for k in fields)
+            conn.execute(f"UPDATE invoices SET status = ?, updated_at = ?{', ' + sets if sets else ''} "
+                         "WHERE famly_invoice_id = ?", (status, _now(), *fields.values(), famly_invoice_id))
+        else:
+            cols = ", ".join(("famly_invoice_id", "site", "status", "updated_at", *fields))
+            marks = ", ".join("?" for _ in range(4 + len(fields)))
+            conn.execute(f"INSERT INTO invoices ({cols}) VALUES ({marks})",
+                         (famly_invoice_id, site, status, _now(), *fields.values()))
+    return changed
+
+
+def get_journal(key: str, path: Path | None = None) -> dict | None:
+    with connect(path) as conn:
+        row = conn.execute("SELECT * FROM journals WHERE key = ?", (key,)).fetchone()
+    return dict(row) if row else None
+
+
+def set_journal(key: str, site: str, kind: str, month: str, amount_cents: int, status: str,
+                path: Path | None = None, famly_invoice_id: str | None = None, xero_journal_id: str | None = None) -> None:
+    with connect(path) as conn:
+        conn.execute("INSERT INTO journals (key, site, kind, famly_invoice_id, month, amount_cents, xero_journal_id, "
+                     "status, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET "
+                     "status = excluded.status, updated_at = excluded.updated_at, "
+                     "xero_journal_id = COALESCE(excluded.xero_journal_id, journals.xero_journal_id)",
+                     (key, site, kind, famly_invoice_id, month, amount_cents, xero_journal_id, status, _now()))
+
+
+def invoice_journals(famly_invoice_id: str, path: Path | None = None) -> list[dict]:
+    with connect(path) as conn:
+        return [dict(r) for r in conn.execute("SELECT * FROM journals WHERE famly_invoice_id = ? ORDER BY month",
+                                              (famly_invoice_id,))]
+
+
+def fees_7100(site: str, month: str, path: Path | None = None) -> int:
+    """Pence of 7100 fees for `month` on invoices pushed (not voided) to Xero."""
+    with connect(path) as conn:
+        return conn.execute("SELECT COALESCE(SUM(fee_7100_cents), 0) FROM invoices WHERE site = ? AND fee_month = ? "
+                            "AND status = ?", (site, month, INV_PUSHED)).fetchone()[0]
+
+
+def released_7100(site: str, month: str, path: Path | None = None) -> int:
+    """Pence of `month`'s 7100 fees moved to 1000 by POSTED release journals, minus drops flagged for the
+    accountant (an invoice voided after its release), so later additions are still released."""
+    with connect(path) as conn:
+        posted = conn.execute("SELECT COALESCE(SUM(amount_cents), 0) FROM journals WHERE site = ? AND kind = '7100' "
+                              "AND month = ? AND status = ?", (site, month, J_POSTED)).fetchone()[0]
+        dropped = conn.execute("SELECT COALESCE(SUM(amount_cents), 0) FROM journals WHERE site = ? AND "
+                               "kind = '7100-drop' AND month = ?", (site, month)).fetchone()[0]
+    return posted - dropped
+
+
+def count_7100(site: str, month: str, path: Path | None = None) -> int:
+    with connect(path) as conn:
+        return conn.execute("SELECT COUNT(*) FROM journals WHERE site = ? AND kind = '7100' AND month = ?",
+                            (site, month)).fetchone()[0]
+
+
+def count_drops(site: str, month: str, path: Path | None = None) -> int:
+    with connect(path) as conn:
+        return conn.execute("SELECT COUNT(*) FROM journals WHERE site = ? AND kind = '7100-drop' AND month = ?",
+                            (site, month)).fetchone()[0]
+
+
+def journals_7100(site: str, month: str, statuses: tuple, path: Path | None = None) -> list[dict]:
+    marks = ", ".join("?" for _ in statuses)
+    with connect(path) as conn:
+        return [dict(r) for r in conn.execute(f"SELECT * FROM journals WHERE site = ? AND kind = '7100' AND month = ? "
+                                              f"AND status IN ({marks}) ORDER BY key", (site, month, *statuses))]
+
+
+def months_7100(site: str, path: Path | None = None) -> list[str]:
+    with connect(path) as conn:
+        return [r[0] for r in conn.execute("SELECT DISTINCT fee_month FROM invoices WHERE site = ? AND "
+                                           "fee_month IS NOT NULL ORDER BY fee_month", (site,))]

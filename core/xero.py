@@ -87,7 +87,11 @@ class XeroWriteRefused(XeroError):
 WRITE_METHODS = ("POST", "PUT")
 NEVER_ON_INVOICE = ("Payments", "Prepayments", "Overpayments", "CreditNotes")
 _UUID = r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
-WRITE_PATH = re.compile(rf"/api\.xro/2\.0/(Invoices|Contacts)(/{_UUID})?")
+WRITE_PATH = re.compile(rf"/api\.xro/2\.0/(Invoices|Contacts|ManualJournals)(/{_UUID})?")
+# Manual journals (Drew 2026-12-10, advance fees): only moves between these accounts, no tax; created by PUT (POSTED),
+# changed only to VOIDED by POST /ManualJournals/<id>.
+JOURNAL_ACCOUNTS = frozenset({"1000", "7100", "7102"})
+JOURNAL_VOID_KEYS = frozenset({"ManualJournalID", "Status"})
 
 
 def check_write(method: str, path: str, body: Any) -> str:
@@ -98,13 +102,13 @@ def check_write(method: str, path: str, body: Any) -> str:
     match = WRITE_PATH.fullmatch(path or "")
     if not match:
         raise XeroWriteRefused(f"{method} {path} refused: only Invoices and Contacts may be written")
-    kind = match.group(1)
+    kind, with_id = match.group(1), bool(match.group(2))
     if not isinstance(body, dict):
         raise XeroWriteRefused(f"{method} {path} refused: the body must be an object")
     body = _canon(body)  # Xero's JSON binding ignores key case: so does the guard
-    other = "Contacts" if kind == "Invoices" else "Invoices"
-    if other in body:
-        raise XeroWriteRefused(f"{method} {path} refused: {other} in a {kind} body")
+    others = [k for k in ("Invoices", "Contacts", "ManualJournals") if k != kind and k in body]
+    if others:
+        raise XeroWriteRefused(f"{method} {path} refused: {', '.join(others)} in a {kind} body")
     items = body.get(kind) if kind in body else [body]
     if not isinstance(items, list) or not items or not all(isinstance(i, dict) for i in items):
         raise XeroWriteRefused(f"{method} {path} refused: no {kind} in the body")
@@ -117,15 +121,48 @@ def check_write(method: str, path: str, body: Any) -> str:
             money = [k for k in NEVER_ON_INVOICE if k in inv]
             if money:
                 raise XeroWriteRefused(f"{method} {path} refused: {', '.join(money)} never written with an invoice")
-    else:
+    elif kind == "Contacts":
         for contact in items:
             if _has_email(contact):
                 raise XeroWriteRefused(f"{method} {path} refused: Xero contacts never hold an email")
+    else:
+        _check_journals(method, path, with_id, items)
     return kind
 
 
+def _check_journals(method: str, path: str, with_id: bool, items: list[dict]) -> None:
+    if with_id:  # an existing journal: only ever voided
+        if method != "POST" or len(items) != 1 or set(items[0]) - JOURNAL_VOID_KEYS \
+                or items[0].get("Status") != "VOIDED":
+            raise XeroWriteRefused(f"{method} {path} refused: a journal may only be voided")
+        return
+    if method != "PUT":
+        raise XeroWriteRefused(f"{method} {path} refused: journals are created with PUT only")
+    for journal in items:
+        if journal.get("Status") != "POSTED" or "ManualJournalID" in journal:
+            raise XeroWriteRefused(f"{method} {path} refused: a new journal is POSTED, with no id")
+        if journal.get("LineAmountTypes") != "NoTax":
+            raise XeroWriteRefused(f"{method} {path} refused: journals are NoTax")
+        lines = journal.get("JournalLines")
+        if not isinstance(lines, list) or len(lines) < 2 or not all(isinstance(x, dict) for x in lines):
+            raise XeroWriteRefused(f"{method} {path} refused: a journal needs at least two lines")
+        total = 0
+        for line in lines:
+            if line.get("TaxType") not in (None, "NONE"):
+                raise XeroWriteRefused(f"{method} {path} refused: journal lines carry no tax")
+            if str(line.get("AccountCode") or "") not in JOURNAL_ACCOUNTS:
+                raise XeroWriteRefused(f"{method} {path} refused: journal lines only on 1000 / 7100 / 7102")
+            amount = line.get("LineAmount")
+            if isinstance(amount, bool) or not isinstance(amount, (int, float)):
+                raise XeroWriteRefused(f"{method} {path} refused: a journal line needs a numeric amount")
+            total += round(amount * 100)
+        if total != 0:
+            raise XeroWriteRefused(f"{method} {path} refused: journal lines must balance to zero")
+
+
 _CANON = {k.lower(): k for k in ("Invoices", "Contacts", "Type", "SentToContact", "EmailAddress", "ContactPersons",
-                                  "IncludeInEmails", *NEVER_ON_INVOICE)}
+                                  "IncludeInEmails", "ManualJournals", "ManualJournalID", "JournalLines",
+                                  "AccountCode", "LineAmount", "Status", "LineAmountTypes", "TaxType", *NEVER_ON_INVOICE)}
 
 
 def _canon(value: Any) -> Any:
@@ -328,3 +365,56 @@ class XeroClient:
             raise XeroError("the contact save returned no contact")
         return rows[0]
 
+    def _one(self, body: Any, kind: str, id_key: str) -> dict:
+        rows = body.get(kind) if isinstance(body, dict) else None
+        if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict) or not rows[0].get(id_key):
+            raise XeroError(f"the {kind} save returned no {kind[:-1].lower()}")
+        return rows[0]
+
+    def create_invoice(self, invoice: dict) -> dict:
+        """PUT ONE sales invoice (guarded: ACCREC, never sent, no payments). Returns the saved invoice."""
+        body = self._write("PUT", f"{ACCOUNTING}/Invoices", {"Invoices": [invoice]}, self.tenant_id())
+        return self._one(body, "Invoices", "InvoiceID")
+
+    def void_invoice(self, invoice_id: str) -> dict:
+        body = self._write("POST", f"{ACCOUNTING}/Invoices/{invoice_id}",
+                           {"Invoices": [{"InvoiceID": invoice_id, "Type": "ACCREC", "Status": "VOIDED"}]},
+                           self.tenant_id())
+        return self._one(body, "Invoices", "InvoiceID")
+
+    def find_invoices(self, reference: str) -> list[dict]:
+        """Sales invoices with exactly this Reference (any status), to find one a lost reply may have created."""
+        body = self.get(f"{ACCOUNTING}/Invoices",
+                        params={"where": f'Type=="ACCREC"&&Reference=="{_quote(reference)}"'},
+                        tenant_id=self.tenant_id())
+        rows = body.get("Invoices") if isinstance(body, dict) else None
+        if not isinstance(rows, list):
+            raise XeroError("Invoices list missing from the response")
+        return [r for r in rows if isinstance(r, dict) and r.get("Reference") == reference]
+
+    def create_journal(self, journal: dict) -> dict:
+        """PUT ONE manual journal (guarded: lines only on 1000/7100/7102, balanced)."""
+        body = self._write("PUT", f"{ACCOUNTING}/ManualJournals", {"ManualJournals": [journal]}, self.tenant_id())
+        return self._one(body, "ManualJournals", "ManualJournalID")
+
+    def void_journal(self, journal_id: str) -> dict:
+        body = self._write("POST", f"{ACCOUNTING}/ManualJournals/{journal_id}",
+                           {"ManualJournals": [{"ManualJournalID": journal_id, "Status": "VOIDED"}]},
+                           self.tenant_id())
+        return self._one(body, "ManualJournals", "ManualJournalID")
+
+    def find_journals(self, narration: str) -> list[dict]:
+        """Manual journals with exactly this Narration (the sync's key), to find one a lost reply may have created."""
+        body = self.get(f"{ACCOUNTING}/ManualJournals", params={"where": f'Narration=="{_quote(narration)}"'},
+                        tenant_id=self.tenant_id())
+        rows = body.get("ManualJournals") if isinstance(body, dict) else None
+        if not isinstance(rows, list):
+            raise XeroError("ManualJournals list missing from the response")
+        return [r for r in rows if isinstance(r, dict) and r.get("Narration") == narration]
+
+
+def _quote(value: str) -> str:
+    """A value for a Xero `where` string: only the sync's own keys go here (letters, digits, spaces, - : .)."""
+    if not re.fullmatch(r"[A-Za-z0-9 .:\-]+", value or ""):
+        raise XeroError("refused: unexpected characters in a Xero filter value")
+    return value
