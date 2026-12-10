@@ -155,7 +155,16 @@ def match(payer: BillPayer, urns: set, contacts: list[dict], taken=lambda c: Fal
     ranked = [r for r in ranked if r[0]]
     if not ranked:
         return "create", None
-    return "link", max(ranked, key=lambda r: r[:3])[3]
+    best = max(ranked, key=lambda r: r[:3])[3]
+    if payer.name and _name(best.get("Name")) != _name(payer.name):
+        # renaming `best` would clash with an active contact already called this (Xero: names unique among active
+        # contacts). If that contact is a candidate matched as strongly by email, it is the payer's: link it instead;
+        # otherwise `best` is linked keeping its own name (see SiteSync._name_taken).
+        top = max(ranked, key=lambda r: r[:3])[0]
+        named = [r for r in ranked if _name(r[3].get("Name")) == _name(payer.name) and top >= 4 and r[0] >= 4]
+        if named:
+            return "link", max(named, key=lambda r: r[:3])[3]
+    return "link", best
 
 
 def _email_note(payer: BillPayer) -> str:
@@ -215,6 +224,11 @@ class SiteSync:
                     self.dup_codes.add(code)
                 self.by_code[code] = c
 
+    def _name_taken(self, name: str, contact: dict) -> bool:
+        """Another ACTIVE contact already has this name (case and spacing ignored)."""
+        return any(c is not contact and c.get("ContactStatus") != "ARCHIVED" and _name(c.get("Name")) == _name(name)
+                   for c in self.contacts)
+
     def reserve(self, payers: list[BillPayer]) -> None:
         """A contact carrying a payer's email is reserved for that payer: another payer's URN/name match never
         takes it first, whatever the order of the run."""
@@ -260,6 +274,8 @@ class SiteSync:
                        (contact or {}).get("ContactID", ""), _email_note(payer))
         code = store.allocate(payer.id, self.site, self.suffix, self.store_path)  # stored BEFORE the Xero write
         body = {"Name": payer.name, "AccountNumber": code}
+        if contact is not None and self._name_taken(payer.name, contact):
+            del body["Name"]  # another active contact has this name: keep the contact's own (Xero would refuse)
         if contact is not None:
             body.update(link_extras(contact))
         try:
@@ -309,7 +325,8 @@ class SiteSync:
     def _linked(self, payer: BillPayer, code: str, contact: dict) -> Row:
         cid = contact.get("ContactID", "")
         archived = contact.get("ContactStatus") == "ARCHIVED"
-        if archived or (payer.name and str(contact.get("Name") or "").strip() != payer.name):
+        if archived or (payer.name and str(contact.get("Name") or "").strip() != payer.name
+                        and not self._name_taken(payer.name, contact)):
             if not self.live:
                 return Row(payer.id, self.site, WOULD_UPDATE_NAME, code, cid)
             change = {"Name": payer.name} if payer.name else {}
