@@ -78,16 +78,22 @@ class MatchTests(unittest.TestCase):
     def test_name_or_urn_match_with_another_email_held(self):
         self.assertEqual(self.v([contact("x", "someone@else.com", "", name="Pat Parent")]), "hold:email_mismatch")
         self.assertEqual(self.v([contact("x", "someone@else.com", "HD0001CW")]), "hold:email_mismatch")
-        self.assertEqual(self.v([contact("x", "", "HD0042CW", name="Pat Parent")]), "hold:urn_mismatch")
 
-    def test_old_reference_in_account_number_held(self):
-        self.assertEqual(self.v([contact("x", "parent@example.com", "ACC-77")]), "hold:account_number_in_use")
+    def test_old_account_numbers_are_overwritten_not_held(self):
+        # Drew 2026-12-10: another child's URN (old sibling), an old reference or "TBC" -> link, code overwrites it
+        for account in ("HD0042CW", "ACC-77", "TBC", "Pat Parent"):
+            with self.subTest(account=account):
+                self.assertEqual(self.v([contact("x", "parent@example.com", account)]), "link")
+        self.assertEqual(self.v([contact("x", "", "HD0042CW", name="Pat Parent")]), "link")
 
-    def test_other_child_urn_archived_and_person_email_held(self):
-        self.assertEqual(self.v([contact("x", "parent@example.com", "HD0042CW")]), "hold:urn_mismatch")
-        self.assertEqual(self.v([contact("x", "parent@example.com", status="ARCHIVED")]), "hold:contact_archived")
-        self.assertEqual(self.v([contact("x", "parent@example.com", persons=[{"EmailAddress": "a@b.c"}])]),
-                         "hold:contact_person_email")
+    def test_urn_inside_an_old_sibling_value_matches(self):
+        self.assertEqual(self.v([contact("x", "", "HD0042CW / HD0001CW")]), "link")
+        self.assertEqual(self.v([contact("x", "", "HD0001CW & HD0002CW"), contact("z", "", "HD0001CW")]),
+                         "hold:ambiguous")
+
+    def test_archived_and_person_email_contacts_link(self):
+        self.assertEqual(self.v([contact("x", "parent@example.com", status="ARCHIVED")]), "link")
+        self.assertEqual(self.v([contact("x", "parent@example.com", persons=[{"EmailAddress": "a@b.c"}])]), "link")
 
     def test_payer_without_any_email_takes_the_xero_contacts(self):
         p = payer(email="")
@@ -260,8 +266,42 @@ class SyncTests(Tmp):
         rows = self.run_site(FakeXero([contact("x", "rec@x.com")]), [a, b], urns={})
         self.assertEqual([r.outcome for r in rows], [cs.LINKED_EXISTING, cs.HELD])
 
+    def test_link_clears_person_emails_unarchives_and_overwrites_account(self):
+        c = contact("x", "parent@example.com", "HD0042CW / TBC", status="ARCHIVED",
+                    persons=[{"FirstName": "Pat", "LastName": "P", "EmailAddress": "pat@x.com", "IncludeInEmails": True}])
+        client = FakeXero([c])
+        rows = self.run_site(client, [payer()])
+        self.assertEqual(rows[0].outcome, cs.LINKED_EXISTING)
+        body = client.saves[0][1]
+        self.assertEqual(body["AccountNumber"], "BP0001CW")
+        self.assertEqual(body["EmailAddress"], "")
+        self.assertEqual(body["ContactStatus"], "ACTIVE")
+        self.assertEqual(body["ContactPersons"], [{"FirstName": "Pat", "LastName": "P", "EmailAddress": "",
+                                                   "IncludeInEmails": False}])
+        self.assertEqual(self.posts, [])
+
+    def test_person_email_xero_kept_is_flagged_not_held(self):
+        class Keeps(FakeXero):
+            def save_contact(self, body, contact_id=None):
+                saved = super().save_contact(body, contact_id)
+                saved["ContactPersons"] = [{"EmailAddress": "kept@x.com"}]
+                return saved
+        rows = self.run_site(Keeps([contact("x", "parent@example.com", persons=[{"EmailAddress": "a@b.c"}])]),
+                             [payer()])
+        self.assertEqual(rows[0].outcome, cs.LINKED_EXISTING)
+        self.assertEqual(len(self.posts), 1)
+        self.assertIn("kept a contact person's email", self.posts[0])
+        self.assertNotIn("kept@x.com", self.posts[0])
+
+    def test_coded_contact_archived_is_unarchived(self):
+        client = FakeXero([contact("x", "", "BP0001CW", name="Pat Parent", status="ARCHIVED")])
+        store.allocate("bp1", "HDCW", "CW", self.path)
+        rows = self.run_site(client, [payer()])
+        self.assertEqual(rows[0].outcome, cs.NAME_UPDATED)
+        self.assertEqual(client.saves[0][1], {"Name": "Pat Parent", "ContactStatus": "ACTIVE"})
+
     def test_holds_go_to_slack_as_one_summary(self):
-        client = FakeXero([contact(f"x{i}", f"p{i}@x.com", "HD0042CW") for i in range(35)])
+        client = FakeXero([contact(f"x{i}", f"o{i}@x.com", "", name=f"Payer {i}") for i in range(35)])
         payers = [payer(f"bp{i}", f"p{i}@x.com", (f"c{i}",), name=f"Payer {i}") for i in range(35)]
         self.run_site(client, payers, urns={f"c{i}": f"HD{i + 100:04d}CW" for i in range(35)})
         self.assertEqual(len(self.posts), 1)
@@ -275,9 +315,10 @@ class SyncTests(Tmp):
         class Boom(FakeXero):
             def save_contact(self, body, contact_id=None):
                 raise xero.XeroError("down", 503)
-        client = Boom([contact("x", "p0@x.com", "HD0042CW")])
+        client = Boom([contact("x", "o0@x.com", "", name="P Zero")])
         with self.assertRaises(xero.XeroError):
-            self.run_site(client, [payer("bp0", "p0@x.com", ("c0",)), payer("bp1", "new@x.com", ("c1",))],
+            self.run_site(client, [payer("bp0", "p0@x.com", ("c0",), name="P Zero"),
+                                   payer("bp1", "new@x.com", ("c1",), name="P One")],
                           urns={"c0": "HD0100CW", "c1": "HD0101CW"})
         self.assertEqual(len(self.posts), 1)
         self.assertIn("1 bill payer(s) newly held", self.posts[0])
