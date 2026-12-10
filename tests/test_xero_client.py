@@ -197,6 +197,48 @@ class WriteGuardTests(Base):
         self.assertEqual(s.calls[1][2]["xero-tenant-id"], "t-city")
 
 
+class WritePacingTests(Base):
+    def putter(self, replies):
+        class S(FakeSession):
+            def put(self, url, headers=None, json=None, timeout=None):
+                self.calls.append(("PUT", url, headers))
+                return replies.pop(0)
+        return S()
+
+    def test_429_resent_after_retry_after_then_succeeds(self):
+        s = self.putter([Resp(429, headers={"Retry-After": "7"}), Resp(200, {"Invoices": []})])
+        slept = []
+        c = xero.XeroClient("HDCITY", session=s, sleep=slept.append, clock=lambda: self.now)
+        c._write("PUT", INV, {"Invoices": [{"Type": "ACCREC"}]}, "t-city")
+        self.assertEqual([x[0] for x in s.calls], ["POST", "PUT", "PUT"])
+        self.assertIn(7.0, slept)
+
+    def test_429_gives_up_after_the_limit(self):
+        s = self.putter([Resp(429) for _ in range(xero.WRITE_429_ATTEMPTS)])
+        with self.assertRaises(xero.XeroError) as ctx:
+            self.client(s)._write("PUT", INV, {"Invoices": [{"Type": "ACCREC"}]}, "t-city")
+        self.assertEqual(ctx.exception.status_code, 429)
+        self.assertEqual(sum(1 for x in s.calls if x[0] == "PUT"), xero.WRITE_429_ATTEMPTS)
+
+    def test_writes_are_paced(self):
+        s = self.putter([Resp(200, {}), Resp(200, {})])
+        slept = []
+        c = xero.XeroClient("HDCITY", session=s, sleep=slept.append, clock=lambda: self.now)
+        for _ in range(2):
+            c._write("PUT", INV, {"Invoices": [{"Type": "ACCREC"}]}, "t-city")
+        self.assertEqual(len(slept), 1)  # the clock stands still: one full interval before the 2nd write
+        self.assertAlmostEqual(slept[0], xero.WRITE_INTERVAL_SECONDS, places=3)
+
+    def test_400_keeps_xero_messages_off_the_error_text(self):
+        body = {"Elements": [{"ValidationErrors": [{"Message": "Jane Smith is already assigned"}]}]}
+        s = self.putter([Resp(400, body)])
+        with self.assertRaises(xero.XeroError) as ctx:
+            self.client(s)._write("PUT", INV, {"Invoices": [{"Type": "ACCREC"}]}, "t-city")
+        self.assertEqual(ctx.exception.validation, ["Jane Smith is already assigned"])
+        self.assertNotIn("Jane", str(ctx.exception))
+        self.assertEqual(sum(1 for x in s.calls if x[0] == "PUT"), 1)  # a 400 is never resent
+
+
 class ContactEmailGuardTests(unittest.TestCase):
     PATH = "/api.xro/2.0/Contacts"
 
