@@ -41,6 +41,8 @@ DEFAULT_TIMEOUT = 30
 MAX_ATTEMPTS = 5
 BACKOFF_BASE_SECONDS = 1.0
 BACKOFF_CAP_SECONDS = 60.0
+WRITE_INTERVAL_SECONDS = 1.1  # Xero allows 60 calls a minute per company: writes are paced under it
+WRITE_429_ATTEMPTS = 4  # a 429 is refused UNPROCESSED by Xero, so resending it cannot duplicate
 EXPIRY_MARGIN_SECONDS = 60
 
 # Famly site code -> the exact Xero organisation name (Drew 2026-12-09; HDCW = Canada Water).
@@ -52,9 +54,26 @@ SITE_ORGS = {
 
 
 class XeroError(RuntimeError):
-    def __init__(self, message: str, status_code: int | None = None):
+    def __init__(self, message: str, status_code: int | None = None, validation: list[str] | None = None):
         super().__init__(message)
         self.status_code = status_code
+        # Xero's 400 ValidationErrors messages. May name a person: never in str(exc), never logged; terminal only.
+        self.validation = validation or []
+
+
+def _validation_messages(response) -> list[str]:
+    try:
+        body = response.json()
+    except ValueError:
+        return []
+    out = []
+    for el in (body.get("Elements") or []) if isinstance(body, dict) else []:
+        for err in (el.get("ValidationErrors") or []) if isinstance(el, dict) else []:
+            if isinstance(err, dict) and err.get("Message"):
+                out.append(str(err["Message"]))
+    if not out and isinstance(body, dict) and body.get("Message"):
+        out.append(str(body["Message"]))
+    return out
 
 
 class XeroConfigError(ConfigError):
@@ -150,6 +169,7 @@ class XeroClient:
         self._session = session or requests.Session()
         self._sleep = sleep
         self._clock = clock
+        self._last_write = float("-inf")
         self._access: str | None = None
         self._expires_at = 0.0
         self.granted_scopes = ""
@@ -215,18 +235,30 @@ class XeroClient:
         raise XeroError(f"GET {path} failed")
 
     def _write(self, method: str, path: str, body: dict, tenant_id: str) -> Any:
-        """The ONE write path. check_write runs first; a refused write never reaches the session. Sent once,
-        never retried (a retried POST could create a duplicate). No caller in step 1."""
+        """The ONE write path. check_write runs first; a refused write never reaches the session. Paced to one
+        write per WRITE_INTERVAL_SECONDS. Resent ONLY after an HTTP 429 (Xero refused it without processing it,
+        honouring Retry-After); any other failure, incl. a timeout or 5xx, is never resent (it might have landed)."""
         check_write(method, path, body)
-        headers = {"Authorization": f"Bearer {self._access_token()}", "Accept": "application/json",
-                   "Content-Type": "application/json", "xero-tenant-id": tenant_id}
-        try:
-            response = getattr(self._session, method.lower())(f"{API_BASE}{path}", headers=headers, json=body,
-                                                              timeout=DEFAULT_TIMEOUT)
-        except requests.RequestException as exc:
-            raise XeroError(f"{method} {path} failed: {type(exc).__name__}") from None
+        for attempt in range(1, WRITE_429_ATTEMPTS + 1):
+            wait = self._last_write + WRITE_INTERVAL_SECONDS - self._clock()
+            if wait > 0:
+                self._sleep(wait)
+            headers = {"Authorization": f"Bearer {self._access_token()}", "Accept": "application/json",
+                       "Content-Type": "application/json", "xero-tenant-id": tenant_id}
+            try:
+                response = getattr(self._session, method.lower())(f"{API_BASE}{path}", headers=headers, json=body,
+                                                                  timeout=DEFAULT_TIMEOUT)
+            except requests.RequestException as exc:
+                raise XeroError(f"{method} {path} failed: {type(exc).__name__}") from None
+            finally:
+                self._last_write = self._clock()
+            if response.status_code == 429 and attempt < WRITE_429_ATTEMPTS:
+                self._sleep(self._backoff(attempt, response.headers.get("Retry-After")))
+                continue
+            break
         if response.status_code != 200:
-            raise XeroError(f"{method} {path} failed with HTTP {response.status_code}", response.status_code)
+            raise XeroError(f"{method} {path} failed with HTTP {response.status_code}", response.status_code,
+                            _validation_messages(response) if response.status_code == 400 else None)
         try:
             return response.json()
         except ValueError:

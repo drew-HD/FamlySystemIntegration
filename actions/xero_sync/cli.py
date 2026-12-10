@@ -57,8 +57,19 @@ class ContactsSync:
                                                   post_notice, limit=args.limit)
                 except (xero.XeroError, xero.XeroConfigError) as exc:
                     summary[site] = f"failed: {exc}"
+                    show_rejections(site)
                     continue
+                show_rejections(site)
                 rows.extend(site_rows)
                 summary[site] = dict(Counter(r.outcome for r in site_rows))
         path = contacts.write_csv(rows, live)
         return {"mode": "live" if live else "dry", "sites": summary, "csv": str(path)}
+
+
+def show_rejections(site: str) -> None:
+    """Xero's reason for each rejected write, on an interactive terminal only (names allowed there; never logs,
+    so nothing when run by a service)."""
+    if not contacts.rejections or not sys.stdout.isatty():
+        return
+    for payer, messages in contacts.rejections:
+        print(f"{site}: Xero rejected {payer.name} (Famly {payer.id}): {'; '.join(messages) or 'no message'}")

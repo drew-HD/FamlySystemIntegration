@@ -163,6 +163,9 @@ def _email_note(payer: BillPayer) -> str:
             "none": "famly_payer_email_missing"}.get(payer.email_source, "")
 
 
+MINIMAL_LINK = {"Name", "AccountNumber", "EmailAddress"}
+
+
 def link_extras(contact: dict) -> dict:
     """Drew 2026-12-09/10: a linked contact loses its email, its contact persons' emails (names kept) and is made
     active if archived."""
@@ -197,6 +200,8 @@ class SiteSync:
         self.dup_codes: set = set()
         self.new_holds: list[str] = []  # new or changed holds this run: ONE Slack summary at the end
         self.person_email_left: list[str] = []  # links where Xero kept a contact person's email
+        # (payer, Xero's validation messages) per rejected write: may name people, so terminal only (cli), never logs
+        self.rejections: list[tuple] = []
         # claimed this run (link or would-link): a second payer with a claimed email (different name) is held;
         # a claimed contact is skipped when matching, so that payer gets its own contact
         self.claimed_emails: set = set()
@@ -262,9 +267,24 @@ class SiteSync:
         try:
             saved_contact = self.client.save_contact(body, contact.get("ContactID") if contact else None)
         except xero.XeroError as exc:
-            if exc.status_code == 400:
+            if exc.status_code != 400:
+                raise
+            self.rejections.append((payer, exc.validation))
+            if contact is None or set(body) <= MINIMAL_LINK:
                 return self.hold(payer, XERO_REJECTED, code)
-            raise
+            # a 400 changed nothing: try once more with only name, code and no email (contact persons / unarchive
+            # dropped); a contact-person email left behind is flagged in Slack below
+            minimal = {k: v for k, v in body.items() if k in MINIMAL_LINK}
+            try:
+                saved_contact = self.client.save_contact(minimal, contact.get("ContactID"))
+            except xero.XeroError as exc2:
+                if exc2.status_code != 400:
+                    raise
+                self.rejections.append((payer, exc2.validation))
+                return self.hold(payer, XERO_REJECTED, code)
+            if saved_contact.get("ContactStatus") == "ARCHIVED":
+                self.person_email_left.append(f"{payer.name} (Famly {payer.id}, Xero {saved_contact['ContactID']}): "
+                                              "still archived")
         store.mark_linked(payer.id, saved_contact["ContactID"], self.store_path)
         self.by_code[code] = saved_contact
         if _person_email(saved_contact):  # Xero kept a contact person's email: flag, never hold (Drew 2026-12-10)
@@ -301,6 +321,7 @@ class SiteSync:
                 self.client.save_contact(change, cid)
             except xero.XeroError as exc:
                 if exc.status_code == 400:
+                    self.rejections.append((payer, exc.validation))
                     return self.hold(payer, XERO_REJECTED, code)
                 raise
             store.mark_linked(payer.id, cid, self.store_path)
@@ -310,8 +331,12 @@ class SiteSync:
         return Row(payer.id, self.site, LINKED_OK, code, cid)
 
 
+rejections: list[tuple] = []  # the last run_site's Xero rejections, for the CLI to show on a terminal
+
+
 def run_site(site: str, suffix: str, payers: list[BillPayer], urns_by_child: dict, client, live: bool,
              post: Callable[[str], None], limit: int | None = None, store_path: Path | None = None) -> list[Row]:
+    rejections.clear()  # first, so a failed load never shows the previous site's rejections
     sync = SiteSync(site, suffix, client, live, post, store_path)
     sync.load()
     sync.reserve(payers)
@@ -341,11 +366,12 @@ def run_site(site: str, suffix: str, payers: list[BillPayer], urns_by_child: dic
                 rows.append(sync.duplicate(payer, by_id[primary_of[payer.id]], primary_row) if primary_row
                             else sync.hold(payer, PRIMARY_HELD))
     finally:  # holds already stored must reach Slack even if a later payer stops the run
+        rejections.extend(sync.rejections)
         if sync.new_holds:
             post(summary_text(site, sync.new_holds))
         if sync.person_email_left:
-            post(f"Xero sync ({site}): linked, but Xero kept a contact person's email on {len(sync.person_email_left)} "
-                 "contact(s); remove it by hand:\n" + "\n".join(f"- {x}" for x in sync.person_email_left[:30]))
+            post(f"Xero sync ({site}): linked, but Xero kept a contact person's email (or the contact is still "
+                 f"archived) on {len(sync.person_email_left)} contact(s); fix it by hand:\n" + "\n".join(f"- {x}" for x in sync.person_email_left[:30]))
     return rows
 
 

@@ -273,6 +273,30 @@ class SyncTests(Tmp):
         self.assertEqual({r.bill_payer_id: r.outcome for r in rows}, {"bp1": cs.CREATED, "bp2": cs.LINKED_EXISTING})
         self.assertEqual(rows[1].xero_contact_id, "x")
 
+    def test_rejected_link_retried_once_with_name_code_and_no_email(self):
+        class PickyXero(FakeXero):
+            def save_contact(self, body, contact_id=None):
+                if "ContactPersons" in body or "ContactStatus" in body:
+                    self.saves.append((contact_id, dict(body)))
+                    raise xero.XeroError("rejected", 400, ["Contact person invalid"])
+                return super().save_contact(body, contact_id)
+        c = contact("x", "parent@example.com", status="ARCHIVED", persons=[{"FirstName": "A", "EmailAddress": "a@x.com"}])
+        client = PickyXero([c])
+        rows = self.run_site(client, [payer()])
+        self.assertEqual(rows[0].outcome, cs.LINKED_EXISTING)
+        self.assertEqual(client.saves[1][1], {"Name": "Pat Parent", "AccountNumber": "BP0001CW", "EmailAddress": ""})
+        self.assertEqual(len(self.posts), 1)  # person email / still archived flagged for a manual fix
+        self.assertIn("Pat Parent", self.posts[0])
+        self.assertEqual(cs.rejections[0][1], ["Contact person invalid"])
+
+    def test_link_rejected_twice_is_held_once(self):
+        client = FakeXero([contact("x", "parent@example.com", persons=[{"FirstName": "A"}])])
+        client.fail = xero.XeroError("rejected", 400, ["nope"])
+        rows = self.run_site(client, [payer()])
+        self.assertEqual((rows[0].outcome, rows[0].note), (cs.HELD, cs.XERO_REJECTED))
+        self.assertEqual(len(client.saves), 2)
+        self.assertEqual(store.get("bp1", self.path)["code"], "BP0001CW")  # kept for the next run
+
     def test_limit_never_splits_a_duplicate_pair(self):
         store.allocate("bp1", "HDCW", "CW", self.path)  # bp1 is the primary (it has the code), listed last
         client = FakeXero([contact("x", "", "BP0001CW", name="Pat Parent")])
