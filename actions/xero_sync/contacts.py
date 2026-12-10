@@ -3,10 +3,11 @@
 Link key: the bill payer's BP code (store.py), set as the Xero contact's AccountNumber. Famly is never written.
 Per bill payer:
   (a) it has a code and a Xero contact has that AccountNumber -> linked; the Name is updated if it differs.
-  (b) else exactly one ACTIVE Xero contact has the payer's email (case ignored) AND exactly one has one of the
-      payer's children's URNs as AccountNumber, and it is the same contact -> link it (AccountNumber = code,
-      email cleared). Email or URN alone, several, a contact already carrying a BP code, an archived contact, or a
-      contact person with an email = HELD (Slack once: name + ids), nothing written.
+  (b) else ONE Xero contact matched by the payer's email (case ignored), else by a child's URN as AccountNumber,
+      else by exact name (Drew 2026-12-10), with no other contact matching any of the three -> link it
+      (AccountNumber = code, email cleared). Several contacts, another child's URN on it, a contact already
+      carrying a BP code, an archived contact, or a contact person with an email = HELD, nothing written. New
+      holds go to Slack as ONE summary per site per run (names + ids).
   (c) no contact matches either -> create (Name, AccountNumber = code; never an email).
 Write order: code stored (pending) FIRST, then ONE Xero write (never retried), then linked + contact id. A pending
 code found next run is looked up first, so a retry never makes a second contact.
@@ -41,14 +42,13 @@ LINKED_EXISTING, WOULD_LINK = "linked_existing", "would_link"
 CREATED, WOULD_CREATE = "created", "would_create"
 HELD = "held"
 # hold notes
-EMAIL_ONLY, URN_ONLY, AMBIGUOUS = "email_only", "urn_only", "ambiguous"
+AMBIGUOUS, URN_MISMATCH = "ambiguous", "urn_mismatch"
 ALREADY_CODED, ARCHIVED, PERSON_EMAIL = "contact_has_bp_code", "contact_archived", "contact_person_email"
 CODE_ARCHIVED, XERO_REJECTED = "code_contact_archived", "xero_rejected"
 CODE_CONTACT_MISSING = "code_contact_missing"
 HOLD_TEXT = {
-    EMAIL_ONLY: "a Xero contact has the same email but not the child's URN",
-    URN_ONLY: "a Xero contact has the child's URN but not the same email",
-    AMBIGUOUS: "more than one Xero contact matches",
+    AMBIGUOUS: "more than one Xero contact matches (by email, URN or name)",
+    URN_MISMATCH: "the matching Xero contact carries another child's URN",
     ALREADY_CODED: "the matching Xero contact is already linked to another bill payer",
     ARCHIVED: "the matching Xero contact is archived",
     PERSON_EMAIL: "the matching Xero contact has a contact person with an email (cannot be cleared safely)",
@@ -102,21 +102,31 @@ def _person_email(c: dict) -> bool:
                for p in c.get("ContactPersons") or [])
 
 
+URN_SHAPE = re.compile(r"^HD\d{4}[A-Z]{2}$")
+
+
+def _name(value) -> str:
+    return " ".join(str(value or "").split()).lower()
+
+
 def match(payer: BillPayer, urns: set, contacts: list[dict]) -> tuple[str, dict | None]:
-    """(outcome, contact) for a payer with no linked code: ('link', c), ('create', None) or ('hold:<note>', None)."""
+    """(outcome, contact) for a payer with no linked code: ('link', c), ('create', None) or ('hold:<note>', None).
+
+    Drew 2026-12-10: a unique email match is enough; the URN (AccountNumber) is the backup, then the exact name
+    (case and spacing ignored). Every signal must point at the SAME one contact: two contacts between them
+    (email, URN, name) = ambiguous. An email/name match whose AccountNumber is another child's URN = held."""
     by_email = [c for c in contacts if payer.email and _email(c) == payer.email]
     by_urn = [c for c in contacts if urns and _account(c) in urns]
-    if not by_email and not by_urn:
+    by_name = [c for c in contacts if payer.name and _name(c.get("Name")) == _name(payer.name)]
+    found = {id(c): c for c in by_email + by_urn + by_name}
+    if not found:
         return "create", None
-    if len(by_email) > 1 or len(by_urn) > 1:
+    if len(found) > 1:
         return f"hold:{AMBIGUOUS}", None
-    if not by_urn:
-        return f"hold:{EMAIL_ONLY}", None
-    if not by_email:
-        return f"hold:{URN_ONLY}", None
-    if by_email[0] is not by_urn[0]:
-        return f"hold:{AMBIGUOUS}", None
-    c = by_email[0]
+    c = next(iter(found.values()))
+    account = _account(c)
+    if URN_SHAPE.match(account) and account not in urns:
+        return f"hold:{URN_MISMATCH}", None
     if c.get("ContactStatus") == "ARCHIVED":
         return f"hold:{ARCHIVED}", None
     if _person_email(c):
@@ -142,6 +152,7 @@ class SiteSync:
         self.contacts: list[dict] = []
         self.by_code: dict[str, dict] = {}
         self.dup_codes: set = set()
+        self.new_holds: list[str] = []  # new or changed holds this run: ONE Slack summary at the end
         # emails / URNs / contact ids a payer has claimed this run (link or would-link): a second payer matching
         # one of them is held, never linked or created over it
         self.claimed_emails: set = set()
@@ -166,8 +177,7 @@ class SiteSync:
 
     def hold(self, payer: BillPayer, note: str, code: str = "") -> Row:
         if self.live and store.mark_held(payer.id, self.site, note, self.store_path):
-            self.post(f"Xero sync held bill payer {payer.name} (Famly {payer.id}, {self.site}): {HOLD_TEXT[note]}. "
-                      "Fix it in Xero or Famly; the next run checks again.")
+            self.new_holds.append(f"{payer.name} (Famly {payer.id}): {HOLD_TEXT[note]}")
         logger.info("xero contacts: bill payer %s held (%s)", payer.id, note)
         return Row(payer.id, self.site, HELD, code, "", note)
 
@@ -239,7 +249,20 @@ def run_site(site: str, suffix: str, payers: list[BillPayer], urns_by_child: dic
     for payer in payers[:limit] if limit else payers:
         urns = {str(urns_by_child.get(c) or "").strip().upper() for c in payer.child_ids} - {""}
         rows.append(sync.one(payer, urns))
+    if sync.new_holds:
+        post(summary_text(site, sync.new_holds))
     return rows
+
+
+SUMMARY_LINES = 30
+
+
+def summary_text(site: str, holds: list[str]) -> str:
+    lines = holds[:SUMMARY_LINES]
+    more = len(holds) - len(lines)
+    return (f"Xero sync ({site}): {len(holds)} bill payer(s) newly held, nothing written for them. Fix them in Xero "
+            "or Famly; the next run checks again.\n" + "\n".join(f"- {h}" for h in lines)
+            + (f"\n... and {more} more (see the latest reports/xero_contacts_live_*.csv)" if more else ""))
 
 
 def write_csv(rows: list[Row], live: bool) -> Path:
