@@ -54,78 +54,57 @@ def contact(cid, email="", account="", name="Old Name", status="ACTIVE", persons
 
 
 class MatchTests(unittest.TestCase):
-    def v(self, contacts, urns=frozenset({"HD0001CW"}), p=None):
-        return cs.match(p or payer(), set(urns), contacts)[0]
+    def v(self, contacts, urns=frozenset({"HD0001CW"}), p=None, taken=lambda c: False):
+        verdict, c = cs.match(p or payer(), set(urns), contacts, taken)
+        return verdict if c is None else (verdict, c["ContactID"])
 
     def test_email_alone_links(self):
-        self.assertEqual(self.v([contact("x", "PARENT@example.com", "")]), "link")  # case ignored, no URN needed
-        self.assertEqual(self.v([contact("x", "parent@example.com", "HD0001CW")]), "link")
+        self.assertEqual(self.v([contact("x", "PARENT@example.com", "")]), ("link", "x"))
 
-    def test_urn_then_name_are_backups(self):
-        self.assertEqual(self.v([contact("x", "", "hd0001cw")]), "link")
-        self.assertEqual(self.v([contact("x", "", "", name="  pat   PARENT ")]), "link")
-        self.assertEqual(self.v([contact("y", "other@x.com", "HD9999CW", name="Someone Else")]), "create")
-        self.assertEqual(self.v([]), "create")
+    def test_best_signal_wins(self):
+        email, urn, name = (contact("e", "parent@example.com"), contact("u", "", "HD0001CW"),
+                            contact("n", "", "", name="Pat Parent"))
+        self.assertEqual(self.v([name, urn, email]), ("link", "e"))
+        self.assertEqual(self.v([name, urn]), ("link", "u"))
+        self.assertEqual(self.v([contact("un", "", "HD0001CW", name="Pat Parent"), urn]), ("link", "un"))
 
-    def test_signals_pointing_at_two_contacts_are_held(self):
-        self.assertEqual(self.v([contact("x", "parent@example.com"), contact("z", "", "HD0001CW")]),
-                         "hold:ambiguous")
-        self.assertEqual(self.v([contact("x", "parent@example.com"), contact("z", "", "", name="Pat Parent")]),
-                         "hold:ambiguous")
-        self.assertEqual(self.v([contact("x", "parent@example.com"), contact("z", "parent@example.com")]),
-                         "hold:ambiguous")
+    def test_equal_matches_pick_one_active_first(self):
+        self.assertEqual(self.v([contact("a", "parent@example.com"), contact("b", "parent@example.com")]),
+                         ("link", "a"))
+        self.assertEqual(self.v([contact("a", "parent@example.com", status="ARCHIVED"),
+                                 contact("b", "parent@example.com")]), ("link", "b"))
 
-    def test_name_or_urn_match_with_another_email_held(self):
-        self.assertEqual(self.v([contact("x", "someone@else.com", "", name="Pat Parent")]), "hold:email_mismatch")
-        self.assertEqual(self.v([contact("x", "someone@else.com", "HD0001CW")]), "hold:email_mismatch")
+    def test_urn_only_with_another_email_creates(self):
+        self.assertEqual(self.v([contact("x", "someone@else.com", "HD0001CW")]), "create")
+        self.assertEqual(self.v([contact("x", "", "HD0001CW")]), ("link", "x"))
+        self.assertEqual(self.v([contact("x", "theirs@x.com", "HD0001CW")], p=payer(email="")), ("link", "x"))
 
-    def test_urn_and_name_match_links_despite_another_email(self):
-        self.assertEqual(self.v([contact("x", "backup@else.com", "HD0001CW", name="Pat Parent")]), "link")
-        self.assertEqual(self.v([contact("x", "backup@else.com", "HD0001CW", name="Other")]), "hold:email_mismatch")
+    def test_name_only_links_whatever_the_email(self):
+        self.assertEqual(self.v([contact("x", "someone@else.com", "", name="  pat   PARENT ")]), ("link", "x"))
 
-    def test_old_account_numbers_are_overwritten_not_held(self):
-        # Drew 2026-12-10: another child's URN (old sibling), an old reference or "TBC" -> link, code overwrites it
-        for account in ("HD0042CW", "ACC-77", "TBC", "Pat Parent"):
-            with self.subTest(account=account):
-                self.assertEqual(self.v([contact("x", "parent@example.com", account)]), "link")
-        self.assertEqual(self.v([contact("x", "", "HD0042CW", name="Pat Parent")]), "link")
+    def test_urn_and_name_link_despite_another_email(self):
+        self.assertEqual(self.v([contact("x", "backup@else.com", "HD0001CW", name="Pat Parent")]), ("link", "x"))
 
-    def test_urn_inside_an_old_sibling_value_matches(self):
-        both = {"HD0001CW", "HD0042CW"}
-        self.assertEqual(self.v([contact("x", "", "HD0042CW / HD0001CW")], urns=both), "link")
-        self.assertEqual(self.v([contact("x", "", "HD0001CW & HD0042CW"), contact("z", "", "HD0001CW")], urns=both),
-                         "hold:ambiguous")
+    def test_taken_contacts_are_never_candidates(self):
+        mine, theirs = contact("m", "", "", name="Pat Parent"), contact("t", "parent@example.com")
+        self.assertEqual(self.v([theirs, mine], taken=lambda c: c is theirs), ("link", "m"))
+        self.assertEqual(self.v([theirs], taken=lambda c: True), "create")
 
     def test_sibling_value_with_another_familys_child_never_links_on_urn_alone(self):
         self.assertEqual(self.v([contact("x", "", "HD0001CW / HD0077CW", name="Other")]), "create")
         self.assertEqual(self.v([contact("x", "", "HD0001CW / HD0002CW", name="Other")],
-                                urns={"HD0001CW", "HD0002CW"}), "link")
+                                urns={"HD0001CW", "HD0002CW"}), ("link", "x"))
         self.assertEqual(self.v([contact("x", "", "HD0001CWX", name="Other")]), "create")
-        # an email match still links and the code overwrites the old value
-        self.assertEqual(self.v([contact("x", "parent@example.com", "HD0001CW / HD0077CW")]), "link")
+
+    def test_nothing_matches_creates(self):
+        self.assertEqual(self.v([contact("y", "other@x.com", "HD9999CW", name="Someone Else")]), "create")
+        self.assertEqual(self.v([]), "create")
 
     def test_unnamed_contact_person_dropped_not_sent_empty(self):
         extras = cs.link_extras(contact("x", persons=[{"EmailAddress": "a@b.c"}, {"FirstName": "Al"}]))
         self.assertEqual(extras["ContactPersons"], [{"FirstName": "Al", "LastName": "", "EmailAddress": "",
                                                      "IncludeInEmails": False}])
         self.assertEqual(cs.link_extras(contact("x", persons=[{"EmailAddress": "a@b.c"}]))["ContactPersons"], [])
-
-    def test_archived_and_person_email_contacts_link(self):
-        self.assertEqual(self.v([contact("x", "parent@example.com", status="ARCHIVED")]), "link")
-        self.assertEqual(self.v([contact("x", "parent@example.com", persons=[{"EmailAddress": "a@b.c"}])]), "link")
-
-    def test_payer_without_any_email_takes_the_xero_contacts(self):
-        p = payer(email="")
-        self.assertEqual(cs.match(p, {"HD0001CW"}, [contact("x", "theirs@x.com", "HD0001CW")])[0], "link")
-        # a name alone could be another family: held
-        self.assertEqual(cs.match(p, set(), [contact("x", "theirs@x.com", "", name="Pat Parent")])[0],
-                         "hold:email_mismatch")
-        self.assertEqual(cs.match(p, set(), [contact("x", "", "", name="Pat Parent")])[0], "link")
-
-    def test_payer_without_email(self):
-        p = payer(email="")
-        self.assertEqual(cs.match(p, {"HD0001CW"}, [contact("x", "", "HD0001CW")])[0], "link")
-        self.assertEqual(cs.match(p, set(), [contact("x", "a@b.c", "HD0001CW", name="Other")])[0], "create")
 
 
 class FakeGql:
@@ -229,17 +208,17 @@ class SyncTests(Tmp):
         self.assertNotIn("example.com", self.posts[0])
 
     def test_hold_writes_nothing_to_xero(self):
-        client = FakeXero([contact("x", "parent@example.com"), contact("z", "", "HD0001CW")])
-        rows = self.run_site(client, [payer()])
-        self.assertEqual((rows[0].outcome, rows[0].note), (cs.HELD, cs.AMBIGUOUS))
-        self.assertEqual(client.saves, [])
+        client = FakeXero()
+        rows = self.run_site(client, [payer("bp0", "parent@example.com", ("c0",), name="Other Person"), payer()])
+        self.assertEqual((rows[1].outcome, rows[1].note), (cs.HELD, cs.ALREADY_CODED))
+        self.assertEqual(len(client.saves), 1)
         self.assertIsNone(store.get("bp1", self.path)["code"])
 
-    def test_contact_already_carrying_a_bp_code_is_held(self):
+    def test_contact_already_carrying_a_bp_code_is_skipped(self):
         client = FakeXero([contact("x", "parent@example.com", "BP0007CW")])
-        rows = self.run_site(client, [payer()], urns={"c1": "BP0007CW"})
-        self.assertEqual(rows[0].note, cs.ALREADY_CODED)
-        self.assertEqual(client.saves, [])
+        rows = self.run_site(client, [payer()])
+        self.assertEqual(rows[0].outcome, cs.CREATED)
+        self.assertEqual(client.saves[0][0], None)  # a new contact; x untouched
 
     def test_linked_payer_only_name_updated(self):
         self.run_site(FakeXero(), [payer()])
@@ -281,6 +260,12 @@ class SyncTests(Tmp):
         self.assertEqual(len(client.saves), 1)
         self.assertEqual(self.posts, [])
 
+    def test_second_parent_of_the_same_child_gets_its_own_contact(self):
+        client = FakeXero([contact("x", "", "HD0001CW", name="Mum Parent")])
+        rows = self.run_site(client, [payer("m", "mum@x.com", name="Mum Parent"),
+                                      payer("d", "dad@x.com", name="Dad Parent")])  # both pay for c1 (HD0001CW)
+        self.assertEqual([r.outcome for r in rows], [cs.LINKED_EXISTING, cs.CREATED])
+
     def test_limit_never_splits_a_duplicate_pair(self):
         store.allocate("bp1", "HDCW", "CW", self.path)  # bp1 is the primary (it has the code), listed last
         client = FakeXero([contact("x", "", "BP0001CW", name="Pat Parent")])
@@ -309,14 +294,13 @@ class SyncTests(Tmp):
                           "bp3": (cs.HELD, cs.SHARE_BROKEN), "bp9": (cs.CREATED, "")})
 
     def test_held_duplicate_row_cleared_once_shared(self):
-        bad = FakeXero([contact("x", "parent@example.com"), contact("z", "parent@example.com")])
-        self.run_site(bad, [payer("bp1"), payer("bp2", kids=("c2",))])
+        client = FakeXero([contact("x", "parent@example.com")])
+        self.run_site(client, [payer("bp0", "parent@example.com", ("c0",), name="Other Person"), payer("bp1"), payer("bp2", kids=("c2",))])
         self.assertEqual(store.get("bp2", self.path)["status"], store.HELD)
-        good = FakeXero([contact("x", "parent@example.com")])
-        rows = self.run_site(good, [payer("bp1"), payer("bp2", kids=("c2",))])
-        self.assertEqual([r.outcome for r in rows], [cs.LINKED_EXISTING, cs.SHARED])
+        rows = self.run_site(client, [payer("bp1"), payer("bp2", kids=("c2",))])  # bp0 gone: x is coded, bp1 creates
+        self.assertEqual([r.outcome for r in rows], [cs.CREATED, cs.SHARED])
         self.assertEqual(store.get("bp2", self.path)["status"], store.SHARED)
-        self.assertEqual(store.code_for("bp2", self.path), "BP0001CW")
+        self.assertEqual(store.code_for("bp2", self.path), "BP0002CW")
 
     def test_duplicate_with_its_own_code_keeps_it(self):
         store.allocate("bp1", "HDCW", "CW", self.path)
@@ -336,11 +320,11 @@ class SyncTests(Tmp):
         self.assertEqual(len(client.saves), 1)  # one contact for both
 
     def test_duplicate_of_a_held_primary_is_held(self):
-        client = FakeXero([contact("x", "parent@example.com"), contact("z", "parent@example.com")])
-        rows = self.run_site(client, [payer("bp1"), payer("bp2", kids=("c2",))])
+        client = FakeXero()
+        rows = self.run_site(client, [payer("bp0", "parent@example.com", ("c0",), name="Other Person"), payer("bp1"), payer("bp2", kids=("c2",))])
         self.assertEqual([(r.outcome, r.note) for r in rows],
-                         [(cs.HELD, cs.AMBIGUOUS), (cs.HELD, cs.PRIMARY_HELD)])
-        self.assertEqual(client.saves, [])
+                         [(cs.CREATED, ""), (cs.HELD, cs.ALREADY_CODED), (cs.HELD, cs.PRIMARY_HELD)])
+        self.assertEqual(len(client.saves), 1)
 
     def test_primary_is_the_payer_that_already_has_a_code(self):
         store.allocate("bp1", "HDCW", "CW", self.path)
@@ -352,11 +336,10 @@ class SyncTests(Tmp):
         p = payer(email="")
         p.email_source = "none"
         self.assertEqual(self.run_site(FakeXero(), [p])[0].note, "famly_payer_email_missing")  # live create
-        held = payer("bp9", "", ("c9",))
-        held.email_source = "recipient"
-        held.email = "rec@x.com"
-        rows = self.run_site(FakeXero([contact("x", "other@x.com", "HD0009CW")]), [held], urns={"c9": "HD0009CW"})
-        self.assertEqual(rows[0].note, "email_mismatch;famly_payer_email_missing_used_recipient")
+        rec = payer("bp9", "rec@x.com", ("c9",), name="Rec Payer")
+        rec.email_source = "recipient"
+        rows = self.run_site(FakeXero([contact("x", "other@x.com", "HD0009CW")]), [rec], urns={"c9": "HD0009CW"})
+        self.assertEqual((rows[0].outcome, rows[0].note), (cs.CREATED, "famly_payer_email_missing_used_recipient"))
 
     def test_two_payers_sharing_a_recipient_email_second_held(self):
         a, b = payer("bp1", "rec@x.com", ("c1",)), payer("bp2", "rec@x.com", ("c2",), name="Sam Other")
@@ -400,37 +383,38 @@ class SyncTests(Tmp):
         self.assertEqual(client.saves[0][1], {"Name": "Pat Parent", "ContactStatus": "ACTIVE"})
 
     def test_holds_go_to_slack_as_one_summary(self):
-        client = FakeXero([contact(f"x{i}", f"o{i}@x.com", "", name=f"Payer {i}") for i in range(35)])
-        payers = [payer(f"bp{i}", f"p{i}@x.com", (f"c{i}",), name=f"Payer {i}") for i in range(35)]
-        self.run_site(client, payers, urns={f"c{i}": f"HD{i + 100:04d}CW" for i in range(35)})
+        payers = [payer(f"a{i}", f"p{i}@x.com", (f"c{i}",), name=f"First {i}") for i in range(35)] + \
+                 [payer(f"b{i}", f"p{i}@x.com", (f"d{i}",), name=f"Second {i}") for i in range(35)]
+        client = FakeXero()
+        self.run_site(client, payers, urns={})
         self.assertEqual(len(self.posts), 1)
         self.assertIn("35 bill payer(s) newly held", self.posts[0])
         self.assertIn("and 5 more", self.posts[0])
         self.assertNotIn("@x.com", self.posts[0])
-        self.run_site(client, payers, urns={f"c{i}": f"HD{i + 100:04d}CW" for i in range(35)})
+        self.run_site(client, payers, urns={})
         self.assertEqual(len(self.posts), 1)  # same holds next run: no new post
 
     def test_holds_posted_even_if_a_later_payer_stops_the_run(self):
         class Boom(FakeXero):
             def save_contact(self, body, contact_id=None):
                 raise xero.XeroError("down", 503)
-        client = Boom([contact("x", "o0@x.com", "", name="P Zero")])
+        store.allocate("bp0", "HDCW", "CW", self.path)
+        client = Boom([contact("x", "", "BP0001CW"), contact("y", "", "BP0001CW")])  # bp0's code twice: held
         with self.assertRaises(xero.XeroError):
             self.run_site(client, [payer("bp0", "p0@x.com", ("c0",), name="P Zero"),
-                                   payer("bp1", "new@x.com", ("c1",), name="P One")],
-                          urns={"c0": "HD0100CW", "c1": "HD0101CW"})
+                                   payer("bp1", "new@x.com", ("c1",), name="P One")], urns={})
         self.assertEqual(len(self.posts), 1)
         self.assertIn("1 bill payer(s) newly held", self.posts[0])
 
-    def test_second_payer_with_same_name_held_live_and_dry(self):
+    def test_second_payer_same_name_no_email_gets_a_new_contact(self):
         for live in (True, False):
             with self.subTest(live=live):
                 path = Path(self.dir.name) / f"s{live}.sqlite3"
                 rows = cs.run_site("HDCW", "CW", [payer("bp1", "", ("c1",)), payer("bp2", "", ("c2",))],
                                    {}, FakeXero([contact("x", "", "", name="Pat Parent")]), live, [].append,
                                    store_path=path)
-                self.assertEqual(rows[0].outcome, cs.LINKED_EXISTING if live else cs.WOULD_LINK)
-                self.assertEqual(rows[1].outcome, cs.HELD)
+                self.assertEqual([r.outcome for r in rows], [cs.LINKED_EXISTING, cs.CREATED] if live
+                                 else [cs.WOULD_LINK, cs.WOULD_CREATE])
 
     def test_split_billing_second_payer_of_same_child_created(self):
         client = FakeXero()

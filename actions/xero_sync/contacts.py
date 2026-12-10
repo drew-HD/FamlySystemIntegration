@@ -45,14 +45,13 @@ HELD = "held"
 SHARED, WOULD_SHARE = "shared", "would_share"  # a duplicate Famly payer uses its primary's code and contact
 LINKED_OUTCOMES = {LINKED_OK, NAME_UPDATED, LINKED_EXISTING, CREATED}
 # hold notes
-AMBIGUOUS, EMAIL_MISMATCH = "ambiguous", "email_mismatch"
+AMBIGUOUS = "ambiguous"
 ALREADY_CODED, XERO_REJECTED = "contact_has_bp_code", "xero_rejected"
 PRIMARY_HELD, SHARE_BROKEN = "duplicate_primary_held", "shared_payer_no_longer_duplicate"
 CODE_CONTACT_MISSING = "code_contact_missing"
 HOLD_TEXT = {
-    AMBIGUOUS: "more than one Xero contact matches (by email, URN or name)",
-    EMAIL_MISMATCH: "a Xero contact matches by URN or name but has a different email",
-    ALREADY_CODED: "the matching Xero contact is already linked to another bill payer",
+    AMBIGUOUS: "its code is on more than one Xero contact",
+    ALREADY_CODED: "another bill payer (different name) has the same email",
     XERO_REJECTED: "Xero rejected the contact write (e.g. a duplicate name)",
     PRIMARY_HELD: "it duplicates another bill payer (same name and email) that is held",
     SHARE_BROKEN: "it shares another bill payer's Xero contact but no longer has the same name and email",
@@ -131,34 +130,31 @@ def _name(value) -> str:
     return " ".join(str(value or "").split()).lower()
 
 
-def match(payer: BillPayer, urns: set, contacts: list[dict]) -> tuple[str, dict | None]:
-    """(outcome, contact) for a payer with no linked code: ('link', c), ('create', None) or ('hold:<note>', None).
+def match(payer: BillPayer, urns: set, contacts: list[dict], taken=lambda c: False) -> tuple[str, dict | None]:
+    """('link', contact) or ('create', None) for a payer with no linked code (Drew 2026-12-10: get them all in Xero).
 
-    Drew 2026-12-10: a unique email match is enough; a child's URN anywhere in the AccountNumber is the backup
-    (old sibling values like "HD1155CD & HD1330CD" count), then the exact name (case and spacing ignored). Every
-    signal must point at the SAME one contact: two contacts between them = ambiguous. Whatever the AccountNumber
-    held (another child's URN, an old reference, "TBC") is overwritten by the BP code; an archived contact is
+    Signals, best first: the payer's email (4), a child's URN in the AccountNumber (2; old sibling values count
+    only if every URN in them is this payer's), the exact name (1, case and spacing ignored). A contact that is
+    `taken` (already carries a BP code, or another payer got it this run) is never a candidate. A URN-only match
+    on a contact with someone else's email is not a candidate (a new contact is created); a name-only match is
+    linked whatever its email. Several candidates: the highest score; a tie: active before archived, then the
+    first in Xero's order. Whatever the AccountNumber held is overwritten by the BP code; an archived contact is
     made active and contact persons' emails are cleared by the link itself."""
-    by_email = [c for c in contacts if payer.email and _email(c) == payer.email]
-    # several URNs in one AccountNumber (old sibling values): every one must be this payer's child, so another
-    # family's child in the same text never links on the URN alone
-    by_urn = [c for c in contacts if urns and (found_urns := set(URN_IN_TEXT.findall(_account(c))))
-              and urns & found_urns and (len(found_urns) == 1 or found_urns <= urns)]
-    by_name = [c for c in contacts if payer.name and _name(c.get("Name")) == _name(payer.name)]
-    found = {id(c): c for c in by_email + by_urn + by_name}
-    if not found:
+    def score(c: dict) -> int:
+        account_urns = set(URN_IN_TEXT.findall(_account(c)))
+        by_email = bool(payer.email) and _email(c) == payer.email
+        by_urn = bool(urns & account_urns) and (len(account_urns) == 1 or account_urns <= urns)
+        by_name = bool(payer.name) and _name(c.get("Name")) == _name(payer.name)
+        if by_urn and not by_email and not by_name and _email(c) and payer.email:
+            by_urn = False  # URN alone, another person's email: create instead (Drew 2026-12-10)
+        return 4 * by_email + 2 * by_urn + by_name
+
+    ranked = [(score(c), c.get("ContactStatus") != "ARCHIVED", -i, c)
+              for i, c in enumerate(contacts) if not taken(c)]
+    ranked = [r for r in ranked if r[0]]
+    if not ranked:
         return "create", None
-    if len(found) > 1:
-        return f"hold:{AMBIGUOUS}", None
-    c = next(iter(found.values()))
-    urn_and_name = any(x is c for x in by_urn) and any(x is c for x in by_name)
-    if not by_email and _email(c) and not urn_and_name and (payer.email or not any(x is c for x in by_urn)):
-        # URN AND name both on this contact: linked even with another email (likely a backup email; Drew 2026-12-10)
-        # URN/name match on a contact with someone else's email. A payer with NO email (none in Famly at all)
-        # takes the Xero contact's email as its own (Drew 2026-12-10), but only on a URN match: a name alone
-        # could be another family.
-        return f"hold:{EMAIL_MISMATCH}", None
-    return "link", c
+    return "link", max(ranked, key=lambda r: r[:3])[3]
 
 
 def _email_note(payer: BillPayer) -> str:
@@ -204,7 +200,6 @@ class SiteSync:
         # emails / URNs / contact ids a payer has claimed this run (link or would-link): a second payer matching
         # one of them is held, never linked or created over it
         self.claimed_emails: set = set()
-        self.claimed_urns: set = set()
         self.claimed_ids: set = set()
 
     def load(self) -> None:
@@ -219,8 +214,7 @@ class SiteSync:
     def _claim(self, contact: dict | None, payer: BillPayer, urns: set) -> None:
         if payer.email:
             self.claimed_emails.add(payer.email)
-        if contact is not None:  # a create claims no URN: a second payer of the same child (split bills) is fine
-            self.claimed_urns.update(urns)
+        if contact is not None:  # a second payer of the same child (split bills) gets its own contact
             self.claimed_ids.add(contact.get("ContactID"))
 
     def hold(self, payer: BillPayer, note: str, code: str = "") -> Row:
@@ -240,14 +234,10 @@ class SiteSync:
                 return self._linked(payer, code, contact)
             if saved.get("xero_contact_id"):  # it was linked once: never matched or created again (sticky)
                 return self.hold(payer, CODE_CONTACT_MISSING, code)
-        verdict, contact = match(payer, urns, self.contacts)
-        if verdict.startswith("hold:"):
-            return self.hold(payer, verdict[5:], code)
-        if contact is not None and CODE_RE.match(_account(contact)):
+        if payer.email and payer.email in self.claimed_emails:  # a different person with the same email
             return self.hold(payer, ALREADY_CODED, code)
-        if (payer.email and payer.email in self.claimed_emails) or (urns & self.claimed_urns) \
-                or (contact is not None and contact.get("ContactID") in self.claimed_ids):
-            return self.hold(payer, ALREADY_CODED, code)
+        _, contact = match(payer, urns, self.contacts,
+                           taken=lambda c: bool(CODE_RE.match(_account(c))) or c.get("ContactID") in self.claimed_ids)
         self._claim(contact, payer, urns)
         if not self.live:
             return Row(payer.id, self.site, WOULD_LINK if contact else WOULD_CREATE, "",
