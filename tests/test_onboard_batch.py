@@ -207,7 +207,7 @@ class FileGateTests(Phase2Case):
     def test_retry_on_a_file_enqueued_hold_works_and_keeps_the_file_route(self):
         self.mode("live", allowed="999")
         holds = []
-        self.notify.hold_notice = lambda text, job_id, nonce: holds.append((job_id, nonce)) or True
+        self.notify.hold_notice = lambda text, job_id, nonce, deal_id=None: holds.append((job_id, nonce)) or True
         self.hub.deals[DEAL]["location_of_interest"] = "Shoreditch"          # a hold: site_unmapped
         self.file_job()
         self.assertEqual(self.run_worker()["status"], store.HELD)
@@ -223,7 +223,7 @@ class FileGateTests(Phase2Case):
     def test_retry_of_a_dry_file_hold_is_refused_live(self):
         self.mode("dry", allowed="999")
         holds = []
-        self.notify.hold_notice = lambda text, job_id, nonce: holds.append((job_id, nonce)) or True
+        self.notify.hold_notice = lambda text, job_id, nonce, deal_id=None: holds.append((job_id, nonce)) or True
         self.hub.deals[DEAL]["location_of_interest"] = "Shoreditch"
         self.file_job(mode="dry")
         self.assertEqual(self.run_worker()["status"], store.HELD)

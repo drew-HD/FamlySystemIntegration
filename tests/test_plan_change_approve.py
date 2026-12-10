@@ -58,11 +58,11 @@ class FakeNotifier:
     def __init__(self, ref="C1:1.0"):
         self.ref, self.gates, self.notices = ref, [], []
 
-    def gate(self, text, job_id, nonce):
+    def gate(self, text, job_id, nonce, deal_id=None):
         self.gates.append((text, job_id, nonce))
         return self.ref
 
-    def notice(self, text):
+    def notice(self, text, deal_id=None):
         self.notices.append(text)
         return True
 
@@ -302,7 +302,7 @@ class SafetyTests(Base):
 
     def test_error_after_posting_holds_the_fresh_job(self):
         class Boom(FakeNotifier):
-            def gate(self, *a):
+            def gate(self, *a, **_k):
                 raise RuntimeError("slack")
         store.enqueue(DEAL, "change_of_hours")
         self.run_worker(notifier=Boom())

@@ -67,11 +67,11 @@ class Worker:
         if retry:
             nonce = secrets.token_hex(8)
             store.update(job.id, approval_nonce=nonce)
-            if not self.notifier.hold_notice(messages.hold_text(name, job.deal_id, code, retry=True), job.id, nonce):
+            if not self.notifier.hold_notice(messages.hold_text(name, job.deal_id, code, retry=True), job.id, nonce, deal_id=job.deal_id):
                 store.update(job.id, approval_nonce=None)
-                self.notifier.notice(messages.hold_text(name, job.deal_id, code))
+                self.notifier.notice(messages.hold_text(name, job.deal_id, code), deal_id=job.deal_id)
         else:
-            self.notifier.notice(messages.hold_text(name, job.deal_id, code))
+            self.notifier.notice(messages.hold_text(name, job.deal_id, code), deal_id=job.deal_id)
         self.status(job, DEPOSIT_STATUS_NEEDS_ATTENTION)
 
     def status(self, job: store.Job, value: str) -> None:
@@ -178,7 +178,7 @@ class Worker:
         if inst.paid_state == store.PAID_WRITTEN and not paid:
             if store.paid_transition(job.id, store.PAID_WRITTEN, store.PAID_FLAGGED):
                 logger.info("DEPOSIT paid job=%s deal=%s no longer covered: flagged", job.id, job.deal_id)
-                self.notifier.notice(messages.paid_reversed_text(self.name(job), job.deal_id, inst.amount))
+                self.notifier.notice(messages.paid_reversed_text(self.name(job), job.deal_id, inst.amount), deal_id=job.deal_id)
         return 0
 
     def _facts_and_plan(self, job: store.Job):
@@ -209,7 +209,7 @@ class Worker:
         store.update(job.id, approval_nonce=nonce)
         text = messages.gate_text(facts.child_name(), job.deal_id, messages.preference_label(facts.deal), insts,
                                   dry=not config.writes_allowed(job.deal_id))
-        ref = self.notifier.gate(text, job.id, nonce)
+        ref = self.notifier.gate(text, job.id, nonce, deal_id=job.deal_id)
         if not ref:
             self.hold(store.get(job.id), "slack_post_failed")
             return
@@ -234,7 +234,7 @@ class Worker:
             if config.mode() == config.MODE_DRY and untouched:
                 store.transition(job.id, store.APPROVED, store.DRY_DONE)
                 self.notifier.notice(messages.done_text(self.name(job), job.deal_id,
-                                                        "approved in dry run; nothing was written."))
+                                                        "approved in dry run; nothing was written."), deal_id=job.deal_id)
             else:                                       # not live, and part of it was already written
                 self.hold(job, "not_live")
             return
@@ -274,7 +274,7 @@ class Worker:
         store.transition(job.id, store.APPROVED, store.SCHEDULED if more else store.DONE)
         self.status(job, DEPOSIT_STATUS_ADDED)
         self.notifier.notice(messages.done_text(self.name(job, name_deal), job.deal_id,
-                                                f"{messages.money(first.amount)} added and invoiced."))
+                                                f"{messages.money(first.amount)} added and invoiced."), deal_id=job.deal_id)
 
     def later(self, job: store.Job) -> None:
         for inst in store.installments(job.id)[1:]:
@@ -284,7 +284,7 @@ class Worker:
                 writes.add_deposit(self.writer(job), self.rest, job, inst)
                 self.notifier.notice(messages.done_text(self.name(job), job.deal_id,
                                                         f"installment {inst.number} ({messages.money(inst.amount)},"
-                                                        f" dated {messages.fmt_date(on)}) added."))
+                                                        f" dated {messages.fmt_date(on)}) added."), deal_id=job.deal_id)
                 inst = [i for i in store.installments(job.id) if i.number == inst.number][0]
             if (inst.invoice_state == store.I_DUE and inst.deposit_state == store.D_ADDED
                     and self.today >= date.fromisoformat(inst.invoice_on)
@@ -298,7 +298,7 @@ class Worker:
                 self._same_payer(job)
                 writes.send_invoice(self.writer(job), self.gql, job, inst, self.today)
                 self.notifier.notice(messages.done_text(self.name(job), job.deal_id,
-                                                        f"installment {inst.number} invoiced."))
+                                                        f"installment {inst.number} invoiced."), deal_id=job.deal_id)
         left = [i for i in store.installments(job.id)
                 if i.deposit_state != store.D_ADDED or i.invoice_state not in (store.I_SENT, store.I_COVERED)]
         if not left:

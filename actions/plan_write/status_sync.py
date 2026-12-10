@@ -20,6 +20,7 @@ import threading
 from core import hubspot
 from core.hubspot import HubSpotDealWriter, HubSpotError
 from integrations import slack
+from integrations.deal_owner import with_owner
 
 logger = logging.getLogger(__name__)
 
@@ -74,9 +75,9 @@ class PlanStatusSyncer:
             return codes
         logger.warning("PLAN STATUS deal=%s %s", deal_id, ",".join(codes))
         try:
-            (self.notify or slack.post_notice)(
+            (self.notify or slack.post_notice)(with_owner(
                 f"famly_plan_status was not fully written for deal {deal_id} ({', '.join(codes)}). "
-                "Check the two deal properties in HubSpot.")
+                "Check the two deal properties in HubSpot.", deal_id))
         except Exception as exc:  # noqa: BLE001
             logger.warning("PLAN STATUS notice failed (%s)", type(exc).__name__)
         return codes
@@ -132,7 +133,7 @@ def rejection_now(deal_id, note_code: str, writer=None, notify=None) -> list[str
     """A rejected preview or request: post ONE Slack line (the deal id and the sub-codes), then write
     needs_attention + the note to the deal when there is a deal id. Never raises."""
     try:
-        (notify or slack.post_notice)(rejection_text(deal_id, note_code))
+        (notify or slack.post_notice)(with_owner(rejection_text(deal_id, note_code), deal_id))
     except Exception as exc:  # noqa: BLE001 - a Slack problem never hides the HubSpot write
         logger.warning("PLAN STATUS rejection notice failed deal=%s error=%s", deal_id, type(exc).__name__)
     return attention_now(deal_id, note_code, writer, notify)
@@ -157,7 +158,7 @@ def held_now(deal_id, job_id, note_code: str, post_slack: bool = True, writer=No
     the deal when there is a deal id. Never raises."""
     if post_slack:
         try:
-            (notify or slack.post_notice)(held_text(deal_id, job_id, note_code))
+            (notify or slack.post_notice)(with_owner(held_text(deal_id, job_id, note_code), deal_id))
         except Exception as exc:  # noqa: BLE001 - a Slack problem never hides the HubSpot write
             logger.warning("PLAN STATUS held notice failed deal=%s error=%s", deal_id, type(exc).__name__)
     return attention_now(deal_id, note_code, writer, notify)

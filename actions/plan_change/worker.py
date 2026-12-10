@@ -60,7 +60,7 @@ class Worker:
             return
         logger.info("PLAN CHANGE HELD job=%s deal=%s kind=%s codes=%s", job.id, job.deal_id, job.kind,
                     ",".join(codes))
-        self.notifier.notice(messages.hold_text(_name(deal), job.deal_id, job.kind, codes))
+        self.notifier.notice(messages.hold_text(_name(deal), job.deal_id, job.kind, codes), deal_id=job.deal_id)
 
     def set_status(self, job: store.Job, value: str, note: str, deal: dict | None) -> None:
         """One PATCH of the deal's change of hours status; never raises, never retried. Change of hours only."""
@@ -71,7 +71,7 @@ class Worker:
         except Exception as exc:  # noqa: BLE001 - a status write never undoes or blocks the Famly side
             logger.error("PLAN CHANGE STATUS job=%s deal=%s value=%s failed: %s", job.id, job.deal_id, value,
                          type(exc).__name__)
-            self.notifier.notice(messages.status_failed_text(_name(deal), job.deal_id, value))
+            self.notifier.notice(messages.status_failed_text(_name(deal), job.deal_id, value), deal_id=job.deal_id)
             return
         logger.info("PLAN CHANGE STATUS job=%s deal=%s value=%s note=%s", job.id, job.deal_id, value, note or "-")
 
@@ -137,7 +137,7 @@ class Worker:
         if not store.transition(job.id, store.WAITING, store.AWAITING_APPROVAL, update_id=proposal.update_id,
                                 approval_nonce=nonce):
             return
-        ref = self.notifier.gate(text, job.id, nonce)
+        ref = self.notifier.gate(text, job.id, nonce, deal_id=job.deal_id)
         if ref is None:
             return self.hold(store.get(job.id), ["slack_post_failed"], deal)
         store.transition(job.id, store.AWAITING_APPROVAL, store.AWAITING_APPROVAL, slack_ref=ref)
@@ -157,7 +157,7 @@ class Worker:
         if not store.transition(job.id, store.APPROVED, store.HELD, hold_code=code, approval_nonce=None):
             return
         logger.info("PLAN CHANGE HELD job=%s deal=%s kind=%s codes=%s", job.id, job.deal_id, job.kind, code)
-        self.notifier.notice(messages.commit_hold_text(_name(deal), job.deal_id, code, job.kind))
+        self.notifier.notice(messages.commit_hold_text(_name(deal), job.deal_id, code, job.kind), deal_id=job.deal_id)
         self.set_status(job, CHANGE_OF_HOURS_NEEDS_ATTENTION, code, deal)
 
     def applied(self, job: store.Job, deal: dict | None, new_plan_id) -> None:
@@ -165,7 +165,7 @@ class Worker:
             return
         logger.info("PLAN CHANGE APPLIED job=%s deal=%s update_id=%s new_plan_id=%s", job.id, job.deal_id,
                     job.update_id, new_plan_id)
-        self.notifier.notice(messages.applied_text(_name(deal), job.deal_id, job.kind))
+        self.notifier.notice(messages.applied_text(_name(deal), job.deal_id, job.kind), deal_id=job.deal_id)
         self.set_status(job, CHANGE_OF_HOURS_APPLIED, "", deal)
 
     def settle_from_row(self, job: store.Job, deal: dict | None, *, default: str) -> None:

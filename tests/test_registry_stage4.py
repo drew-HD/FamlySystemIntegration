@@ -245,7 +245,7 @@ class QuestionNotifier(FakeNotifier):
         super().__init__()
         self.questions = []
 
-    def same_child(self, text, job_id, child_id, nonce):
+    def same_child(self, text, job_id, child_id, nonce, deal_id=None):
         self.questions.append((text, job_id, child_id, nonce))
         return "C1:q"
 

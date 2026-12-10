@@ -16,6 +16,7 @@ from actions.adhoc.messages import site_name
 from actions.onboard_dry_run import derive
 from actions.onboard_dry_run import urn as urn_fmt
 from integrations import slack
+from integrations.deal_owner import with_owner
 
 from . import approval, config, inputs, messages, plan_status
 
@@ -413,21 +414,21 @@ def admin_notice_text(deal_id: str, codes) -> str | None:
 class SlackNotifier:
     """Posts through integrations.slack. Never raises."""
 
-    def gate(self, text: str, job_id: str, plan_hash: str, nonce: str) -> str | None:
+    def gate(self, text: str, job_id: str, plan_hash: str, nonce: str, deal_id=None) -> str | None:
         """Post the Approve / Reject request; returns the message ref or None."""
-        return slack.post_onboard_gate(text, approval.button_value(job_id, plan_hash, nonce))
+        return slack.post_onboard_gate(with_owner(text, deal_id), approval.button_value(job_id, plan_hash, nonce))
 
-    def gate_bill_payer(self, text: str, job_id: str, plan_hash: str, nonce: str) -> str | None:
+    def gate_bill_payer(self, text: str, job_id: str, plan_hash: str, nonce: str, deal_id=None) -> str | None:
         """The approval request with the bill payer buttons (same / siblings / different / Reject)."""
-        return slack.post_onboard_gate_bill_payer(text, approval.button_value(job_id, plan_hash, nonce))
+        return slack.post_onboard_gate_bill_payer(with_owner(text, deal_id), approval.button_value(job_id, plan_hash, nonce))
 
-    def notice(self, text: str) -> bool:
-        return slack.post_notice(text)
+    def notice(self, text: str, deal_id=None) -> bool:
+        return slack.post_notice(with_owner(text, deal_id))
 
-    def same_child(self, text: str, job_id: str, child_id: str, nonce: str) -> str | None:
+    def same_child(self, text: str, job_id: str, child_id: str, nonce: str, deal_id=None) -> str | None:
         """The registry same-child question; returns the message ref or None."""
-        return slack.post_onboard_same_child(text, approval.same_child_value(job_id, child_id, nonce))
+        return slack.post_onboard_same_child(with_owner(text, deal_id), approval.same_child_value(job_id, child_id, nonce))
 
-    def hold_notice(self, text: str, job_id: str, nonce: str) -> bool:
+    def hold_notice(self, text: str, job_id: str, nonce: str, deal_id=None) -> bool:
         """A hold notice with a Retry button."""
-        return slack.post_onboard_hold(text, approval.button_value(job_id, "", nonce)) is not None
+        return slack.post_onboard_hold(with_owner(text, deal_id), approval.button_value(job_id, "", nonce)) is not None

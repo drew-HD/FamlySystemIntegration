@@ -28,7 +28,7 @@ class QuestionNotifier(FakeNotifier):
         super().__init__()
         self.bp_gates = []
 
-    def gate_bill_payer(self, text, job_id, plan_hash, nonce):
+    def gate_bill_payer(self, text, job_id, plan_hash, nonce, deal_id=None):
         self.bp_gates.append((text, job_id, plan_hash))
         self.gates.append((text, job_id, plan_hash))
         self.nonces.append(nonce)

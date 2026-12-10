@@ -31,8 +31,9 @@ def _needs_attention(job: store.Job, note: str) -> None:
     except Exception as exc:  # noqa: BLE001 - the click's answer must not depend on HubSpot
         logger.error("PLAN CHANGE STATUS job=%s deal=%s value=needs_attention failed: %s", job.id, job.deal_id,
                      type(exc).__name__)
-        slack.post_notice(f"⚠️ Could not set the Famly change of hours status to `needs_attention` on deal "
-                          f"{job.deal_id} ({note}). Set it by hand.")
+        from integrations.deal_owner import with_owner
+        slack.post_notice(with_owner(f"⚠️ Could not set the Famly change of hours status to `needs_attention` on deal "
+                                     f"{job.deal_id} ({note}). Set it by hand.", job.deal_id))
         return
     logger.info("PLAN CHANGE STATUS job=%s deal=%s value=needs_attention note=%s", job.id, job.deal_id, note)
 

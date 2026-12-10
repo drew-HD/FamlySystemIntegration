@@ -70,10 +70,10 @@ def parse_deal_id(value) -> str | None:
     return text if _DIGITS.fullmatch(text) else None
 
 
-def _notify(text: str) -> None:
+def _notify(text: str, deal_id=None) -> None:
     """Post a Slack notice. Never raises (post_notice never does); a seam so
-    tests can capture it."""
-    notifier.SlackNotifier().notice(text)
+    tests can capture it. `deal_id` cc's the deal owner (integrations.deal_owner)."""
+    notifier.SlackNotifier().notice(text, deal_id=deal_id)
 
 
 def _data(outcome: str, job: store.Job | None = None) -> dict:
@@ -105,7 +105,7 @@ def handle(payload: dict) -> tuple[dict, int]:
             logger.info("onboard webhook: outcome=%s deal=%s", OUTCOME_NOT_ALLOWLISTED, deal_id)
             _notify(notifier.notice_text(
                 deal_id, "webhook refused, the deal is not allowlisted for live onboarding",
-                ["deal_not_allowlisted"]))
+                ["deal_not_allowlisted"]), deal_id=deal_id)
             return _data(OUTCOME_NOT_ALLOWLISTED), 200
 
         result = store.enqueue(deal_id, mode, source=SOURCE)

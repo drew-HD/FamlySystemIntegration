@@ -70,6 +70,6 @@ def _blocked_notice(deal_id: str, job: store.Job) -> None:
     try:
         from .messages import blocked_text
         from .notifier import SlackNotifier
-        SlackNotifier().notice(blocked_text(deal_id, job.updated_at))
+        SlackNotifier().notice(blocked_text(deal_id, job.updated_at), deal_id=deal_id)
     except Exception as exc:  # noqa: BLE001
         logger.error("adhoc webhook: blocked notice hit %s", type(exc).__name__)

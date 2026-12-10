@@ -325,12 +325,12 @@ class FakeNotifier:
         self.notices = []
         self.gate_ok = True
 
-    def gate(self, text, job_id, plan_hash, nonce):
+    def gate(self, text, job_id, plan_hash, nonce, deal_id=None):
         self.gates.append((text, job_id, plan_hash))
         self.nonces.append(nonce)
         return f"C1:{len(self.gates)}" if self.gate_ok else None
 
-    def notice(self, text):
+    def notice(self, text, deal_id=None):
         self.notices.append(text)
         return True
 
@@ -2373,7 +2373,7 @@ class RetryButtonTests(Phase2Case):
     def setUp(self):
         super().setUp()
         self.holds = []
-        self.notify.hold_notice = lambda text, job_id, nonce: self.holds.append((text, job_id, nonce)) or True
+        self.notify.hold_notice = lambda text, job_id, nonce, deal_id=None: self.holds.append((text, job_id, nonce)) or True
         self.hub.deals[DEAL]["location_of_interest"] = "Shoreditch"      # a hold: site_unmapped
 
     def held_job(self):
@@ -2459,7 +2459,7 @@ class RetryOverHttpTests(Phase2Case):
         self.client = server.app.test_client()
         self.hub.deals[DEAL]["location_of_interest"] = "Shoreditch"
         self.holds = []
-        self.notify.hold_notice = lambda text, job_id, nonce: self.holds.append((job_id, nonce)) or True
+        self.notify.hold_notice = lambda text, job_id, nonce, deal_id=None: self.holds.append((job_id, nonce)) or True
         self.enqueue()
         self.assertEqual(self.run_worker()["status"], store.HELD)
         self.held = self.job()
