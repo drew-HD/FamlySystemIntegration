@@ -7,7 +7,7 @@ from pathlib import Path
 
 from core import xero
 
-from . import contacts
+from . import contacts, invoices
 
 LOCK = Path("var/xero_sync.lock")
 
@@ -73,3 +73,63 @@ def show_rejections(site: str) -> None:
         return
     for payer, messages in contacts.rejections:
         print(f"{site}: Xero rejected {payer.name} (Famly {payer.id}): {'; '.join(messages) or 'no message'}")
+
+
+
+class InvoicesSync:
+    NAME = "xero-invoices-sync"
+    HELP = ("Push Famly invoices (from 2026-12-01) to Xero as authorised, never-sent sales invoices, with the "
+            "7102/7100 fee journals. Dry run unless --confirm (needs XERO_SYNC_MODE=live)")
+
+    @staticmethod
+    def add_args(parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("--site", choices=tuple(xero.SITE_ORGS), default=None, help="One nursery (default all)")
+        parser.add_argument("--limit", type=int, default=None, help="At most N invoices per site")
+        parser.add_argument("--confirm", action="store_true", help="Write to Xero (needs XERO_SYNC_MODE=live)")
+
+    @staticmethod
+    def handle(args: argparse.Namespace):
+        from actions.pull_roster.runner import _public_client, fetch_children_and_contacts
+        from core.rest_client import RestClient
+        from core.worker_loop import file_lock
+        from integrations import catalogue
+        from integrations.slack import post_notice
+
+        if args.confirm and contacts.sync_mode() != "live":
+            print("Refused: --confirm needs XERO_SYNC_MODE=live", file=sys.stderr)
+            raise SystemExit(3)
+        live = bool(args.confirm)
+        sites = [args.site] if args.site else list(xero.SITE_ORGS)
+        rows, journals, summary = [], [], {}
+        with file_lock(LOCK) as held:
+            if not held:
+                print("Refused: another xero sync run holds the lock", file=sys.stderr)
+                raise SystemExit(3)
+            gql, rest = _public_client(), RestClient()
+            for site in sites:
+                entry = catalogue.load_sites().get(site)
+                site_id = entry.get("institutionId") if isinstance(entry, dict) else None
+                if not site_id:
+                    summary[site] = "refused: no institution id"
+                    continue
+                run = None
+                try:
+                    children, _ = fetch_children_and_contacts([site_id], client=gql)
+                    urns = {c.id: c.external_id for c in children if c.id}
+                    payers = contacts.read_bill_payers(gql, site_id)
+                    famly_invoices = invoices.read_invoices(rest, site_id, [p.id for p in payers])
+                    run = invoices.run_site(site, famly_invoices, urns, xero.XeroClient(site), live, post_notice,
+                                            limit=args.limit)
+                except (xero.XeroError, xero.XeroConfigError) as exc:
+                    summary[site] = f"failed: {exc}"
+                    continue
+                finally:
+                    if run is not None and run.rejections and sys.stdout.isatty():
+                        for what, messages in run.rejections:
+                            print(f"{site}: Xero rejected {what}: {'; '.join(messages) or 'no message'}")
+                rows.extend(run.rows)
+                journals.extend(f"{site} {j}" for j in run.journal_rows)
+                summary[site] = dict(Counter(r.outcome for r in run.rows))
+                summary[site]["journals"] = len(run.journal_rows)
+        path = invoices.write_csv(rows, journals, live)
+        return {"mode": "live" if live else "dry", "sites": summary, "csv": str(path)}
