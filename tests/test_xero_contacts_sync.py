@@ -299,6 +299,15 @@ class SyncTests(Tmp):
                          {"bp1": (cs.LINKED_OK, ""), "bp2": (cs.HELD, cs.SHARE_BROKEN)})
         self.assertEqual(len(client.saves), 1)
 
+    def test_all_shared_whose_primary_left_are_held_not_crashed(self):
+        client = FakeXero()
+        self.run_site(client, [payer("bp1"), payer("bp2", kids=("c2",)), payer("bp3", kids=("c3",))])
+        rows = self.run_site(client, [payer("bp1", "changed@x.com"), payer("bp2", kids=("c2",)),
+                                      payer("bp3", kids=("c3",)), payer("bp9", "n@x.com", ("c9",), name="Next")])
+        self.assertEqual({r.bill_payer_id: (r.outcome, r.note) for r in rows},
+                         {"bp1": (cs.LINKED_OK, ""), "bp2": (cs.HELD, cs.SHARE_BROKEN),
+                          "bp3": (cs.HELD, cs.SHARE_BROKEN), "bp9": (cs.CREATED, "")})
+
     def test_held_duplicate_row_cleared_once_shared(self):
         bad = FakeXero([contact("x", "parent@example.com"), contact("z", "parent@example.com")])
         self.run_site(bad, [payer("bp1"), payer("bp2", kids=("c2",))])

@@ -333,7 +333,9 @@ def run_site(site: str, suffix: str, payers: list[BillPayer], urns_by_child: dic
             rows.append(row)
         for payer in chosen:
             if payer.id in primary_of:
-                rows.append(sync.duplicate(payer, by_id[primary_of[payer.id]], done[primary_of[payer.id]]))
+                primary_row = done.get(primary_of[payer.id])
+                rows.append(sync.duplicate(payer, by_id[primary_of[payer.id]], primary_row) if primary_row
+                            else sync.hold(payer, PRIMARY_HELD))
     finally:  # holds already stored must reach Slack even if a later payer stops the run
         if sync.new_holds:
             post(summary_text(site, sync.new_holds))
@@ -359,7 +361,9 @@ def duplicates(payers: list[BillPayer], store_path: Path | None = None) -> dict[
         shared = {p.id for p in group if store.shared_primary(p.id, store_path)}
         recorded = {store.shared_primary(p.id, store_path) for p in group} - {""}
         primary = (next((p for p in group if p.id in recorded), None) or (coded[0] if coded else None)
-                   or next((p for p in group if p.id not in shared), group[0]))
+                   or next((p for p in group if p.id not in shared), None))
+        if primary is None:  # every member shares a primary that left the group: each is held SHARE_BROKEN
+            continue
         for p in group:
             if p is not primary and p not in coded:
                 out[p.id] = primary.id
