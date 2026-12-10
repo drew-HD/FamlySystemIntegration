@@ -19,7 +19,6 @@ from core.session import TokenSession
 DEFAULT_TIMEOUT = 60
 
 # How much of a failing response body to include in the error message.
-ERROR_BODY_LIMIT = 2000
 
 
 class RestHTTPError(RuntimeError):
@@ -86,8 +85,8 @@ class RestClient:
 
         if not 200 <= response.status_code < 300:
             raise RestHTTPError(
-                f"{method} {url} failed with HTTP {response.status_code}: "
-                f"{response.text[:ERROR_BODY_LIMIT]}",
+                # never the body in the message: it can hold names, emails and phones (it stays on .body)
+                f"{method} {url} failed with HTTP {response.status_code}",
                 status_code=response.status_code,
                 body=response.text,
             )
@@ -96,8 +95,7 @@ class RestClient:
             return response.json()
         except ValueError as exc:
             raise RestHTTPError(
-                f"{method} {url} returned a non-JSON body: "
-                f"{response.text[:ERROR_BODY_LIMIT]}",
+                f"{method} {url} returned a non-JSON body (HTTP {response.status_code})",
                 status_code=response.status_code,
                 body=response.text,
             ) from exc
