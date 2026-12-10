@@ -3,6 +3,9 @@
 One row per Famly bill payer: its BP code (BP0001CW = BP + 4 digits counted per site + the URN site code), the Xero
 contact it is linked to, and its status. Ids, codes and short outcome codes only: never a name or an email.
 
+Duplicate Famly bill payers (same name and email, e.g. tax-free childcare per child; Drew 2026-12-10) share ONE
+code and Xero contact: the extra payer gets a shared_codes row pointing at the primary payer, never a code of its own.
+
 A number is never reused: (site, number) is UNIQUE and allocation takes MAX(number) + 1 inside one IMMEDIATE
 transaction, so two runs can never hand out the same code. A row is never deleted.
 """
@@ -29,6 +32,12 @@ CREATE TABLE IF NOT EXISTS bill_payer_codes (
     note            TEXT,
     updated_at      TEXT NOT NULL,
     UNIQUE (site, number)
+);
+CREATE TABLE IF NOT EXISTS shared_codes (
+    bill_payer_id         TEXT PRIMARY KEY,
+    primary_bill_payer_id TEXT NOT NULL,
+    site                  TEXT NOT NULL,
+    updated_at            TEXT NOT NULL
 );
 """
 
@@ -117,3 +126,27 @@ def mark_held(bill_payer_id: str, site: str, note: str, path: Path | None = None
             conn.execute("INSERT INTO bill_payer_codes (bill_payer_id, site, status, note, updated_at) "
                          "VALUES (?, ?, ?, ?, ?)", (bill_payer_id, site, HELD, note, _now()))
         return True
+
+
+def set_shared(bill_payer_id: str, primary_bill_payer_id: str, site: str, path: Path | None = None) -> None:
+    with connect(path) as conn:
+        conn.execute("INSERT INTO shared_codes (bill_payer_id, primary_bill_payer_id, site, updated_at) "
+                     "VALUES (?, ?, ?, ?) ON CONFLICT(bill_payer_id) DO UPDATE SET "
+                     "primary_bill_payer_id = excluded.primary_bill_payer_id, updated_at = excluded.updated_at",
+                     (bill_payer_id, primary_bill_payer_id, site, _now()))
+
+
+def shared_primary(bill_payer_id: str, path: Path | None = None) -> str:
+    with connect(path) as conn:
+        row = conn.execute("SELECT primary_bill_payer_id FROM shared_codes WHERE bill_payer_id = ?",
+                           (bill_payer_id,)).fetchone()
+    return row["primary_bill_payer_id"] if row else ""
+
+
+def code_for(bill_payer_id: str, path: Path | None = None) -> str:
+    """The code a Famly bill payer's invoices use: its own, else its primary's (shared). "" when none."""
+    own = get(bill_payer_id, path)
+    if own and own.get("code"):
+        return own["code"]
+    primary = shared_primary(bill_payer_id, path)
+    return ((get(primary, path) or {}).get("code") or "") if primary else ""
