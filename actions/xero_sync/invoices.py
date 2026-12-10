@@ -234,7 +234,11 @@ class SiteRun:
 
     # -- holds and flags (ids and numbers only: no names reach Slack from here) --
     def hold(self, famly_id: str, invoice_no: str, note: str, total: int = 0) -> Row:
-        if self.live and store.set_invoice(famly_id, self.site, store.INV_HELD, self.store_path,
+        """Held: nothing written. A row that is pending or pushed (it may already be in Xero) KEEPS that status,
+        with the note, so the next run still looks it up by Reference / still manages it."""
+        saved = store.get_invoice(famly_id, self.store_path) if famly_id else None
+        keep = saved["status"] if saved and saved["status"] in (store.INV_PENDING, store.INV_PUSHED) else None
+        if self.live and store.set_invoice(famly_id, self.site, keep or store.INV_HELD, self.store_path,
                                            invoice_no=invoice_no, note=note):
             self.new_holds.append(f"Famly invoice {invoice_no or famly_id}: {HOLD_TEXT[note]}")
         logger.info("xero invoices: famly invoice %s held (%s)", famly_id, note)
@@ -263,7 +267,8 @@ class SiteRun:
         if saved and saved["status"] == store.INV_PUSHED:
             if saved["total_cents"] != plan.total:
                 return self._changed(saved, famly_id, no)
-            self._advance_journals(plan)  # finish any a stopped run left
+            if self.live:
+                self._advance_journals(plan)  # finish any a stopped run left (never in a dry run)
             return Row(famly_id, no, self.site, ALREADY, plan.total, saved["xero_invoice_id"] or "")
         if saved and saved["status"] in (store.INV_VOIDED,):
             return Row(famly_id, no, self.site, ALREADY, plan.total, saved["xero_invoice_id"] or "", "voided")
@@ -311,7 +316,9 @@ class SiteRun:
                 continue
             body = advance_journal(plan, month, cents)
             if not self._journal(key, "7102", month, cents, body, saved, plan.famly_id):
-                self.new_holds.append(f"Famly invoice {plan.invoice_no}: {HOLD_TEXT['journal_rejected']} ({month})")
+                if not saved or saved["status"] != store.J_HELD:
+                    self.new_holds.append(f"Famly invoice {plan.invoice_no}: {HOLD_TEXT['journal_rejected']} "
+                                          f"({month})")
                 return "journal_rejected"
         return ""
 
@@ -331,6 +338,7 @@ class SiteRun:
                 if exc.status_code != 400:
                     raise
                 self.rejections.append((body["Narration"], exc.validation))
+                store.set_journal(key, self.site, kind, month, cents, store.J_HELD, self.store_path, famly_id)
                 return False
         store.set_journal(key, self.site, kind, month, cents, store.J_POSTED, self.store_path, famly_id,
                           journal["ManualJournalID"])
@@ -369,11 +377,19 @@ class SiteRun:
             if exc.status_code != 400:
                 raise
             self.rejections.append((plan.invoice_no, exc.validation))
-            return self.hold(plan.famly_id, plan.invoice_no, "void_rejected", saved["total_cents"] or 0)
+            return self.hold(plan.famly_id, plan.invoice_no, "void_rejected", saved["total_cents"] or 0)  # stays pushed
         store.set_invoice(plan.famly_id, self.site, store.INV_VOIDED, self.store_path, xero_invoice_id=xero_id,
                           note=None)
         reached = []
         for j in store.invoice_journals(plan.famly_id, self.store_path):
+            if j["status"] == store.J_PENDING:  # a stopped run may have made it: look it up, never guess
+                found = [x for x in self.client.find_journals(f"Famly {plan.invoice_no} advance fees {j['month']}")
+                         if x.get("Status") != "VOIDED"]
+                if not found:
+                    store.set_journal(j["key"], self.site, j["kind"], j["month"], j["amount_cents"], store.J_VOIDED,
+                                      self.store_path, plan.famly_id)
+                    continue
+                j["xero_journal_id"], j["status"] = found[0]["ManualJournalID"], store.J_POSTED
             if j["status"] != store.J_POSTED:
                 continue
             if date.fromisoformat(j["month"] + "-01") > self.today:
@@ -403,30 +419,40 @@ class SiteRun:
             for month in sorted(set(self.dry_7100) | set(store.months_7100(self.site, self.store_path))):
                 if date.fromisoformat(month + "-01") <= self.today:
                     due = store.fees_7100(self.site, month, self.store_path) + self.dry_7100.get(month, 0)
-                    done, _ = store.released_7100(self.site, month, self.store_path)
+                    done = store.released_7100(self.site, month, self.store_path)
                     if due > done:
                         self.journal_rows.append(f"would journal 7100->1000 {month} {(due - done) / 100:.2f}")
             return
         for month in store.months_7100(self.site, self.store_path):
             if date.fromisoformat(month + "-01") > self.today:
                 continue
-            due = store.fees_7100(self.site, month, self.store_path)
-            done, n = store.released_7100(self.site, month, self.store_path)
-            if due == done:
-                continue
-            if due < done:
-                key = f"7100-drop:{self.site}:{month}:{done - due}"
-                if not store.get_journal(key, self.store_path):
-                    store.set_journal(key, self.site, "7100-drop", month, done - due, store.J_FLAGGED,
-                                      self.store_path)
-                    self.flag(f"{month}: 7100 fees released to 1000 exceed what is still invoiced by "
-                              f"{(done - due) / 100:.2f} (an invoice voided after release): adjust by hand")
-                continue
-            cents = due - done
-            key = f"7100:{self.site}:{month}:{n + 1}"
-            saved = store.get_journal(key, self.store_path)
-            if not self._journal(key, "7100", month, cents, release_journal(month, n + 1, cents), saved, None):
-                self.new_holds.append(f"7100 release {month}: Xero rejected the journal")
+            for j in store.journals_7100(self.site, month, (store.J_PENDING, store.J_HELD), self.store_path):
+                # a release a stopped run left pending, or Xero rejected: finish it first (looked up, never doubled)
+                n = int(j["key"].rsplit(":", 1)[1])
+                if not self._journal(j["key"], "7100", month, j["amount_cents"],
+                                     release_journal(month, n, j["amount_cents"]), j, None):
+                    if j["status"] != store.J_HELD:
+                        self.new_holds.append(f"7100 release {month}: Xero rejected the journal")
+                    break
+            else:
+                self._release_more(month)
+
+    def _release_more(self, month: str) -> None:
+        due = store.fees_7100(self.site, month, self.store_path)
+        done = store.released_7100(self.site, month, self.store_path)  # posted releases minus flagged drops
+        if due < done:
+            key = f"7100-drop:{self.site}:{month}:{done - due}"
+            if not store.get_journal(key, self.store_path):
+                store.set_journal(key, self.site, "7100-drop", month, done - due, store.J_FLAGGED, self.store_path)
+                self.flag(f"{month}: 7100 fees released to 1000 exceed what is still invoiced by "
+                          f"{(done - due) / 100:.2f} (an invoice voided after release): adjust by hand")
+            return
+        if due == done:
+            return
+        n = store.count_7100(self.site, month, self.store_path) + 1
+        key = f"7100:{self.site}:{month}:{n}"
+        if not self._journal(key, "7100", month, due - done, release_journal(month, n, due - done), None, None):
+            self.new_holds.append(f"7100 release {month}: Xero rejected the journal")
 
 
 def _note(plan: Plan) -> str:

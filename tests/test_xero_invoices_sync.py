@@ -28,8 +28,9 @@ JAN = ("2027-01-01", "2027-01-31")
 
 
 class GuardTests(unittest.TestCase):
-    def journal(self, lines, status="POSTED"):
-        return {"ManualJournals": [{"Narration": "n", "Status": status, "JournalLines": lines}]}
+    def journal(self, lines, status="POSTED", **extra):
+        return {"ManualJournals": [dict({"Narration": "n", "Status": status, "LineAmountTypes": "NoTax",
+                                         "JournalLines": lines}, **extra)]}
 
     def test_balanced_journal_on_fee_accounts_allowed(self):
         ok = self.journal([{"AccountCode": "7102", "LineAmount": 10.5}, {"AccountCode": "1000", "LineAmount": -10.5}])
@@ -51,6 +52,18 @@ class GuardTests(unittest.TestCase):
              {"ManualJournals": [{"Status": "VOIDED", "Narration": "changed"}]}),
             ("PUT", f"/api.xro/2.0/ManualJournals/{UUID}", {"ManualJournals": [{"Status": "VOIDED"}]}),
             ("DELETE", f"/api.xro/2.0/ManualJournals/{UUID}", {}),
+            ("PUT", "/api.xro/2.0/ManualJournals",
+             self.journal([{"AccountCode": "7100", "LineAmount": 1}, {"AccountCode": "1000", "LineAmount": -1}],
+                          status="DRAFT")),
+            ("PUT", "/api.xro/2.0/ManualJournals",
+             self.journal([{"AccountCode": "7100", "LineAmount": 1}, {"AccountCode": "1000", "LineAmount": -1}],
+                          ManualJournalID=UUID)),
+            ("PUT", "/api.xro/2.0/ManualJournals",
+             self.journal([{"AccountCode": "7100", "LineAmount": 1}, {"AccountCode": "1000", "LineAmount": -1}],
+                          LineAmountTypes="Exclusive")),
+            ("PUT", "/api.xro/2.0/ManualJournals",
+             self.journal([{"AccountCode": "7100", "LineAmount": 1, "TaxType": "OUTPUT2"},
+                           {"AccountCode": "1000", "LineAmount": -1}])),
             ("PUT", "/api.xro/2.0/ManualJournals", {"manualjournals": [{"status": "POSTED", "journallines": [
                 {"accountcode": "7511", "lineamount": 1}, {"accountcode": "1000", "lineamount": -1}]}]}),
         ]
@@ -334,6 +347,101 @@ class AdvanceJournalTests(SyncBase):
         self.assertEqual(len(voided), 1)  # Feb only; Dec and Jan already reached
         self.assertEqual(store.get_invoice("f101", self.path)["status"], store.INV_VOIDED)
         self.assertIn("2026-12, 2027-01", self.posts[-1])
+
+
+class ReviewFixTests(SyncBase):
+    PLAN3 = staticmethod(lambda: inv([line("PLAN", 3000.0, "c1", "2027-01-01", "2027-03-31")]))
+
+    def test_dry_run_never_finishes_missing_journals(self):
+        client = FakeXero()
+        self.run_site(client, [self.PLAN3()])
+        store.set_journal("7102:f101:2027-03", "HDCW", "7102", "2027-03", 103334, store.J_HELD, self.path, "f101")
+        n = len(client.writes)
+        self.run_site(client, [self.PLAN3()], live=False)
+        self.assertEqual(len(client.writes), n)
+
+    def test_duplicate_hold_keeps_pending_and_never_creates(self):
+        client = FakeXero(invoices=[{"InvoiceID": "a", "Reference": "Famly 101"},
+                                    {"InvoiceID": "b", "Reference": "Famly 101"}])
+        store.set_invoice("f101", "HDCW", store.INV_PENDING, self.path, invoice_no="101")
+        for _ in range(2):
+            run = self.run_site(client, [inv([line("PURCHASE", 5.0)])])
+        self.assertEqual(run.rows[0].note, "duplicate_in_xero")
+        self.assertEqual(client.writes, [])
+        self.assertEqual(store.get_invoice("f101", self.path)["status"], store.INV_PENDING)
+        self.assertEqual(len(self.posts), 1)
+
+    def test_pending_row_held_by_bad_data_is_still_looked_up(self):
+        client = FakeXero()
+        client.fail_after = xero.XeroError("timeout")
+        with self.assertRaises(xero.XeroError):
+            self.run_site(client, [inv([line("PURCHASE", 5.0)])])
+        client.fail_after = None
+        self.run_site(client, [inv([line("PURCHASE", 5.0)], amount=9.0)])  # total mismatch now: held
+        self.assertEqual(store.get_invoice("f101", self.path)["status"], store.INV_PENDING)
+        self.run_site(client, [inv([line("PURCHASE", 5.0)])])
+        self.assertEqual(len(client.invoices), 1)
+        run = self.run_site(client, [inv([], status=2, amount=0)])
+        self.assertEqual(run.rows[0].outcome, iv.VOIDED)  # still found and voided
+
+    def test_void_rejected_stays_pushed_and_its_7100_still_released(self):
+        class Paid(FakeXero):
+            def void_invoice(self, invoice_id):
+                raise xero.XeroError("paid", 400, ["Invoice has payments"])
+        client = Paid()
+        self.run_site(client, [inv([line("PLAN", 1000.0, "c1", *JAN)])])
+        self.run_site(client, [inv([], status=2, amount=0)])
+        self.assertEqual(store.get_invoice("f101", self.path)["status"], store.INV_PUSHED)
+        self.run_site(client, [inv([], status=2, amount=0)], today=date(2027, 1, 1))
+        journals = [w[1] for w in client.writes if w[0] == "journal"]
+        self.assertEqual(journals[0]["JournalLines"][0]["LineAmount"], 1000.0)
+        self.assertEqual(sum("refused" in p or "void" in p for p in self.posts), 1)
+
+    def test_rejected_7100_release_retried_once_posted(self):
+        class Flaky(FakeXero):
+            fail = True
+            def create_journal(self, body):
+                if self.fail:
+                    raise xero.XeroError("bad", 400, ["Account 7100 locked"])
+                return super().create_journal(body)
+        client = Flaky()
+        self.run_site(client, [inv([line("PLAN", 1000.0, "c1", *JAN)])], today=date(2027, 1, 1))
+        self.assertEqual([w[0] for w in client.writes], ["invoice"])
+        client.fail = False
+        self.run_site(client, [inv([line("PLAN", 1000.0, "c1", *JAN)])], today=date(2027, 1, 2))
+        self.run_site(client, [inv([line("PLAN", 1000.0, "c1", *JAN)])], today=date(2027, 1, 3))
+        journals = [w[1] for w in client.writes if w[0] == "journal"]
+        self.assertEqual(len(journals), 1)
+        self.assertIn("release 1", journals[0]["Narration"])
+        self.assertEqual(sum("7100 release" in p for p in self.posts), 1)
+
+    def test_additions_after_a_drop_are_still_released(self):
+        client = FakeXero()
+        jan = lambda no, amt, status=1: inv([line("PLAN", amt, "c1", *JAN)] if status == 1 else [], no=no,
+                                            status=status, amount=amt if status == 1 else 0)
+        self.run_site(client, [jan(101, 1000.0), jan(102, 500.0)], today=date(2027, 1, 1))
+        self.run_site(client, [jan(101, 0, 2), jan(102, 500.0)], today=date(2027, 1, 2))  # drop flagged
+        self.run_site(client, [jan(101, 0, 2), jan(102, 500.0), jan(103, 200.0)], today=date(2027, 1, 3))
+        journals = [w[1] for w in client.writes if w[0] == "journal"]
+        self.assertEqual([j["JournalLines"][0]["LineAmount"] for j in journals], [1500.0, 200.0])
+
+    def test_cancel_finds_and_voids_a_pending_future_journal(self):
+        client = FakeXero()
+        self.run_site(client, [self.PLAN3()])
+        store.set_journal("7102:f101:2027-03", "HDCW", "7102", "2027-03", 103334, store.J_PENDING, self.path,
+                          "f101")
+        self.run_site(client, [inv([], status=2, amount=0)])
+        self.assertEqual(len([w for w in client.writes if w[0] == "void_journal"]), 3)
+
+    def test_rejected_7102_journal_posted_to_slack_once(self):
+        class NoJournals(FakeXero):
+            def create_journal(self, body):
+                raise xero.XeroError("bad", 400, ["Account 7102 archived"])
+        client = NoJournals()
+        for _ in range(3):
+            self.run_site(client, [self.PLAN3()])
+        self.assertEqual(sum("advance-fee journals" in p for p in self.posts), 1)
+        self.assertEqual([w[0] for w in client.writes], ["invoice"])
 
 
 class CancelTests(SyncBase):

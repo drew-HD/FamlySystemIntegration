@@ -88,7 +88,7 @@ WRITE_METHODS = ("POST", "PUT")
 NEVER_ON_INVOICE = ("Payments", "Prepayments", "Overpayments", "CreditNotes")
 _UUID = r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
 WRITE_PATH = re.compile(rf"/api\.xro/2\.0/(Invoices|Contacts|ManualJournals)(/{_UUID})?")
-# Manual journals (Drew 2026-12-10, advance fees): only moves between these accounts; created by PUT (POSTED),
+# Manual journals (Drew 2026-12-10, advance fees): only moves between these accounts, no tax; created by PUT (POSTED),
 # changed only to VOIDED by POST /ManualJournals/<id>.
 JOURNAL_ACCOUNTS = frozenset({"1000", "7100", "7102"})
 JOURNAL_VOID_KEYS = frozenset({"ManualJournalID", "Status"})
@@ -139,13 +139,17 @@ def _check_journals(method: str, path: str, with_id: bool, items: list[dict]) ->
     if method != "PUT":
         raise XeroWriteRefused(f"{method} {path} refused: journals are created with PUT only")
     for journal in items:
-        if journal.get("Status") not in ("POSTED", "DRAFT"):
-            raise XeroWriteRefused(f"{method} {path} refused: a new journal is POSTED or DRAFT")
+        if journal.get("Status") != "POSTED" or "ManualJournalID" in journal:
+            raise XeroWriteRefused(f"{method} {path} refused: a new journal is POSTED, with no id")
+        if journal.get("LineAmountTypes") != "NoTax":
+            raise XeroWriteRefused(f"{method} {path} refused: journals are NoTax")
         lines = journal.get("JournalLines")
         if not isinstance(lines, list) or len(lines) < 2 or not all(isinstance(x, dict) for x in lines):
             raise XeroWriteRefused(f"{method} {path} refused: a journal needs at least two lines")
         total = 0
         for line in lines:
+            if line.get("TaxType") not in (None, "NONE"):
+                raise XeroWriteRefused(f"{method} {path} refused: journal lines carry no tax")
             if str(line.get("AccountCode") or "") not in JOURNAL_ACCOUNTS:
                 raise XeroWriteRefused(f"{method} {path} refused: journal lines only on 1000 / 7100 / 7102")
             amount = line.get("LineAmount")
@@ -158,7 +162,7 @@ def _check_journals(method: str, path: str, with_id: bool, items: list[dict]) ->
 
 _CANON = {k.lower(): k for k in ("Invoices", "Contacts", "Type", "SentToContact", "EmailAddress", "ContactPersons",
                                   "IncludeInEmails", "ManualJournals", "ManualJournalID", "JournalLines",
-                                  "AccountCode", "LineAmount", "Status", *NEVER_ON_INVOICE)}
+                                  "AccountCode", "LineAmount", "Status", "LineAmountTypes", "TaxType", *NEVER_ON_INVOICE)}
 
 
 def _canon(value: Any) -> Any:

@@ -190,7 +190,7 @@ def contact_for(bill_payer_id: str, path: Path | None = None) -> str:
 
 # ---- invoices and journals (step 3): ids, numbers and amounts in pence only ----
 INV_PENDING, INV_PUSHED, INV_VOIDED, INV_SKIPPED, INV_HELD = "pending", "pushed", "voided", "skipped", "held"
-J_PENDING, J_POSTED, J_VOIDED, J_FLAGGED = "pending", "posted", "voided", "flagged"
+J_PENDING, J_POSTED, J_VOIDED, J_FLAGGED, J_HELD = "pending", "posted", "voided", "flagged", "held"
 
 
 def get_invoice(famly_invoice_id: str, path: Path | None = None) -> dict | None:
@@ -249,13 +249,28 @@ def fees_7100(site: str, month: str, path: Path | None = None) -> int:
                             "AND status = ?", (site, month, INV_PUSHED)).fetchone()[0]
 
 
-def released_7100(site: str, month: str, path: Path | None = None) -> tuple[int, int]:
-    """(pence already released from 7100 for `month` by posted journals, number of release journals so far)."""
+def released_7100(site: str, month: str, path: Path | None = None) -> int:
+    """Pence of `month`'s 7100 fees moved to 1000 by POSTED release journals, minus drops flagged for the
+    accountant (an invoice voided after its release), so later additions are still released."""
     with connect(path) as conn:
-        row = conn.execute("SELECT COALESCE(SUM(amount_cents), 0), COUNT(*) FROM journals WHERE site = ? AND "
-                           "kind = '7100' AND month = ? AND status IN (?, ?)",
-                           (site, month, J_POSTED, J_PENDING)).fetchone()
-    return row[0], row[1]
+        posted = conn.execute("SELECT COALESCE(SUM(amount_cents), 0) FROM journals WHERE site = ? AND kind = '7100' "
+                              "AND month = ? AND status = ?", (site, month, J_POSTED)).fetchone()[0]
+        dropped = conn.execute("SELECT COALESCE(SUM(amount_cents), 0) FROM journals WHERE site = ? AND "
+                               "kind = '7100-drop' AND month = ?", (site, month)).fetchone()[0]
+    return posted - dropped
+
+
+def count_7100(site: str, month: str, path: Path | None = None) -> int:
+    with connect(path) as conn:
+        return conn.execute("SELECT COUNT(*) FROM journals WHERE site = ? AND kind = '7100' AND month = ?",
+                            (site, month)).fetchone()[0]
+
+
+def journals_7100(site: str, month: str, statuses: tuple, path: Path | None = None) -> list[dict]:
+    marks = ", ".join("?" for _ in statuses)
+    with connect(path) as conn:
+        return [dict(r) for r in conn.execute(f"SELECT * FROM journals WHERE site = ? AND kind = '7100' AND month = ? "
+                                              f"AND status IN ({marks}) ORDER BY key", (site, month, *statuses))]
 
 
 def months_7100(site: str, path: Path | None = None) -> list[str]:
