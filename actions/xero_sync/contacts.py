@@ -336,10 +336,10 @@ rejections: list[tuple] = []  # the last run_site's Xero rejections, for the CLI
 
 def run_site(site: str, suffix: str, payers: list[BillPayer], urns_by_child: dict, client, live: bool,
              post: Callable[[str], None], limit: int | None = None, store_path: Path | None = None) -> list[Row]:
+    rejections.clear()  # first, so a failed load never shows the previous site's rejections
     sync = SiteSync(site, suffix, client, live, post, store_path)
     sync.load()
     sync.reserve(payers)
-    rejections.clear()
     rows = []
     primary_of = duplicates(payers, store_path)  # grouped over ALL payers, so --limit never splits a pair
     chosen = list(payers[:limit] if limit else payers)
