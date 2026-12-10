@@ -47,7 +47,7 @@ LINKED_OUTCOMES = {LINKED_OK, NAME_UPDATED, LINKED_EXISTING, CREATED}
 # hold notes
 AMBIGUOUS, EMAIL_MISMATCH = "ambiguous", "email_mismatch"
 ALREADY_CODED, XERO_REJECTED = "contact_has_bp_code", "xero_rejected"
-PRIMARY_HELD = "duplicate_primary_held"
+PRIMARY_HELD, SHARE_BROKEN = "duplicate_primary_held", "shared_payer_no_longer_duplicate"
 CODE_CONTACT_MISSING = "code_contact_missing"
 HOLD_TEXT = {
     AMBIGUOUS: "more than one Xero contact matches (by email, URN or name)",
@@ -55,6 +55,7 @@ HOLD_TEXT = {
     ALREADY_CODED: "the matching Xero contact is already linked to another bill payer",
     XERO_REJECTED: "Xero rejected the contact write (e.g. a duplicate name)",
     PRIMARY_HELD: "it duplicates another bill payer (same name and email) that is held",
+    SHARE_BROKEN: "it shares another bill payer's Xero contact but no longer has the same name and email",
     CODE_CONTACT_MISSING: "it was linked, but no Xero contact has its code any more",
 }
 
@@ -311,19 +312,28 @@ def run_site(site: str, suffix: str, payers: list[BillPayer], urns_by_child: dic
     sync = SiteSync(site, suffix, client, live, post, store_path)
     sync.load()
     rows = []
-    chosen = payers[:limit] if limit else payers
-    primary_of = duplicates(chosen, store_path)
+    primary_of = duplicates(payers, store_path)  # grouped over ALL payers, so --limit never splits a pair
+    chosen = list(payers[:limit] if limit else payers)
+    chosen_ids = {p.id for p in chosen}
+    by_id = {p.id: p for p in payers}
+    for dup_id in [i for i in chosen_ids if i in primary_of]:
+        if primary_of[dup_id] not in chosen_ids:  # run the primary too
+            chosen.append(by_id[primary_of[dup_id]])
+            chosen_ids.add(primary_of[dup_id])
     done: dict[str, Row] = {}
-    by_id = {p.id: p for p in chosen}
     try:
         for payer in chosen:  # primaries (and everyone else) first, duplicates after their primary
             if payer.id in primary_of:
                 continue
+            if store.shared_primary(payer.id, store_path):  # shared once, pair broken: never matched on its own
+                rows.append(sync.hold(payer, SHARE_BROKEN))
+                continue
             urns = {str(urns_by_child.get(c) or "").strip().upper() for c in payer.child_ids} - {""}
             done[payer.id] = row = sync.one(payer, urns)
             rows.append(row)
-        for dup_id, primary_id in primary_of.items():
-            rows.append(sync.duplicate(by_id[dup_id], by_id[primary_id], done[primary_id]))
+        for payer in chosen:
+            if payer.id in primary_of:
+                rows.append(sync.duplicate(payer, by_id[primary_of[payer.id]], done[primary_of[payer.id]]))
     finally:  # holds already stored must reach Slack even if a later payer stops the run
         if sync.new_holds:
             post(summary_text(site, sync.new_holds))
@@ -346,11 +356,10 @@ def duplicates(payers: list[BillPayer], store_path: Path | None = None) -> dict[
         if len(group) < 2:
             continue
         coded = [p for p in group if (store.get(p.id, store_path) or {}).get("code")]
+        shared = {p.id for p in group if store.shared_primary(p.id, store_path)}
         recorded = {store.shared_primary(p.id, store_path) for p in group} - {""}
-        ids = {p.id for p in group}
-        primary = next((p for p in group if p.id in recorded), None) or (coded[0] if coded else group[0])
-        if primary.id not in ids:
-            continue
+        primary = (next((p for p in group if p.id in recorded), None) or (coded[0] if coded else None)
+                   or next((p for p in group if p.id not in shared), group[0]))
         for p in group:
             if p is not primary and p not in coded:
                 out[p.id] = primary.id

@@ -281,6 +281,42 @@ class SyncTests(Tmp):
         self.assertEqual(len(client.saves), 1)
         self.assertEqual(self.posts, [])
 
+    def test_limit_never_splits_a_duplicate_pair(self):
+        store.allocate("bp1", "HDCW", "CW", self.path)  # bp1 is the primary (it has the code), listed last
+        client = FakeXero([contact("x", "", "BP0001CW", name="Pat Parent")])
+        dupes = [payer("bp0", "other@x.com", ("c0",), name="Other"), payer("bp2", kids=("c2",)), payer("bp1")]
+        rows = cs.run_site("HDCW", "CW", dupes, {}, client, True, [].append, limit=2, store_path=self.path)
+        self.assertEqual({r.bill_payer_id: r.outcome for r in rows},
+                         {"bp0": cs.CREATED, "bp1": cs.LINKED_OK, "bp2": cs.SHARED})
+        self.assertIsNone(store.get("bp2", self.path))  # never a code of its own
+        self.assertEqual(len(client.saves), 1)  # only bp0's new contact
+
+    def test_shared_payer_whose_pair_broke_is_held_not_matched(self):
+        client = FakeXero()
+        self.run_site(client, [payer("bp1"), payer("bp2", kids=("c2",))])
+        rows = self.run_site(client, [payer("bp1"), payer("bp2", "changed@x.com", ("c2",))])
+        self.assertEqual({r.bill_payer_id: (r.outcome, r.note) for r in rows},
+                         {"bp1": (cs.LINKED_OK, ""), "bp2": (cs.HELD, cs.SHARE_BROKEN)})
+        self.assertEqual(len(client.saves), 1)
+
+    def test_held_duplicate_row_cleared_once_shared(self):
+        bad = FakeXero([contact("x", "parent@example.com"), contact("z", "parent@example.com")])
+        self.run_site(bad, [payer("bp1"), payer("bp2", kids=("c2",))])
+        self.assertEqual(store.get("bp2", self.path)["status"], store.HELD)
+        good = FakeXero([contact("x", "parent@example.com")])
+        rows = self.run_site(good, [payer("bp1"), payer("bp2", kids=("c2",))])
+        self.assertEqual([r.outcome for r in rows], [cs.LINKED_EXISTING, cs.SHARED])
+        self.assertEqual(store.get("bp2", self.path)["status"], store.SHARED)
+        self.assertEqual(store.code_for("bp2", self.path), "BP0001CW")
+
+    def test_duplicate_with_its_own_code_keeps_it(self):
+        store.allocate("bp1", "HDCW", "CW", self.path)
+        store.allocate("bp2", "HDCW", "CW", self.path)
+        client = FakeXero([contact("x", "", "BP0001CW", name="Pat Parent"), contact("y", "", "BP0002CW", name="Pat Parent")])
+        rows = self.run_site(client, [payer("bp1"), payer("bp2", kids=("c2",))])
+        self.assertEqual([r.outcome for r in rows], [cs.LINKED_OK, cs.LINKED_OK])
+        self.assertEqual(store.shared_primary("bp2", self.path), "")
+
     def test_duplicate_payers_dry_run_and_create(self):
         dupes = [payer("bp1"), payer("bp2", kids=("c2",))]
         rows = self.run_site(FakeXero(), dupes, live=False)

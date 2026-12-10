@@ -19,7 +19,7 @@ from pathlib import Path
 DEFAULT_STORE_PATH = Path(__file__).resolve().parents[2] / "var" / "xero_sync.sqlite3"
 MAX_NUMBER = 9999
 
-PENDING, LINKED, HELD = "pending", "linked", "held"
+PENDING, LINKED, HELD, SHARED = "pending", "linked", "held", "shared"
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS bill_payer_codes (
@@ -129,7 +129,10 @@ def mark_held(bill_payer_id: str, site: str, note: str, path: Path | None = None
 
 
 def set_shared(bill_payer_id: str, primary_bill_payer_id: str, site: str, path: Path | None = None) -> None:
+    """Record the share; a codeless row of its own (an earlier hold) is marked shared so its status is not stale."""
     with connect(path) as conn:
+        conn.execute("UPDATE bill_payer_codes SET status = ?, note = NULL, updated_at = ? "
+                     "WHERE bill_payer_id = ? AND code IS NULL", (SHARED, _now(), bill_payer_id))
         conn.execute("INSERT INTO shared_codes (bill_payer_id, primary_bill_payer_id, site, updated_at) "
                      "VALUES (?, ?, ?, ?) ON CONFLICT(bill_payer_id) DO UPDATE SET "
                      "primary_bill_payer_id = excluded.primary_bill_payer_id, updated_at = excluded.updated_at",
