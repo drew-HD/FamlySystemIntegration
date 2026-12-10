@@ -330,6 +330,12 @@ def ask_decision(famly_invoice_id: str, site: str, invoice_no: str, fingerprint:
             raise
 
 
+def drop_question(famly_invoice_id: str, path: Path | None = None) -> None:
+    """Forget an open question whose Slack post failed (only while unanswered), so the next run asks again."""
+    with connect(path) as conn:
+        conn.execute("DELETE FROM invoice_decisions WHERE famly_invoice_id = ? AND decision IS NULL", (famly_invoice_id,))
+
+
 D_OK, D_HANDLED, D_STALE, D_UNKNOWN = "ok", "handled", "stale", "unknown"
 
 

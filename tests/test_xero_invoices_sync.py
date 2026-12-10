@@ -621,7 +621,7 @@ class DecisionFlowTests(SyncBase):
 
     def run_ask(self, client, invoices, live=True):
         return iv.run_site("HDCW", invoices, URNS, client, live, self.posts.append, today=date(2026, 12, 10),
-                           store_path=self.path, ask=lambda text, value: self.asked.append((text, value)))
+                           store_path=self.path, ask=lambda text, value: self.asked.append((text, value)) or "ts")
 
     def click(self, action, value):
         from actions.xero_sync import decision
@@ -681,3 +681,33 @@ class DecisionFlowTests(SyncBase):
         self.run_ask(FakeXero(), [inv(self.LINES)], live=False)
         self.assertEqual(self.asked, [])
         self.assertIsNone(store.decision_for("f101", iv.fingerprint(inv(self.LINES)), self.path))
+
+    def test_failed_post_asked_again(self):
+        client = FakeXero()
+        iv.run_site("HDCW", [inv(self.LINES)], URNS, client, True, self.posts.append, today=date(2026, 12, 10),
+                    store_path=self.path, ask=lambda text, value: None)
+        self.run_ask(client, [inv(self.LINES)])
+        self.assertEqual(len(self.asked), 1)
+
+    def test_decision_ending_negative_asked_again(self):
+        from integrations import slack
+        client = FakeXero()
+        self.run_ask(client, [inv(self.LINES)])
+        self.click(slack.ACTION_XERO_ADHOC, self.asked[0][1])  # 150 - 300 < 0
+        run = self.run_ask(client, [inv(self.LINES)])
+        self.assertEqual(run.rows[0].note, "negative_line")
+        self.assertEqual(len(self.asked), 2)
+
+    def test_bad_click_values(self):
+        from integrations import slack
+        for value in ("", None, "nocolon"):
+            with self.subTest(value=value):
+                self.assertIn("Unknown", self.click(slack.ACTION_XERO_FEES, value))
+
+    def test_pushed_invoice_later_skipped_is_flagged_not_silent(self):
+        client = FakeXero()
+        self.run_ask(client, [inv([line("PURCHASE", 5.0)])])
+        changed = inv([line("PURCHASE", 5.0), line("CUSTOM", -5.0, None, title="Bright Horizons")])
+        run = self.run_ask(client, [changed])
+        self.assertEqual(run.rows[0].note, "changed_after_push")
+        self.assertTrue(any("changed in Famly" in p for p in self.posts))

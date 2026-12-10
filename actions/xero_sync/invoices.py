@@ -69,7 +69,7 @@ HOLD_TEXT = {
     "changed_after_push": "it changed in Famly after it was pushed to Xero (not updated; check it)",
     "void_rejected": "it was cancelled in Famly but Xero refused to void it (paid?)",
     "journal_rejected": "Xero rejected one of its advance-fee journals",
-    "adjustment_decision": "an adjustment line needs your decision (buttons posted)",
+    "adjustment_decision": "an adjustment line needs your decision in Slack",
     "adjustment_no_target": "an adjustment line has no plan or ad hoc line to apply to",
     "decision_impossible": "the Slack decision does not fit its lines (asked again)",
     "negative_line": "an adjustment takes a fee or ad hoc line below zero",
@@ -137,13 +137,13 @@ def even_months(cents: int, months: list[str]) -> dict[str, int]:
 
 
 def fingerprint(inv: dict) -> str:
-    """What a Slack decision was made on: the invoice total and every line (type, amount, title, child). A change in
+    """What a Slack decision was made on: the total, the note and every line (type, amount, title, child, dates). A change in
     Famly makes an old decision stale (asked again)."""
     import hashlib
     import json
-    lines = sorted((str(ln.get("type")), str(ln.get("amount")), str(ln.get("title")), str(ln.get("childId")))
-                   for ln in inv.get("lines") or [] if isinstance(ln, dict))
-    return hashlib.sha256(json.dumps([str(inv.get("amount")), lines]).encode()).hexdigest()[:16]
+    lines = sorted((str(ln.get("type")), str(ln.get("amount")), str(ln.get("title")), str(ln.get("childId")),
+                    str(ln.get("from")), str(ln.get("to"))) for ln in inv.get("lines") or [] if isinstance(ln, dict))
+    return hashlib.sha256(json.dumps([str(inv.get("amount")), str(inv.get("note")), lines]).encode()).hexdigest()[:16]
 
 
 @dataclass
@@ -364,8 +364,8 @@ class SiteRun:
         if not self.live or self.ask is None:
             return
         nonce = store.ask_decision(famly_id, self.site, no, fp, self.store_path, reset=retry)
-        if nonce:
-            self.ask(decision_text(self.site, inv, retry), f"{famly_id}:{nonce}")
+        if nonce and not self.ask(decision_text(self.site, inv, retry), f"{famly_id}:{nonce}"):
+            store.drop_question(famly_id, self.store_path)  # the post failed: ask again next run
 
     # -- one Famly invoice --
     def one(self, inv: dict, urns: dict) -> Row:
@@ -378,12 +378,15 @@ class SiteRun:
         except Hold as h:
             if saved and saved["status"] == store.INV_PUSHED:  # already in Xero: never re-held, only flagged
                 return self._changed(saved, famly_id, no)
-            if h.note in ("adjustment_decision", "decision_impossible") and famly_id:
-                self._ask(inv, famly_id, no, fp, retry=h.note == "decision_impossible")
+            retry = decision is not None and h.note in ("decision_impossible", "negative_line", "adjustment_no_target")
+            if famly_id and (h.note == "adjustment_decision" or retry):
+                self._ask(inv, famly_id, no, fp, retry=retry)
             return self.hold(famly_id, no, h.note)
         if plan.cancelled:
             return self._cancelled(plan, saved)
         if plan.skip:
+            if saved and saved["status"] == store.INV_PUSHED:  # in Xero already: a skip now is a change, flagged
+                return self._changed(saved, famly_id, no)
             if self.live and not saved:
                 store.set_invoice(famly_id, self.site, store.INV_SKIPPED, self.store_path, invoice_no=no,
                                   note=plan.skip)
