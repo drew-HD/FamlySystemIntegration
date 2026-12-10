@@ -1,0 +1,34 @@
+query PurchasesOverviewList($institutionSetIds: [InstitutionSetId!], $approved: Boolean, $rejected: Boolean, $count: Int, $after: PurchaseCursor, $ordering: PurchaseOrdering) {
+  finance {
+    purchases {
+      filter(institutionSetIds: $institutionSetIds, approved: $approved, rejected: $rejected, count: $count, after: $after, ordering: $ordering) {
+        purchases {
+          id
+          createdAt
+          approvedAt
+          approvedBy { name { fullName } }
+          rejectedAt
+          rejectedBy { name { fullName } }
+          rejectionMessage
+          total
+          note
+          child { id name { fullName } group { title } }
+          sessionBookings {
+            ... on SessionPurchase {
+              purchaseDate
+              sessionTime { from to }
+              sessionAvailability { session { title } }
+            }
+          }
+          productBookings {
+            ... on ProductPurchase {
+              purchaseDate
+              productAvailability { product { title } }
+            }
+          }
+        }
+        cursor
+      }
+    }
+  }
+}
