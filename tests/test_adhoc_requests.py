@@ -195,6 +195,8 @@ class AdhocRequestsTest(unittest.TestCase):
     def test_note_keeps_dates_and_escapes(self):
         self.assertEqual(runner._note("on 2026-12-11 & <b>"), "on 2026-12-11 &amp; &lt;b&gt;")
         self.assertIn("[number removed]", runner._note("ring +44 7700 900123"))
+        for number in ("07700-900123", "07700.900123", "(020) 7946 0958"):
+            self.assertNotIn("900123" if "0770" in number else "7946", runner._note(f"call {number}"))
 
 
 if __name__ == "__main__":

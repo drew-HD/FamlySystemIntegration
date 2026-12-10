@@ -30,7 +30,7 @@ logger = logging.getLogger(__name__)
 LONDON = ZoneInfo("Europe/London")
 LOCK_PATH = Path(__file__).resolve().parents[2] / "var" / "adhoc_requests.lock"
 FAMLY_CHILD_URL = "https://app.famly.co/#/account/childProfile/{child_id}/activity"
-_PHONE = re.compile(r"\+?\d(?: ?\d){9,}")   # 10+ digits, spaces allowed (not dates)
+_PHONE = re.compile(r"\+?\(?\d(?:[ \-.()]{0,2}\d){9,}")   # 10+ digits with separators (a date has 8)
 
 
 def enabled() -> bool:
