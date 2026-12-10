@@ -74,6 +74,11 @@ class MatchTests(unittest.TestCase):
         self.assertEqual(self.v([contact("a", "parent@example.com", status="ARCHIVED"),
                                  contact("b", "parent@example.com")]), ("link", "b"))
 
+    def test_archived_contacts_are_never_candidates(self):
+        live = contact("n", "", "", name="Pat Parent")
+        self.assertEqual(self.v([contact("a", "parent@example.com", status="ARCHIVED"), live]), ("link", "n"))
+        self.assertEqual(self.v([contact("a", "parent@example.com", status="ARCHIVED")]), "create")
+
     def test_urn_only_with_another_email_creates(self):
         self.assertEqual(self.v([contact("x", "someone@else.com", "HD0001CW")]), "create")
         self.assertEqual(self.v([contact("x", "", "HD0001CW")]), ("link", "x"))
@@ -276,11 +281,11 @@ class SyncTests(Tmp):
     def test_rejected_link_retried_once_with_name_code_and_no_email(self):
         class PickyXero(FakeXero):
             def save_contact(self, body, contact_id=None):
-                if "ContactPersons" in body or "ContactStatus" in body:
+                if "ContactPersons" in body:
                     self.saves.append((contact_id, dict(body)))
                     raise xero.XeroError("rejected", 400, ["Contact person invalid"])
                 return super().save_contact(body, contact_id)
-        c = contact("x", "parent@example.com", status="ARCHIVED", persons=[{"FirstName": "A", "EmailAddress": "a@x.com"}])
+        c = contact("x", "parent@example.com", persons=[{"FirstName": "A", "EmailAddress": "a@x.com"}])
         client = PickyXero([c])
         rows = self.run_site(client, [payer()])
         self.assertEqual(rows[0].outcome, cs.LINKED_EXISTING)
@@ -379,8 +384,8 @@ class SyncTests(Tmp):
         rows = self.run_site(FakeXero([contact("x", "rec@x.com")]), [a, b], urns={})
         self.assertEqual([r.outcome for r in rows], [cs.LINKED_EXISTING, cs.HELD])
 
-    def test_link_clears_person_emails_unarchives_and_overwrites_account(self):
-        c = contact("x", "parent@example.com", "HD0042CW / TBC", status="ARCHIVED",
+    def test_link_clears_person_emails_and_overwrites_account(self):
+        c = contact("x", "parent@example.com", "HD0042CW / TBC",
                     persons=[{"FirstName": "Pat", "LastName": "P", "EmailAddress": "pat@x.com", "IncludeInEmails": True}])
         client = FakeXero([c])
         rows = self.run_site(client, [payer()])
@@ -388,7 +393,7 @@ class SyncTests(Tmp):
         body = client.saves[0][1]
         self.assertEqual(body["AccountNumber"], "BP0001CW")
         self.assertEqual(body["EmailAddress"], "")
-        self.assertEqual(body["ContactStatus"], "ACTIVE")
+        self.assertNotIn("ContactStatus", body)
         self.assertEqual(body["ContactPersons"], [{"FirstName": "Pat", "LastName": "P", "EmailAddress": "",
                                                    "IncludeInEmails": False}])
         self.assertEqual(self.posts, [])
