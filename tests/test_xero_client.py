@@ -219,3 +219,16 @@ class ContactEmailGuardTests(unittest.TestCase):
 
     def test_clearing_the_email_allowed(self):
         self.assertEqual(xero.check_write("POST", self.PATH + ID, {"Name": "x", "EmailAddress": ""}), "Contacts")
+
+
+class ContactCallsTests(Base):
+    def test_list_contacts_pages_until_short_page(self):
+        full = {"Contacts": [{"ContactID": str(i)} for i in range(100)]}
+        s = FakeSession(gets=[Resp(200, CITY), Resp(200, full), Resp(200, {"Contacts": [{"ContactID": "x"}]})])
+        self.assertEqual(len(self.client(s).list_contacts()), 101)
+
+    def test_save_contact_goes_through_the_guard(self):
+        s = FakeSession(gets=[Resp(200, CITY)])
+        with self.assertRaises(xero.XeroWriteRefused):
+            self.client(s).save_contact({"Name": "x", "EmailAddress": "a@b.c"})
+        self.assertEqual([c[0] for c in s.calls], ["POST", "GET"])  # token + connections only, no write
