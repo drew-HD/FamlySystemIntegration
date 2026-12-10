@@ -86,8 +86,8 @@ class GraphQLClient:
 
         if response.status_code != 200:
             raise GraphQLHTTPError(
-                f"GraphQL request '{operation_name}' failed with HTTP "
-                f"{response.status_code}: {response.text[:2000]}",
+                # never the body in the message: it can hold names, emails and phones (it stays on .body)
+                f"GraphQL request '{operation_name}' failed with HTTP {response.status_code}",
                 status_code=response.status_code,
                 body=response.text,
             )
@@ -96,8 +96,7 @@ class GraphQLClient:
             body = response.json()
         except ValueError as exc:
             raise GraphQLHTTPError(
-                f"GraphQL request '{operation_name}' returned a non-JSON body: "
-                f"{response.text[:2000]}",
+                f"GraphQL request '{operation_name}' returned a non-JSON body (HTTP {response.status_code})",
                 status_code=response.status_code,
                 body=response.text,
             ) from exc
