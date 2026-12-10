@@ -89,10 +89,44 @@ class MatchTests(unittest.TestCase):
         self.assertEqual(self.v([contact("x", "parent@example.com", persons=[{"EmailAddress": "a@b.c"}])]),
                          "hold:contact_person_email")
 
+    def test_payer_without_any_email_takes_the_xero_contacts(self):
+        p = payer(email="")
+        self.assertEqual(cs.match(p, {"HD0001CW"}, [contact("x", "theirs@x.com", "HD0001CW")])[0], "link")
+        # a name alone could be another family: held
+        self.assertEqual(cs.match(p, set(), [contact("x", "theirs@x.com", "", name="Pat Parent")])[0],
+                         "hold:email_mismatch")
+        self.assertEqual(cs.match(p, set(), [contact("x", "", "", name="Pat Parent")])[0], "link")
+
     def test_payer_without_email(self):
         p = payer(email="")
         self.assertEqual(cs.match(p, {"HD0001CW"}, [contact("x", "", "HD0001CW")])[0], "link")
         self.assertEqual(cs.match(p, set(), [contact("x", "a@b.c", "HD0001CW", name="Other")])[0], "create")
+
+
+class FakeGql:
+    def __init__(self, nodes):
+        self.nodes = nodes
+
+    def execute(self, query_path, variables, operation_name):
+        return {"data": {"billPayers": {"listBySiteIds": {"result": self.nodes, "next": None}}}}
+
+
+class ReadBillPayersTests(unittest.TestCase):
+    def node(self, pid, email, recipients, name="Pat Parent"):
+        return {"billPayerId": pid, "name": name, "email": email, "deletedAt": None,
+                "children": [{"childId": "c"}], "invoiceRecipients": recipients}
+
+    def test_missing_email_falls_back_to_the_recipients(self):
+        one = [{"name": "Pat Parent", "email": "One@X.com"}, {"name": "Sam Other", "email": "one@x.com"}]
+        two = [{"name": "Sam Other", "email": "sam@x.com"}, {"name": " pat  parent ", "email": "Pat@X.com"}]
+        nomatch = [{"name": "Sam Other", "email": "sam@x.com"}, {"name": "Lee Other", "email": "lee@x.com"}]
+        got = cs.read_bill_payers(FakeGql([self.node("own", "Me@X.com", two), self.node("one", None, one),
+                                           self.node("named", "", two), self.node("nomatch", "", nomatch),
+                                           self.node("zero", "", [{"name": "Pat Parent", "email": None}])]),
+                                  "site")
+        self.assertEqual([(p.id, p.email, p.email_source) for p in got],
+                         [("own", "me@x.com", "famly"), ("one", "one@x.com", "recipient"),
+                          ("named", "pat@x.com", "recipient"), ("nomatch", "", "none"), ("zero", "", "none")])
 
 
 UUID = "0b6b7705-4ea6-4dd3-b11a-38ecaf50f4ee"  # the real guard wants a uuid path
@@ -208,6 +242,23 @@ class SyncTests(Tmp):
         rows = self.run_site(FakeXero([contact("x", "parent@example.com", "HD0001CW")]),
                              [payer("bp1"), payer("bp2")], live=False)
         self.assertEqual([r.outcome for r in rows], [cs.WOULD_LINK, cs.HELD])
+
+    def test_missing_famly_email_noted_in_the_csv_row(self):
+        p = payer(email="")
+        p.email_source = "none"
+        self.assertEqual(self.run_site(FakeXero(), [p])[0].note, "famly_payer_email_missing")  # live create
+        held = payer("bp9", "", ("c9",))
+        held.email_source = "recipient"
+        held.email = "rec@x.com"
+        rows = self.run_site(FakeXero([contact("x", "other@x.com", "HD0009CW")]), [held], urns={"c9": "HD0009CW"})
+        self.assertEqual(rows[0].note, "email_mismatch;famly_payer_email_missing_used_recipient")
+
+    def test_two_payers_sharing_a_recipient_email_second_held(self):
+        a, b = payer("bp1", "rec@x.com", ("c1",)), payer("bp2", "rec@x.com", ("c2",))
+        for p in (a, b):
+            p.email_source = "recipient"
+        rows = self.run_site(FakeXero([contact("x", "rec@x.com")]), [a, b], urns={})
+        self.assertEqual([r.outcome for r in rows], [cs.LINKED_EXISTING, cs.HELD])
 
     def test_holds_go_to_slack_as_one_summary(self):
         client = FakeXero([contact(f"x{i}", f"p{i}@x.com", "HD0042CW") for i in range(35)])

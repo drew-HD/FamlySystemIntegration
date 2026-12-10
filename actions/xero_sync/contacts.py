@@ -73,9 +73,23 @@ class BillPayer:
     name: str
     email: str
     child_ids: list = field(default_factory=list)
+    email_source: str = "famly"  # famly | recipient (Famly payer has none: its invoice recipient's) | none
+
+
+def recipient_email(payer_name: str, recipients: list) -> str:
+    """Drew 2026-12-10: a payer with no email uses its invoice recipients' email: the only one, or, when they
+    differ, the one whose name matches the payer's (case and spacing ignored). Else ""."""
+    rows = [(_name(r.get("name")), str(r.get("email") or "").strip().lower())
+            for r in recipients or [] if isinstance(r, dict)]
+    emails = {e for _, e in rows if e}
+    if len(emails) == 1:
+        return emails.pop()
+    named = {e for n, e in rows if e and n and n == _name(payer_name)}
+    return named.pop() if len(named) == 1 else ""
 
 
 def read_bill_payers(gql, site_id: str) -> list[BillPayer]:
+    """Live payers with a child; a payer with no email takes `recipient_email` (Famly is never written)."""
     out, cursor = [], None
     while True:
         body = gql.execute(query_path=BILL_PAYERS_QUERY, variables={"siteIds": [site_id], "next": cursor},
@@ -85,9 +99,14 @@ def read_bill_payers(gql, site_id: str) -> list[BillPayer]:
             if not isinstance(n, dict) or n.get("deletedAt") or not n.get("billPayerId"):
                 continue
             kids = [c.get("childId") for c in n.get("children") or [] if isinstance(c, dict) and c.get("childId")]
-            if kids:  # a payer with no child bills nobody: skipped
-                out.append(BillPayer(n["billPayerId"], str(n.get("name") or "").strip(),
-                                     str(n.get("email") or "").strip().lower(), kids))
+            if not kids:  # a payer with no child bills nobody: skipped
+                continue
+            name = str(n.get("name") or "").strip()
+            email, source = str(n.get("email") or "").strip().lower(), "famly"
+            if not email:
+                email = recipient_email(name, n.get("invoiceRecipients"))
+                source = "recipient" if email else "none"
+            out.append(BillPayer(n["billPayerId"], name, email, kids, source))
         cursor = listing.get("next")
         if not cursor:
             return out
@@ -133,13 +152,22 @@ def match(payer: BillPayer, urns: set, contacts: list[dict]) -> tuple[str, dict 
         return f"hold:{URN_MISMATCH}", None
     if account and not URN_SHAPE.match(account) and not CODE_RE.match(account):
         return f"hold:{ACCOUNT_IN_USE}", None  # an old reference we would overwrite
-    if not by_email and _email(c):
-        return f"hold:{EMAIL_MISMATCH}", None  # URN/name match on a contact with someone else's email
+    if not by_email and _email(c) and (payer.email or not any(x is c for x in by_urn)):
+        # URN/name match on a contact with someone else's email. A payer with NO email (none in Famly at all)
+        # takes the Xero contact's email as its own (Drew 2026-12-10), but only on a URN match: a name alone
+        # could be another family.
+        return f"hold:{EMAIL_MISMATCH}", None
     if c.get("ContactStatus") == "ARCHIVED":
         return f"hold:{ARCHIVED}", None
     if _person_email(c):
         return f"hold:{PERSON_EMAIL}", None
     return "link", c
+
+
+def _email_note(payer: BillPayer) -> str:
+    """CSV note so a missing Famly email gets fixed in Famly (the sync never writes Famly)."""
+    return {"recipient": "famly_payer_email_missing_used_recipient",
+            "none": "famly_payer_email_missing"}.get(payer.email_source, "")
 
 
 @dataclass
@@ -187,7 +215,7 @@ class SiteSync:
         if self.live and store.mark_held(payer.id, self.site, note, self.store_path):
             self.new_holds.append(f"{payer.name} (Famly {payer.id}): {HOLD_TEXT[note]}")
         logger.info("xero contacts: bill payer %s held (%s)", payer.id, note)
-        return Row(payer.id, self.site, HELD, code, "", note)
+        return Row(payer.id, self.site, HELD, code, "", ";".join(n for n in (note, _email_note(payer)) if n))
 
     def one(self, payer: BillPayer, urns: set) -> Row:
         saved = store.get(payer.id, self.store_path)  # read in dry runs too; only live writes
@@ -211,7 +239,7 @@ class SiteSync:
         self._claim(contact, payer, urns)
         if not self.live:
             return Row(payer.id, self.site, WOULD_LINK if contact else WOULD_CREATE, "",
-                       (contact or {}).get("ContactID", ""))
+                       (contact or {}).get("ContactID", ""), _email_note(payer))
         code = store.allocate(payer.id, self.site, self.suffix, self.store_path)  # stored BEFORE the Xero write
         body = {"Name": payer.name, "AccountNumber": code}
         if contact is not None:
@@ -227,7 +255,8 @@ class SiteSync:
         if contact is not None:  # the local copy now matches Xero: code set, email gone
             contact.update({"AccountNumber": code, "EmailAddress": ""})
         logger.info("xero contacts: bill payer %s %s as %s", payer.id, "linked" if contact else "created", code)
-        return Row(payer.id, self.site, LINKED_EXISTING if contact else CREATED, code, saved_contact["ContactID"])
+        return Row(payer.id, self.site, LINKED_EXISTING if contact else CREATED, code, saved_contact["ContactID"],
+                   _email_note(payer))
 
     def _linked(self, payer: BillPayer, code: str, contact: dict) -> Row:
         cid = contact.get("ContactID", "")
