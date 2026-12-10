@@ -14,6 +14,7 @@ Read this before changing this pipeline. Rules moved word for word from CLAUDE.m
 - The deal's main schedule properties are NOT changed by the server: a HubSpot workflow (Drew, to build) copies the change of hours values over the current ones on the change of hours date.
 
 ## Status
+- Deal owner cc (branch slack-deal-owner-mention, 2026-12-10): per-deal Slack messages end with `cc <@owner>` when the deal's `hubspot_owner_id` is in HUBSPOT_OWNER_SLACK (integrations/deal_owner.py; any failure = no cc).
 - Plan change worker service (branch worker-services): `plan-change-worker --loop` every 20 s (a fresh Worker each pass, its own file lock) instead of a cron. deploy/famly-plan-change-worker.service.example.
 - Plan write: `plan_write` (preview, Slack Approve commits via `runner.commit`), `queue_timeline` (unattended queue + `queue-worker`), `create_timeline` (chains). Server owns `famly_plan_status` / `famly_plan_note` (and legacy `famly_plan_uploaded`); rejections carry stable sub-codes and post one Slack line; held queue jobs are flagged needs_attention.
 - Plan changes read (branch plan-change-read, fakes only): `plan-change-dry-run --deal-id|--file` checks the change of hours / funding reconfirmation / advanced fee extension properties (all exist in HubSpot) and builds the plan_update request for a change of hours; read-only. Funding reconfirmation: the grace period end is the end date (new grace period end vs `grace_period_end_date`). Step 5 of docs/plans/famly-hubspot-sync.md.

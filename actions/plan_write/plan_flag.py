@@ -28,6 +28,7 @@ import time
 from actions.read_child_plans import runner as read_child_plans
 from core.hubspot import HubSpotDealWriter, HubSpotError
 from integrations import slack
+from integrations.deal_owner import with_owner
 
 from . import status_codes, status_sync
 
@@ -79,9 +80,9 @@ def _tell(code: str, claimed, deal_id, notify) -> None:
     """One Slack line for a flag that was not set: the code and an id (the deal's, else the preview's)."""
     which = f"deal {deal_id}" if deal_id else f"preview {getattr(claimed, 'preview_id', None)}"
     try:
-        (notify or slack.post_notice)(
+        (notify or slack.post_notice)(with_owner(
             f"famly_plan_uploaded was not set for {which} (code {code}). The plan is in Famly; run "
-            "hubspot-set-plan-uploaded --from-famly to repair the flag.")
+            "hubspot-set-plan-uploaded --from-famly to repair the flag.", deal_id))
     except Exception as exc:  # noqa: BLE001
         logger.warning("PLAN FLAG notice failed (%s)", type(exc).__name__)
 
@@ -109,8 +110,8 @@ def after_commit(claimed, plan_id, writer=None, notify=None) -> str:
         logger.error("PLAN FLAG %s preview_id=%s deal=%s error=%s", code,
                      getattr(claimed, "preview_id", None), deal_id, type(exc).__name__)
         try:
-            (notify or slack.post_notice)(f"famly_plan_uploaded was not set for deal {deal_id} (code {code}). "
-                   "The plan is in Famly; run hubspot-set-plan-uploaded --from-famly to repair the flag.")
+            (notify or slack.post_notice)(with_owner(f"famly_plan_uploaded was not set for deal {deal_id} (code {code}). "
+                   "The plan is in Famly; run hubspot-set-plan-uploaded --from-famly to repair the flag.", deal_id))
         except Exception:  # noqa: BLE001
             pass
         return code

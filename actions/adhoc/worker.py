@@ -181,7 +181,7 @@ def _fail_job(job: store.Job, deps: Deps) -> None:
             logger.error("adhoc: job %s plan status hit %s", job.id, type(exc).__name__)
         try:
             deps.notifier.notice(f"⚠️ Ad hoc deal {messages.deal_link(job.deal_id)}: "
-                                 f"{messages.SENTENCES['worker_error_after_write']}" + "".join(f"\n{l}" for l in lines))
+                                 f"{messages.SENTENCES['worker_error_after_write']}" + "".join(f"\n{l}" for l in lines), deal_id=job.deal_id)
         except Exception as exc:  # noqa: BLE001
             logger.error("adhoc: job %s notice hit %s", job.id, type(exc).__name__)
 
@@ -237,7 +237,7 @@ def _process(job: store.Job, deps: Deps, run_mode: str) -> None:
         code = plan["error"]
         if code == "deal_not_found":
             store.set_status(job.id, store.FAILED, last_error_code=code, holds=[code], flags=[])
-            deps.notifier.notice(messages.hold_text(job.deal_id, [code], run_mode))
+            deps.notifier.notice(messages.hold_text(job.deal_id, [code], run_mode), deal_id=job.deal_id)
         else:
             _hold(job, deps, [code], run_mode)
         return
@@ -270,13 +270,13 @@ def _process(job: store.Job, deps: Deps, run_mode: str) -> None:
             return
         store.set_status(job.id, store.DRY_DONE, last_error_code=None)
         deps.notifier.notice(f"✅ {messages.DRY}Ad hoc approved for deal {messages.deal_link(job.deal_id)}. "
-                             "Nothing was written (dry run).")
+                             "Nothing was written (dry run).", deal_id=job.deal_id)
         return
     changed = job.approved_hash is not None
     if changed and job.reask_count >= 1:
         store.set_status(job.id, store.NEEDS_REVIEW, last_error_code=PLAN_UNSTABLE)
         deps.notifier.notice(f"⚠️ Ad hoc deal {messages.deal_link(job.deal_id)}: the plan keeps changing after "
-                             "approval, so it needs a person to look at it.")
+                             "approval, so it needs a person to look at it.", deal_id=job.deal_id)
         return
     _ask_plan(job, deps, plan, digest, run_mode, changed)
 
@@ -329,7 +329,7 @@ def _end(job, deps, status: str, code: str, plan: dict | None = None, problems: 
             + f"\nCodes: {', '.join(extra)}"
     if after:
         text += "\n" + "\n".join(after)
-    deps.notifier.notice(text)
+    deps.notifier.notice(text, deal_id=job.deal_id)
 
 
 def _write_phase(job, deps, plan, digest: str) -> None:
@@ -396,7 +396,7 @@ def _write_phase(job, deps, plan, digest: str) -> None:
     store.set_status(job.id, store.NEEDS_REVIEW if problems else store.DONE,
                      last_error_code=",".join(problems) or None)
     deps.notifier.notice(messages.done_text(plan, result.purchase_ids, results, problems, "live",
-                                            child_id=child_id if new else None, report=report))
+                                            child_id=child_id if new else None, report=report), deal_id=job.deal_id)
 
 
 def _invoice_stage(job, deps, plan, child_id: str, verified: bool, results: dict, outcomes: list,
@@ -629,7 +629,7 @@ def _record_sibling(job, deps, child_id: str, child_name: str | None, outcomes: 
     outcomes.append(f"siblings:{code}")
     store.update(job.id, outcomes=outcomes)
     deps.notifier.notice(messages.siblings_text(job.deal_id, child_name, [deps.child_name(c) for c in siblings],
-                                                code))
+                                                code), deal_id=job.deal_id)
 
 
 def _sibling_ids(job) -> list[str]:
@@ -654,7 +654,7 @@ def _ask_plan(job, deps, plan, digest, run_mode, changed: bool) -> None:
     ref = deps.notifier.gate(messages.gate_text(plan, digest, run_mode, changed, child_name=name,
                                                 reopen=getattr(job, "reopen", False),
                                                 invoice_on=config.invoice_on(), sibling=sibling),
-                             job.id, digest, nonce)
+                             job.id, digest, nonce, deal_id=job.deal_id)
     _record_post(job, ref)
 
 
@@ -667,7 +667,7 @@ def _ask_match(job, deps, plan, digest, candidates: list, run_mode: str, other_h
                      candidate_child_id=single, approval_ref=None)
     named = [(c, deps.child_name(c)) for c in candidates]
     text = messages.match_text(plan, named, run_mode, other_holds=other_holds)
-    ref = deps.notifier.match(text, job.id, digest, nonce, choices=named if not single else None)
+    ref = deps.notifier.match(text, job.id, digest, nonce, choices=named if not single else None, deal_id=job.deal_id)
     _record_post(job, ref)
 
 
@@ -675,7 +675,7 @@ def _hold(job, deps, codes, run_mode, plan=None, flags=None, digest=None) -> Non
     nonce = _nonce()
     store.set_status(job.id, store.HELD, holds=list(codes), flags=flags or [], approval_nonce=nonce,
                      last_error_code=codes[0] if codes else None)
-    ref = deps.notifier.hold(messages.hold_text(job.deal_id, codes, run_mode, (plan or {}).get("details")), job.id, nonce)
+    ref = deps.notifier.hold(messages.hold_text(job.deal_id, codes, run_mode, (plan or {}).get("details")), job.id, nonce, deal_id=job.deal_id)
     if ref:
         store.update(job.id, approval_ref=ref)
 

@@ -38,11 +38,11 @@ class FakeNotifier:
         self.sent.append({"kind": kind, "text": text, **ids})
         return None if self.fail else f"C1:{len(self.sent)}"
 
-    def gate(self, text, job_id, plan_hash, nonce): return self._post("gate", text, job=job_id, hash=plan_hash, nonce=nonce)
-    def match(self, text, job_id, plan_hash, nonce, choices=None):
+    def gate(self, text, job_id, plan_hash, nonce, deal_id=None): return self._post("gate", text, job=job_id, hash=plan_hash, nonce=nonce)
+    def match(self, text, job_id, plan_hash, nonce, choices=None, deal_id=None):
         return self._post("match", text, job=job_id, hash=plan_hash, nonce=nonce, choices=choices)
-    def hold(self, text, job_id, nonce): return self._post("hold", text, job=job_id, hash="", nonce=nonce)
-    def notice(self, text): return self._post("notice", text) is not None
+    def hold(self, text, job_id, nonce, deal_id=None): return self._post("hold", text, job=job_id, hash="", nonce=nonce)
+    def notice(self, text, deal_id=None): return self._post("notice", text) is not None
 
     def value(self, index=-1):
         m = self.sent[index]
@@ -585,7 +585,7 @@ class ExceptionAfterWriteTests(LiveWriteTests):
         w = FakeWrites()
 
         class Boom(FakeNotifier):
-            def notice(s, text):
+            def notice(s, text, deal_id=None):
                 raise ValueError(ExceptionAfterWriteTests.SECRET)
         store.enqueue("1", "live")
         self.notifier = Boom()

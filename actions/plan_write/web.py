@@ -430,8 +430,9 @@ def post_prepared(
             deal_id=prepared.deal_id, index=position[0], total=position[1], advance=advance, notes=notes,
             span=span)
 
+    from integrations.deal_owner import with_owner
     data["slack_posted"] = slack.post_preview(
-        slack.build_summary(
+        with_owner(slack.build_summary(
             preview.plan,
             warnings,
             session_titles=session_titles,
@@ -442,7 +443,7 @@ def post_prepared(
             rounding=prepared.rounded_periods,
             funding_clamp=prepared.funding_clamp,
             facts=facts,
-        ),
+        ), prepared.deal_id),
         prepared.preview_id,
     )
     return data["slack_posted"]

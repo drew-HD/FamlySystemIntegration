@@ -264,7 +264,7 @@ def _process(job: store.Job, deps: Deps, run_mode: str) -> dict:
     if run_mode == config.MODE_DRY:
         deps.notifier.notice(notifier_mod.gate_text(
             plan, digest, run_mode, this_job_child_id=_this_jobs_child(job),
-            details=notifier_mod.gate_details(plan, context, deps.registry)))
+            details=notifier_mod.gate_details(plan, context, deps.registry)), deal_id=job.deal_id)
         store.set_status(job.id, store.DRY_DONE, plan_hash=digest)
         return {}
 
@@ -366,9 +366,9 @@ def _ask_for_approval(job, deps, plan, digest, run_mode, plan_changed: bool, con
         details=notifier_mod.gate_details(plan, context, deps.registry))
     # The bill payer's email matched an existing payer: the buttons ask same / siblings / different.
     if notifier_mod.bill_payer_question(plan) and hasattr(deps.notifier, "gate_bill_payer"):
-        ref = deps.notifier.gate_bill_payer(text, job.id, digest, nonce)
+        ref = deps.notifier.gate_bill_payer(text, job.id, digest, nonce, deal_id=job.deal_id)
     else:
-        ref = deps.notifier.gate(text, job.id, digest, nonce)
+        ref = deps.notifier.gate(text, job.id, digest, nonce, deal_id=job.deal_id)
     if ref is None:
         # Nobody can approve a message that never arrived: do not wait for it.
         store.transition(job.id, store.AWAITING_APPROVAL, store.HELD,
@@ -519,14 +519,14 @@ def _write_phase(job, deps, plan, context, digest) -> dict:
     if failures:
         store.set_status(job.id, store.NEEDS_REVIEW, last_error_code=",".join(failures))
         deps.notifier.notice(notifier_mod.notice_text(
-            deal_id, f"⚠️ {summary} The job needs a person.", codes, bill_payer_footer))
+            deal_id, f"⚠️ {summary} The job needs a person.", codes, bill_payer_footer), deal_id=job.deal_id)
     else:
         store.set_status(job.id, store.DONE, last_error_code=None)
         logger.info("onboard: done job=%s deal=%s codes=%s", job.id, deal_id, ",".join(codes + bill_payer_footer))
         created_ids = [o.split(":", 1)[0] for o in outcomes if o.split(":", 1)[1] == CREATED]
         deps.notifier.notice(notifier_mod.done_text(
             deal_id, notifier_mod.gate_details(plan, context, deps.registry), child.created, created_ids,
-            bill_payer.code if bill_payer is not None else None, codes))
+            bill_payer.code if bill_payer is not None else None, codes), deal_id=job.deal_id)
     _admin_notice(deps, deal_id, codes)
     _join_summary(deps, job, child, join)
     _bill_payer_choice_notice(job, deps, plan, deal, child, bill_payer)
@@ -554,9 +554,9 @@ def _bill_payer_choice_notice(job, deps, plan, deal, child: "ChildResult", bill_
                     if deps.registry is not None else "failed")
             logger.info("onboard: siblings job=%s child=%s others=%s code=%s", job.id, child.child_id,
                         ",".join(other_ids), code)
-            deps.notifier.notice(notifier_mod.siblings_text(job.deal_id, child_name, names, code != "failed"))
+            deps.notifier.notice(notifier_mod.siblings_text(job.deal_id, child_name, names, code != "failed"), deal_id=job.deal_id)
         elif choice == approval_mod.CHOICE_DIFFERENT and bill_payer.code == bill_payer_scan.CREATED:
-            deps.notifier.notice(notifier_mod.different_payer_text(job.deal_id, child_name, names))
+            deps.notifier.notice(notifier_mod.different_payer_text(job.deal_id, child_name, names), deal_id=job.deal_id)
     except Exception as exc:  # noqa: BLE001 - a notice must never mask the outcome
         logger.warning("onboard: bill payer choice notice failed for job %s (%s)", job.id, type(exc).__name__)
 
@@ -713,7 +713,7 @@ def _join_summary(deps, job, child: "ChildResult", join: JoinResult | None) -> N
         return
     try:
         name = deps.registry.child_name(child.child_id) if deps.registry is not None else None
-        deps.notifier.notice(notifier_mod.join_summary_text(job.deal_id, child.child_id, name, join.codes))
+        deps.notifier.notice(notifier_mod.join_summary_text(job.deal_id, child.child_id, name, join.codes), deal_id=job.deal_id)
     except Exception:  # noqa: BLE001 - a notice must never mask the outcome
         logger.warning("onboard: join summary failed for job %s", job.id)
 
@@ -727,7 +727,7 @@ def _ask_same_child(job, deps, child_id: str, run_mode: str) -> None:
                      approval_nonce=nonce)
     name = deps.registry.child_name(child_id) if deps.registry is not None else None
     text = notifier_mod.same_child_text(job.deal_id, child_id, name, run_mode)
-    if not deps.notifier.same_child(text, job.id, child_id, nonce):
+    if not deps.notifier.same_child(text, job.id, child_id, nonce, deal_id=job.deal_id):
         store.update(job.id, approval_nonce=None, last_error_code="approval_request_not_posted")
 
 
@@ -750,10 +750,10 @@ def _finish_child_only(job, deps, plan, syncer, child: "ChildResult", flags, inf
         store.set_status(job.id, store.NEEDS_REVIEW, last_error_code=",".join(
             (["join_writes"] if join_failed else []) + (["hubspot_writeback_failed"] if syncer.critical_failed else [])))
         deps.notifier.notice(notifier_mod.notice_text(
-            job.deal_id, f"⚠️ {summary} The job needs a person.", codes))
+            job.deal_id, f"⚠️ {summary} The job needs a person.", codes), deal_id=job.deal_id)
     else:
         store.set_status(job.id, store.DONE, last_error_code=None)
-        deps.notifier.notice(notifier_mod.notice_text(job.deal_id, f"✅ {summary}", codes))
+        deps.notifier.notice(notifier_mod.notice_text(job.deal_id, f"✅ {summary}", codes), deal_id=job.deal_id)
     _admin_notice(deps, job.deal_id, codes)
     return info
 
@@ -858,7 +858,7 @@ def _admin_notice(deps, deal_id: str, codes) -> None:
         return
     logger.warning("onboard: configuration problem for deal %s: %s", deal_id,
                    messages.codes_of_kind(codes, messages.ADMIN))
-    deps.notifier.notice(admin)
+    deps.notifier.notice(admin, deal_id=deal_id)
 
 
 # --------------------------------------------------------------------------- #
@@ -1271,9 +1271,9 @@ def _held(job, deps, reasons: list[str], write_back: bool) -> None:
         headline += " Fix the deal in HubSpot first, then press Retry."
     text = notifier_mod.notice_text(job.deal_id, headline, reasons)
     if retry:
-        deps.notifier.hold_notice(text, job.id, nonce)
+        deps.notifier.hold_notice(text, job.id, nonce, deal_id=job.deal_id)
     else:
-        deps.notifier.notice(text)
+        deps.notifier.notice(text, deal_id=job.deal_id)
     if write_back:
         # Best effort, one property per request: a held deal is visible in HubSpot too,
         # and a HubSpot problem is only ever reported, never an error here.
@@ -1289,6 +1289,6 @@ def _end(job, deps, status: str, code: str, detail: list[str] | None = None) -> 
         # `detail` (the plan sections that differed, as short hashes) is for the
         # footer only: it is not a code with a sentence.
         deps.notifier.notice(notifier_mod.notice_text(
-            job.deal_id, headline, [code], extra_footer=detail or []))
+            job.deal_id, headline, [code], extra_footer=detail or []), deal_id=job.deal_id)
     except Exception:  # noqa: BLE001 - a notice must never mask the outcome
         logger.warning("onboard: notice failed for job %s", job.id)

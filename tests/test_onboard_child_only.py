@@ -144,7 +144,7 @@ class RetryAndFileTests(ChildOnlyCase):
     def test_retry_and_the_file_gate_work_for_a_child_only_deal(self):
         self.mode("live", allowed="999")
         holds = []
-        self.notify.hold_notice = lambda text, job_id, nonce: holds.append((job_id, nonce)) or True
+        self.notify.hold_notice = lambda text, job_id, nonce, deal_id=None: holds.append((job_id, nonce)) or True
         self.hub.deals[DEAL]["child_first_name"] = ""                    # a child hold
         store.enqueue(DEAL, "live", source="file", file_hash="f" * 64)
         self.assertEqual(self.run_worker()["status"], store.HELD)

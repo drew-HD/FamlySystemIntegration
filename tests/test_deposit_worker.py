@@ -93,15 +93,15 @@ class FakeNotifier:
     def __init__(self, ref="C:1", hold_ok=True):
         self.gates, self.notices, self.retries, self.ref, self.hold_ok = [], [], [], ref, hold_ok
 
-    def gate(self, text, job_id, nonce):
+    def gate(self, text, job_id, nonce, deal_id=None):
         self.gates.append((text, job_id, nonce))
         return self.ref
 
-    def notice(self, text):
+    def notice(self, text, deal_id=None):
         self.notices.append(text)
         return True
 
-    def hold_notice(self, text, job_id, nonce):
+    def hold_notice(self, text, job_id, nonce, deal_id=None):
         if self.hold_ok:
             self.notices.append(text)
             self.retries.append((job_id, nonce))

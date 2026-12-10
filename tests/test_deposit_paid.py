@@ -45,7 +45,7 @@ class FakeNotifier:
     def __init__(self):
         self.notices = []
 
-    def notice(self, text):
+    def notice(self, text, deal_id=None):
         self.notices.append(text)
         return True
 
