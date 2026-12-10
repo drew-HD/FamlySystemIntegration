@@ -9,7 +9,7 @@ query XeroSyncBillPayers($siteIds: [SiteId!]!, $next: BillPayerCursor) {
         email
         deletedAt
         children { childId }
-        invoiceRecipients { contactId }
+        invoiceRecipients { contactId name email }
       }
       next
     }

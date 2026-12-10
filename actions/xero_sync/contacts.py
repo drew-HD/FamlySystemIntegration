@@ -76,10 +76,20 @@ class BillPayer:
     email_source: str = "famly"  # famly | recipient (Famly payer has none: its invoice recipient's) | none
 
 
-def read_bill_payers(gql, site_id: str, contact_emails: dict | None = None) -> list[BillPayer]:
-    """Live payers with a child. Drew 2026-12-10: every payer should have an email; one without uses its invoice
-    recipients' email when they share exactly one (Famly contact emails, `contact_emails` id -> email)."""
-    contact_emails = contact_emails or {}
+def recipient_email(payer_name: str, recipients: list) -> str:
+    """Drew 2026-12-10: a payer with no email uses its invoice recipients' email: the only one, or, when they
+    differ, the one whose name matches the payer's (case and spacing ignored). Else ""."""
+    rows = [(_name(r.get("name")), str(r.get("email") or "").strip().lower())
+            for r in recipients or [] if isinstance(r, dict)]
+    emails = {e for _, e in rows if e}
+    if len(emails) == 1:
+        return emails.pop()
+    named = {e for n, e in rows if e and n and n == _name(payer_name)}
+    return named.pop() if len(named) == 1 else ""
+
+
+def read_bill_payers(gql, site_id: str) -> list[BillPayer]:
+    """Live payers with a child; a payer with no email takes `recipient_email` (Famly is never written)."""
     out, cursor = [], None
     while True:
         body = gql.execute(query_path=BILL_PAYERS_QUERY, variables={"siteIds": [site_id], "next": cursor},
@@ -91,12 +101,12 @@ def read_bill_payers(gql, site_id: str, contact_emails: dict | None = None) -> l
             kids = [c.get("childId") for c in n.get("children") or [] if isinstance(c, dict) and c.get("childId")]
             if not kids:  # a payer with no child bills nobody: skipped
                 continue
+            name = str(n.get("name") or "").strip()
             email, source = str(n.get("email") or "").strip().lower(), "famly"
             if not email:
-                found = {str(contact_emails.get(r.get("contactId")) or "").strip().lower()
-                         for r in n.get("invoiceRecipients") or [] if isinstance(r, dict)} - {""}
-                email, source = (found.pop(), "recipient") if len(found) == 1 else ("", "none")
-            out.append(BillPayer(n["billPayerId"], str(n.get("name") or "").strip(), email, kids, source))
+                email = recipient_email(name, n.get("invoiceRecipients"))
+                source = "recipient" if email else "none"
+            out.append(BillPayer(n["billPayerId"], name, email, kids, source))
         cursor = listing.get("next")
         if not cursor:
             return out

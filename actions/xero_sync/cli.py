@@ -50,8 +50,8 @@ class ContactsSync:
                     summary[site] = "refused: no institution id or URN site code"
                     continue
                 try:
-                    children, famly_contacts = fetch_children_and_contacts([site_id], client=gql)
-                    payers = contacts.read_bill_payers(gql, site_id, {c.id: c.email for c in famly_contacts if c.id})
+                    children, _ = fetch_children_and_contacts([site_id], client=gql)
+                    payers = contacts.read_bill_payers(gql, site_id)
                     urns = {c.id: c.external_id for c in children if c.id}
                     site_rows = contacts.run_site(site, suffix, payers, urns, xero.XeroClient(site), live,
                                                   post_notice, limit=args.limit)

@@ -112,18 +112,21 @@ class FakeGql:
 
 
 class ReadBillPayersTests(unittest.TestCase):
-    def node(self, pid, email, recipients):
-        return {"billPayerId": pid, "name": "N", "email": email, "deletedAt": None,
-                "children": [{"childId": "c"}], "invoiceRecipients": [{"contactId": r} for r in recipients]}
+    def node(self, pid, email, recipients, name="Pat Parent"):
+        return {"billPayerId": pid, "name": name, "email": email, "deletedAt": None,
+                "children": [{"childId": "c"}], "invoiceRecipients": recipients}
 
-    def test_missing_email_falls_back_to_one_recipient_email(self):
-        emails = {"k1": "One@X.com", "k2": "one@x.com", "k3": "two@x.com", "k4": ""}
-        got = cs.read_bill_payers(FakeGql([self.node("own", "Me@X.com", ["k3"]), self.node("one", None, ["k1", "k2"]),
-                                           self.node("two", "", ["k1", "k3"]), self.node("zero", "", ["k4"])]),
-                                  "site", emails)
+    def test_missing_email_falls_back_to_the_recipients(self):
+        one = [{"name": "Pat Parent", "email": "One@X.com"}, {"name": "Sam Other", "email": "one@x.com"}]
+        two = [{"name": "Sam Other", "email": "sam@x.com"}, {"name": " pat  parent ", "email": "Pat@X.com"}]
+        nomatch = [{"name": "Sam Other", "email": "sam@x.com"}, {"name": "Lee Other", "email": "lee@x.com"}]
+        got = cs.read_bill_payers(FakeGql([self.node("own", "Me@X.com", two), self.node("one", None, one),
+                                           self.node("named", "", two), self.node("nomatch", "", nomatch),
+                                           self.node("zero", "", [{"name": "Pat Parent", "email": None}])]),
+                                  "site")
         self.assertEqual([(p.id, p.email, p.email_source) for p in got],
                          [("own", "me@x.com", "famly"), ("one", "one@x.com", "recipient"),
-                          ("two", "", "none"), ("zero", "", "none")])
+                          ("named", "pat@x.com", "recipient"), ("nomatch", "", "none"), ("zero", "", "none")])
 
 
 UUID = "0b6b7705-4ea6-4dd3-b11a-38ecaf50f4ee"  # the real guard wants a uuid path
