@@ -31,6 +31,7 @@ from actions.adhoc import cli_enqueue as adhoc_enqueue
 from actions.adhoc import cli_status as adhoc_status
 from actions.adhoc import cli_invoice as adhoc_invoice_send
 from actions.adhoc import cli_worker as adhoc_worker
+from actions.adhoc_requests import cli as adhoc_requests
 from actions.adhoc_probe import cli as adhoc_probe
 from actions.adhoc_plan import cli as adhoc_dry_run
 from actions.adhoc_probe import cli_write as adhoc_probe_write
@@ -135,6 +136,7 @@ ACTIONS = [
     adhoc_enqueue,
     adhoc_invoice_send,
     adhoc_worker,
+    adhoc_requests,
     adhoc_status,
     adhoc_dry_run,
     adhoc_probe_write,

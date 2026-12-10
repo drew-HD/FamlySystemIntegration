@@ -1052,6 +1052,64 @@ def post_notice(text: str) -> bool:
     return _post_message(text, None, label="notice")
 
 
+CHAT_UPDATE_URL = "https://slack.com/api/chat.update"
+
+
+def post_text_ref(text: str, label: str = "message") -> str | None:
+    """Post a plain mrkdwn message and return its `channel:ts` (for `chat_update`), or None. Never raises."""
+    import os
+
+    token = os.environ.get("SLACK_BOT_TOKEN", "").strip()
+    channel = os.environ.get("SLACK_CHANNEL_ID", "").strip()
+    if not token or not channel:
+        logger.warning("Slack not configured; dropping %s", label)
+        return None
+    try:
+        response = requests.post(
+            POST_MESSAGE_URL,
+            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json; charset=utf-8"},
+            json={"channel": channel, "text": text},
+            timeout=POST_TIMEOUT,
+        )
+        body = response.json()
+    except Exception as exc:  # noqa: BLE001 - Slack must never break the caller
+        logger.warning("Slack post failed (%s): %s", label, type(exc).__name__)
+        return None
+    if response.status_code != 200 or not body.get("ok") or not body.get("ts"):
+        logger.warning("Slack rejected the %s: %s", label, body.get("error"))
+        return None
+    return f"{body.get('channel') or channel}:{body['ts']}"
+
+
+def chat_update(ref: str, text: str, label: str = "message") -> bool:
+    """Replace the text of a message the bot posted (`ref` = `channel:ts` from `post_text_ref`).
+
+    Unlike `update_message` this needs no response_url, so it works long after the post. Never raises.
+    """
+    import os
+
+    token = os.environ.get("SLACK_BOT_TOKEN", "").strip()
+    channel, _, ts = (ref or "").partition(":")
+    if not token or not channel or not ts:
+        logger.warning("Slack update skipped (%s): no token or ref", label)
+        return False
+    try:
+        response = requests.post(
+            CHAT_UPDATE_URL,
+            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json; charset=utf-8"},
+            json={"channel": channel, "ts": ts, "text": text, "blocks": []},
+            timeout=POST_TIMEOUT,
+        )
+        body = response.json()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Slack update failed (%s): %s", label, type(exc).__name__)
+        return False
+    if response.status_code != 200 or not body.get("ok"):
+        logger.warning("Slack rejected the %s update: %s", label, body.get("error"))
+        return False
+    return True
+
+
 def _post_message(text: str, blocks, label: str) -> bool:
     """Post to the configured channel. Returns True only when Slack accepted it.
 

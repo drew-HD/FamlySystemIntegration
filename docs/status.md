@@ -18,6 +18,7 @@ Add new entries as one or two lines, in the pipeline file when there is one. Whe
 - ONBOARD_BILL_PAYER on | off (default off), ONBOARD_BILL_PAYER_DETAIL_SELECTION, ONBOARD_URN_GENERATION on | off (default off; ON in prod and working, confirmed 2026-11-26).
 - ONBOARD_JOIN on | off (default off; registry stage 4), ONBOARD_JOIN_LEAVING_REASON_ID (optional, only if the probe shows Famly needs one). CHILDREN_REGISTRY_PATH must reach the web process and the onboard worker.
 - BILL_PAYER_AUTO_INVOICING on | off (default off): automatic invoicing after the onboarding and ad hoc bill payer stage.
+- ADHOC_REQUEST_NOTIFY on | off (default off): `adhoc-requests` posts new pending ad hoc requests from Famly to Slack (docs/pipelines/adhoc.md).
 - ENROLMENT_FORM on | off (default off): email Famly's enrolment form to a new child's family after the contacts (onboarding and ad hoc, not child_creation).
 - PLAN_FLAG_LEGACY_WRITE (default on; `off` stops writing famly_plan_uploaded), ONBOARD_SCOPE_LEAVE_AFTER (default 2026-01-01).
 - FAMLY_SYNC_BILL_PAYER on | off (default off; the contact sync moves the HubSpot Bill Payer label only when on and FAMLY_SYNC_MODE=live).
