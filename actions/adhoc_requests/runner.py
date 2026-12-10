@@ -5,18 +5,18 @@ run_pass (every 10 min, cron):
   2. post each one not seen before and record it (a failed post is not recorded, so the next pass retries);
      with baseline=True record without posting (first run, so the channel is not flooded);
   3. for each recorded pending request no longer pending, look it up among approved and rejected purchases and
-     edit its message (approved / rejected by whom, the rejection note), or "no longer pending" when in neither.
+     edit its message (approved / rejected by whom), or "no longer pending" when in neither.
   A failed Famly read stops the pass before anything is posted or edited.
 digest (07:30 London): one message listing every request still pending, or that none are.
 
-Child names go to Slack only (CLAUDE.md Slack exception); logs and the store carry ids only.
+Child names go to Slack only (CLAUDE.md Slack exception); logs and the store carry ids only. The parent's note and
+the rejection reason are free text (could hold an address or date of birth) and never go to Slack (Drew, 2026-12-10).
 """
 
 from __future__ import annotations
 
 import logging
 import os
-import re
 from datetime import date, datetime, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -30,7 +30,6 @@ logger = logging.getLogger(__name__)
 LONDON = ZoneInfo("Europe/London")
 LOCK_PATH = Path(__file__).resolve().parents[2] / "var" / "adhoc_requests.lock"
 FAMLY_CHILD_URL = "https://app.famly.co/#/account/childProfile/{child_id}/activity"
-_PHONE = re.compile(r"\+?\(?\d(?:[ \-.()]{0,2}\d){9,}")   # 10+ digits with separators (a date has 8)
 
 
 def enabled() -> bool:
@@ -41,12 +40,6 @@ def enabled() -> bool:
 def _esc(text) -> str:
     one = " ".join(str(text or "").split())
     return one.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-
-
-def _note(text) -> str:
-    """Parents' free text: escaped, capped, and anything that looks like a phone number removed."""
-    one = " ".join(str(text or "").split())[:300]
-    return _esc(_PHONE.sub("[number removed]", one))
 
 
 def _day(value: str) -> str:
@@ -70,8 +63,6 @@ def _body(p: reads.Purchase) -> list[str]:
     lines += [f"• {_day(b.day)}: {_esc(b.label)}" for b in p.bookings] or ["• No sessions or products on the request"]
     if p.total:
         lines.append(f"• Total: £{_esc(p.total)}")
-    if p.note:
-        lines.append(f"• Note: {_note(p.note)}")
     lines.append(f"• Requested {_when(p.created_at)}")
     if p.child_id:
         lines.append(f"<{FAMLY_CHILD_URL.format(child_id=p.child_id)}|Open the child in Famly>")
@@ -87,8 +78,6 @@ def resolved_text(p: reads.Purchase | None, status: str) -> str:
         head = f":white_check_mark: *Ad hoc request approved* by {_esc(p.approved_by) or 'someone'}, {_when(p.approved_at)}"
     elif status == store.REJECTED:
         head = f":x: *Ad hoc request rejected* by {_esc(p.rejected_by) or 'someone'}, {_when(p.rejected_at)}"
-        if p.rejection_message:
-            head += f"\n• Reason: {_note(p.rejection_message)}"
     else:
         return ":heavy_minus_sign: *Ad hoc request no longer pending in Famly* (not found among approved or "\
                "rejected purchases; it may have been deleted)"

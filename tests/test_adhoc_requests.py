@@ -96,8 +96,9 @@ class AdhocRequestsTest(unittest.TestCase):
         self.assertEqual(len(n.posts), 1)
         text = n.posts[0]
         for part in ("Test Child", "Westminster", "Hatchlings", "Fri 11 Dec 2026: Afternoon 13:00-18:30",
-                     "£75.00", "Please book an afternoon", "childProfile/child-p1"):
+                     "£75.00", "childProfile/child-p1"):
             self.assertIn(part, text)
+        self.assertNotIn("Please book an afternoon", text)
         self.assertEqual(client.calls[0]["institutionSetIds"], ["inst-w"])
         self.assertIs(client.calls[0]["approved"], False)
 
@@ -116,7 +117,7 @@ class AdhocRequestsTest(unittest.TestCase):
         texts = dict(n.updates)
         self.assertIn("approved* by Staff One", texts["C1:1.0"])
         self.assertIn("rejected* by Sam Staff", texts["C1:2.0"])
-        self.assertIn("Room full", texts["C1:2.0"])
+        self.assertNotIn("Room full", texts["C1:2.0"])
         self.assertEqual(store.counts(self.db), {"approved": 1, "rejected": 1})
 
     def test_gone_when_in_neither_list(self):
@@ -158,13 +159,14 @@ class AdhocRequestsTest(unittest.TestCase):
 
     def test_digest_lists_pending_and_no_names_in_logs_or_phone_in_slack(self):
         n = FakeNotifier()
-        client = FakeClient(pending=[purchase("p1", note="call me on 07700 900123"), purchase("p2", approved=True)])
+        client = FakeClient(pending=[purchase("p1", note="call me on 07700 900123, 1 High St"), purchase("p2", approved=True)])
         with mock.patch.object(runner, "logger") as log:
             self.run_pass(client, n)
         logged = " ".join(str(a) for c in log.method_calls for a in c.args)
         self.assertIn("p1", logged)
         self.assertNotIn("Test Child", logged)
         self.assertNotIn("07700", n.posts[0])
+        self.assertNotIn("High St", n.posts[0])
         self.assertEqual(runner.run_digest(client, n, today=date(2026, 12, 12)), 1)
         self.assertIn("waiting 2 days", n.notices[0])
         self.assertIn("Test Child (Westminster)", n.notices[0])
@@ -192,11 +194,6 @@ class AdhocRequestsTest(unittest.TestCase):
         self.run_pass(EndlessClient(pending_empty=True), n)
         self.assertEqual((n.updates, store.counts(self.db)), ([], {"pending": 1}))
 
-    def test_note_keeps_dates_and_escapes(self):
-        self.assertEqual(runner._note("on 2026-12-11 & <b>"), "on 2026-12-11 &amp; &lt;b&gt;")
-        self.assertIn("[number removed]", runner._note("ring +44 7700 900123"))
-        for number in ("07700-900123", "07700.900123", "(020) 7946 0958"):
-            self.assertNotIn("900123" if "0770" in number else "7946", runner._note(f"call {number}"))
 
 
 if __name__ == "__main__":
