@@ -43,20 +43,13 @@ LINKED_EXISTING, WOULD_LINK = "linked_existing", "would_link"
 CREATED, WOULD_CREATE = "created", "would_create"
 HELD = "held"
 # hold notes
-AMBIGUOUS, URN_MISMATCH = "ambiguous", "urn_mismatch"
-EMAIL_MISMATCH, ACCOUNT_IN_USE = "email_mismatch", "account_number_in_use"
-ALREADY_CODED, ARCHIVED, PERSON_EMAIL = "contact_has_bp_code", "contact_archived", "contact_person_email"
-CODE_ARCHIVED, XERO_REJECTED = "code_contact_archived", "xero_rejected"
+AMBIGUOUS, EMAIL_MISMATCH = "ambiguous", "email_mismatch"
+ALREADY_CODED, XERO_REJECTED = "contact_has_bp_code", "xero_rejected"
 CODE_CONTACT_MISSING = "code_contact_missing"
 HOLD_TEXT = {
     AMBIGUOUS: "more than one Xero contact matches (by email, URN or name)",
-    URN_MISMATCH: "the matching Xero contact carries another child's URN",
     EMAIL_MISMATCH: "a Xero contact matches by URN or name but has a different email",
-    ACCOUNT_IN_USE: "the matching Xero contact's Account Number holds another reference (not a URN)",
     ALREADY_CODED: "the matching Xero contact is already linked to another bill payer",
-    ARCHIVED: "the matching Xero contact is archived",
-    PERSON_EMAIL: "the matching Xero contact has a contact person with an email (cannot be cleared safely)",
-    CODE_ARCHIVED: "its Xero contact (by code) is archived",
     XERO_REJECTED: "Xero rejected the contact write (e.g. a duplicate name)",
     CODE_CONTACT_MISSING: "it was linked, but no Xero contact has its code any more",
 }
@@ -126,6 +119,7 @@ def _person_email(c: dict) -> bool:
 
 
 URN_SHAPE = re.compile(r"^HD\d{4}[A-Z]{2}$")
+URN_IN_TEXT = re.compile(r"\bHD\d{4}[A-Z]{2}\b")
 
 
 def _name(value) -> str:
@@ -135,11 +129,16 @@ def _name(value) -> str:
 def match(payer: BillPayer, urns: set, contacts: list[dict]) -> tuple[str, dict | None]:
     """(outcome, contact) for a payer with no linked code: ('link', c), ('create', None) or ('hold:<note>', None).
 
-    Drew 2026-12-10: a unique email match is enough; the URN (AccountNumber) is the backup, then the exact name
-    (case and spacing ignored). Every signal must point at the SAME one contact: two contacts between them
-    (email, URN, name) = ambiguous. An email/name match whose AccountNumber is another child's URN = held."""
+    Drew 2026-12-10: a unique email match is enough; a child's URN anywhere in the AccountNumber is the backup
+    (old sibling values like "HD1155CD & HD1330CD" count), then the exact name (case and spacing ignored). Every
+    signal must point at the SAME one contact: two contacts between them = ambiguous. Whatever the AccountNumber
+    held (another child's URN, an old reference, "TBC") is overwritten by the BP code; an archived contact is
+    made active and contact persons' emails are cleared by the link itself."""
     by_email = [c for c in contacts if payer.email and _email(c) == payer.email]
-    by_urn = [c for c in contacts if urns and _account(c) in urns]
+    # several URNs in one AccountNumber (old sibling values): every one must be this payer's child, so another
+    # family's child in the same text never links on the URN alone
+    by_urn = [c for c in contacts if urns and (found_urns := set(URN_IN_TEXT.findall(_account(c))))
+              and urns & found_urns and (len(found_urns) == 1 or found_urns <= urns)]
     by_name = [c for c in contacts if payer.name and _name(c.get("Name")) == _name(payer.name)]
     found = {id(c): c for c in by_email + by_urn + by_name}
     if not found:
@@ -147,20 +146,11 @@ def match(payer: BillPayer, urns: set, contacts: list[dict]) -> tuple[str, dict 
     if len(found) > 1:
         return f"hold:{AMBIGUOUS}", None
     c = next(iter(found.values()))
-    account = _account(c)
-    if URN_SHAPE.match(account) and account not in urns:
-        return f"hold:{URN_MISMATCH}", None
-    if account and not URN_SHAPE.match(account) and not CODE_RE.match(account):
-        return f"hold:{ACCOUNT_IN_USE}", None  # an old reference we would overwrite
     if not by_email and _email(c) and (payer.email or not any(x is c for x in by_urn)):
         # URN/name match on a contact with someone else's email. A payer with NO email (none in Famly at all)
         # takes the Xero contact's email as its own (Drew 2026-12-10), but only on a URN match: a name alone
         # could be another family.
         return f"hold:{EMAIL_MISMATCH}", None
-    if c.get("ContactStatus") == "ARCHIVED":
-        return f"hold:{ARCHIVED}", None
-    if _person_email(c):
-        return f"hold:{PERSON_EMAIL}", None
     return "link", c
 
 
@@ -168,6 +158,20 @@ def _email_note(payer: BillPayer) -> str:
     """CSV note so a missing Famly email gets fixed in Famly (the sync never writes Famly)."""
     return {"recipient": "famly_payer_email_missing_used_recipient",
             "none": "famly_payer_email_missing"}.get(payer.email_source, "")
+
+
+def link_extras(contact: dict) -> dict:
+    """Drew 2026-12-09/10: a linked contact loses its email, its contact persons' emails (names kept) and is made
+    active if archived."""
+    extras = {"EmailAddress": ""}
+    persons = [p for p in contact.get("ContactPersons") or [] if isinstance(p, dict)
+               and (str(p.get("FirstName") or "").strip() or str(p.get("LastName") or "").strip())]
+    if contact.get("ContactPersons"):  # the list is replaced: unnamed persons are dropped, not sent empty
+        extras["ContactPersons"] = [{"FirstName": p.get("FirstName") or "", "LastName": p.get("LastName") or "",
+                                     "EmailAddress": "", "IncludeInEmails": False} for p in persons]
+    if contact.get("ContactStatus") == "ARCHIVED":
+        extras["ContactStatus"] = "ACTIVE"
+    return extras
 
 
 @dataclass
@@ -189,6 +193,7 @@ class SiteSync:
         self.by_code: dict[str, dict] = {}
         self.dup_codes: set = set()
         self.new_holds: list[str] = []  # new or changed holds this run: ONE Slack summary at the end
+        self.person_email_left: list[str] = []  # links where Xero kept a contact person's email
         # emails / URNs / contact ids a payer has claimed this run (link or would-link): a second payer matching
         # one of them is held, never linked or created over it
         self.claimed_emails: set = set()
@@ -243,7 +248,7 @@ class SiteSync:
         code = store.allocate(payer.id, self.site, self.suffix, self.store_path)  # stored BEFORE the Xero write
         body = {"Name": payer.name, "AccountNumber": code}
         if contact is not None:
-            body["EmailAddress"] = ""  # Drew 2026-12-09: synced contacts lose their email
+            body.update(link_extras(contact))
         try:
             saved_contact = self.client.save_contact(body, contact.get("ContactID") if contact else None)
         except xero.XeroError as exc:
@@ -252,6 +257,8 @@ class SiteSync:
             raise
         store.mark_linked(payer.id, saved_contact["ContactID"], self.store_path)
         self.by_code[code] = saved_contact
+        if _person_email(saved_contact):  # Xero kept a contact person's email: flag, never hold (Drew 2026-12-10)
+            self.person_email_left.append(f"{payer.name} (Famly {payer.id}, Xero {saved_contact['ContactID']})")
         if contact is not None:  # the local copy now matches Xero: code set, email gone
             contact.update({"AccountNumber": code, "EmailAddress": ""})
         logger.info("xero contacts: bill payer %s %s as %s", payer.id, "linked" if contact else "created", code)
@@ -260,13 +267,15 @@ class SiteSync:
 
     def _linked(self, payer: BillPayer, code: str, contact: dict) -> Row:
         cid = contact.get("ContactID", "")
-        if contact.get("ContactStatus") == "ARCHIVED":
-            return self.hold(payer, CODE_ARCHIVED, code)
-        if payer.name and str(contact.get("Name") or "").strip() != payer.name:
+        archived = contact.get("ContactStatus") == "ARCHIVED"
+        if archived or (payer.name and str(contact.get("Name") or "").strip() != payer.name):
             if not self.live:
                 return Row(payer.id, self.site, WOULD_UPDATE_NAME, code, cid)
+            change = {"Name": payer.name} if payer.name else {}
+            if archived:
+                change["ContactStatus"] = "ACTIVE"  # Drew 2026-12-10: unarchive
             try:
-                self.client.save_contact({"Name": payer.name}, cid)
+                self.client.save_contact(change, cid)
             except xero.XeroError as exc:
                 if exc.status_code == 400:
                     return self.hold(payer, XERO_REJECTED, code)
@@ -290,6 +299,9 @@ def run_site(site: str, suffix: str, payers: list[BillPayer], urns_by_child: dic
     finally:  # holds already stored must reach Slack even if a later payer stops the run
         if sync.new_holds:
             post(summary_text(site, sync.new_holds))
+        if sync.person_email_left:
+            post(f"Xero sync ({site}): linked, but Xero kept a contact person's email on {len(sync.person_email_left)} "
+                 "contact(s); remove it by hand:\n" + "\n".join(f"- {x}" for x in sync.person_email_left[:30]))
     return rows
 
 
