@@ -92,7 +92,10 @@ class MatchTests(unittest.TestCase):
     def test_payer_without_any_email_takes_the_xero_contacts(self):
         p = payer(email="")
         self.assertEqual(cs.match(p, {"HD0001CW"}, [contact("x", "theirs@x.com", "HD0001CW")])[0], "link")
-        self.assertEqual(cs.match(p, set(), [contact("x", "theirs@x.com", "", name="Pat Parent")])[0], "link")
+        # a name alone could be another family: held
+        self.assertEqual(cs.match(p, set(), [contact("x", "theirs@x.com", "", name="Pat Parent")])[0],
+                         "hold:email_mismatch")
+        self.assertEqual(cs.match(p, set(), [contact("x", "", "", name="Pat Parent")])[0], "link")
 
     def test_payer_without_email(self):
         p = payer(email="")
@@ -240,8 +243,19 @@ class SyncTests(Tmp):
     def test_missing_famly_email_noted_in_the_csv_row(self):
         p = payer(email="")
         p.email_source = "none"
-        rows = self.run_site(FakeXero(), [p], live=False)
-        self.assertEqual(rows[0].note, "famly_payer_email_missing")
+        self.assertEqual(self.run_site(FakeXero(), [p])[0].note, "famly_payer_email_missing")  # live create
+        held = payer("bp9", "", ("c9",))
+        held.email_source = "recipient"
+        held.email = "rec@x.com"
+        rows = self.run_site(FakeXero([contact("x", "other@x.com", "HD0009CW")]), [held], urns={"c9": "HD0009CW"})
+        self.assertEqual(rows[0].note, "email_mismatch;famly_payer_email_missing_used_recipient")
+
+    def test_two_payers_sharing_a_recipient_email_second_held(self):
+        a, b = payer("bp1", "rec@x.com", ("c1",)), payer("bp2", "rec@x.com", ("c2",))
+        for p in (a, b):
+            p.email_source = "recipient"
+        rows = self.run_site(FakeXero([contact("x", "rec@x.com")]), [a, b], urns={})
+        self.assertEqual([r.outcome for r in rows], [cs.LINKED_EXISTING, cs.HELD])
 
     def test_holds_go_to_slack_as_one_summary(self):
         client = FakeXero([contact(f"x{i}", f"p{i}@x.com", "HD0042CW") for i in range(35)])

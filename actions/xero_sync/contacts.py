@@ -142,9 +142,10 @@ def match(payer: BillPayer, urns: set, contacts: list[dict]) -> tuple[str, dict 
         return f"hold:{URN_MISMATCH}", None
     if account and not URN_SHAPE.match(account) and not CODE_RE.match(account):
         return f"hold:{ACCOUNT_IN_USE}", None  # an old reference we would overwrite
-    if not by_email and _email(c) and payer.email:
+    if not by_email and _email(c) and (payer.email or not any(x is c for x in by_urn)):
         # URN/name match on a contact with someone else's email. A payer with NO email (none in Famly at all)
-        # takes the Xero contact's email as its own (Drew 2026-12-10): not a mismatch.
+        # takes the Xero contact's email as its own (Drew 2026-12-10), but only on a URN match: a name alone
+        # could be another family.
         return f"hold:{EMAIL_MISMATCH}", None
     if c.get("ContactStatus") == "ARCHIVED":
         return f"hold:{ARCHIVED}", None
@@ -204,7 +205,7 @@ class SiteSync:
         if self.live and store.mark_held(payer.id, self.site, note, self.store_path):
             self.new_holds.append(f"{payer.name} (Famly {payer.id}): {HOLD_TEXT[note]}")
         logger.info("xero contacts: bill payer %s held (%s)", payer.id, note)
-        return Row(payer.id, self.site, HELD, code, "", note)
+        return Row(payer.id, self.site, HELD, code, "", ";".join(n for n in (note, _email_note(payer)) if n))
 
     def one(self, payer: BillPayer, urns: set) -> Row:
         saved = store.get(payer.id, self.store_path)  # read in dry runs too; only live writes
