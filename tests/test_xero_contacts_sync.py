@@ -79,6 +79,12 @@ class MatchTests(unittest.TestCase):
         self.assertEqual(self.v([contact("a", "parent@example.com", status="ARCHIVED"), live]), ("link", "n"))
         self.assertEqual(self.v([contact("a", "parent@example.com", status="ARCHIVED")]), "create")
 
+    def test_same_named_candidate_preferred_over_a_rename_clash(self):
+        other = contact("o", "parent@example.com", "HD0001CW", name="Old Name")  # email + URN: scores higher
+        named = contact("n", "parent@example.com", "", name="Pat Parent")       # email + name
+        self.assertEqual(self.v([other, named]), ("link", "n"))
+        self.assertEqual(self.v([other]), ("link", "o"))
+
     def test_urn_only_with_another_email_creates(self):
         self.assertEqual(self.v([contact("x", "someone@else.com", "HD0001CW")]), "create")
         self.assertEqual(self.v([contact("x", "", "HD0001CW")]), ("link", "x"))
@@ -301,6 +307,16 @@ class SyncTests(Tmp):
         self.assertEqual((rows[0].outcome, rows[0].note), (cs.HELD, cs.XERO_REJECTED))
         self.assertEqual(len(client.saves), 2)
         self.assertEqual(store.get("bp1", self.path)["code"], "BP0001CW")  # kept for the next run
+
+    def test_link_never_renames_into_another_active_contacts_name(self):
+        client = FakeXero([contact("o", "parent@example.com", "HD0001CW", name="Old Name"),
+                           contact("t", "theirs@x.com", "BP0009CW", name="Pat Parent")])  # taken: has a code
+        rows = self.run_site(client, [payer()])
+        self.assertEqual(rows[0].outcome, cs.LINKED_EXISTING)
+        self.assertNotIn("Name", client.saves[0][1])
+        rows = self.run_site(client, [payer()])  # rerun: linked, no rename attempt
+        self.assertEqual(rows[0].outcome, cs.LINKED_OK)
+        self.assertEqual(len(client.saves), 1)
 
     def test_limit_never_splits_a_duplicate_pair(self):
         store.allocate("bp1", "HDCW", "CW", self.path)  # bp1 is the primary (it has the code), listed last
