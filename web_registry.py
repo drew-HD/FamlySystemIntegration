@@ -28,6 +28,7 @@ from actions.child_creation import web as child_creation_web
 from actions.famly_webhook import web as famly_webhook_web
 from actions.adhoc import web as adhoc_web
 from actions.deposit import approval as deposit_approval
+from actions.xero_sync import decision as xero_decision
 from actions.deposit import web as deposit_web
 from actions.plan_change import approval as plan_change_approval
 from actions.plan_change import web as plan_change_web
@@ -85,6 +86,9 @@ def handle_slack_click(
     # Deposit approvals carry a deposit job.
     if action_id in _slack.DEPOSIT_ACTIONS:
         return deposit_approval.handle_click(action_id, preview_id, user)
+    # Xero invoice sync decisions carry a Famly invoice id.
+    if action_id in _slack.XERO_ACTIONS:
+        return xero_decision.handle_click(action_id, preview_id, user)
     # Plan change approvals carry a plan change job.
     if action_id in _slack.PLAN_CHANGE_ACTIONS:
         return plan_change_approval.handle_click(action_id, preview_id, user)

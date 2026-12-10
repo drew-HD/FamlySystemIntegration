@@ -132,9 +132,8 @@ class BuildTests(unittest.TestCase):
             with self.subTest(title=title):
                 plan = iv.build(inv([line("PURCHASE", 40.0), line("CREDIT", -40.0, None, title=title)]), URNS)
                 self.assertEqual(plan.skip, "credit_line_paid_elsewhere")
-        with self.assertRaises(iv.Hold) as ctx:
-            iv.build(inv([line("PURCHASE", 40.0), line("CREDIT", -10.0, None, title="Goodwill")]), URNS)
-        self.assertEqual(ctx.exception.note, "credit_line_other")
+        plan = iv.build(inv([line("PURCHASE", 40.0), line("CREDIT", -10.0, None, title="Goodwill")]), URNS)
+        self.assertEqual(plan.lines, {("HD0001CW", "1010"): 3000})  # only ad hoc on it: applied to the ad hoc
 
     def test_statuses_and_cutover(self):
         self.assertTrue(iv.build(inv([], status=2, amount=0), URNS).cancelled)
@@ -523,3 +522,162 @@ class Release7100Tests(SyncBase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+DEC = ("2026-12-01", "2026-12-31")
+
+
+class AdjustmentTests(unittest.TestCase):
+    """CUSTOM / CREDIT lines (Drew 2026-12-10), modelled on the 14 invoices held in the first prod dry run."""
+
+    def test_only_fees_takes_it_off_the_fees_pro_rata(self):
+        plan = iv.build(inv([line("PLAN", 100.0, "c1", *JAN), line("PLAN", 300.0, "c2", *JAN),
+                             line("CUSTOM", -10.01, None, title="Sibling discount")]), URNS)
+        self.assertEqual(plan.lines, {("HD0001CW", "7100"): 9750, ("HD0002CW", "7100"): 29249})
+        self.assertEqual((plan.fee_month, plan.fee_7100, plan.total), ("2027-01", 38999, 38999))
+
+    def test_annualised_advance_spread_evenly_over_months(self):  # CW 634
+        months = [("2026-12-01", "2026-12-31"), ("2027-01-01", "2027-01-31"), ("2027-02-01", "2027-02-28")]
+        lines = [line("PLAN", a, "c1", *m) for a, m in zip((2429.28, 2194.0, 2082.24), months)]
+        plan = iv.build(inv(lines + [line("CUSTOM", -705.52, "c1", title="Adjustment for Annualisation")]), URNS)
+        self.assertEqual(plan.lines, {("HD0001CW", "7102"): 600000})
+        self.assertEqual(plan.advance, {"2026-12": 200000, "2027-01": 200000, "2027-02": 200000})
+        odd = iv.build(inv(lines + [line("CUSTOM", -705.53, "c1", title="Adjustment for Annualisation")]), URNS)
+        self.assertEqual(odd.advance, {"2026-12": 199999, "2027-01": 199999, "2027-02": 200001})
+        self.assertEqual(sum(odd.advance.values()), odd.total)
+        plain = iv.build(inv(lines), URNS)  # no adjustment: by days, as before
+        self.assertEqual(plain.advance, {"2026-12": 242928, "2027-01": 219400, "2027-02": 208224})
+
+    def test_ad_hoc_or_bh_title_goes_to_the_ad_hoc(self):
+        for title in ("Discount on ad hoc", "BH top-up", "Ad-hoc correction"):
+            with self.subTest(title=title):
+                plan = iv.build(inv([line("PLAN", 100.0, "c1", *JAN), line("PURCHASE", 50.0),
+                                     line("CUSTOM", -20.0, None, title=title)]), URNS)
+                self.assertEqual(plan.lines, {("HD0001CW", "7100"): 10000, ("HD0001CW", "1010"): 3000})
+
+    def test_amount_equal_to_ad_hoc_or_fees_goes_there(self):
+        adhoc = iv.build(inv([line("PLAN", 100.0, "c1", *JAN), line("PURCHASE", 75.0),
+                              line("CUSTOM", -75.0, None, title="Correction")]), URNS)
+        self.assertEqual(adhoc.lines, {("HD0001CW", "7100"): 10000, ("HD0001CW", "1010"): 0})
+        fees = iv.build(inv([line("PLAN", 8.0, "c1", "2026-12-07", "2026-12-07"), line("PURCHASE", 75.0),
+                             line("CUSTOM", -8.0, "c1", title="cancelling out the extras")]), URNS)  # City 685
+        self.assertEqual(fees.lines, {("HD0001CW", "1000"): 0, ("HD0001CW", "1010"): 7500})
+        self.assertEqual(fees.total, 7500)
+
+    def test_otherwise_split_pro_rata_rounding_on_ad_hoc(self):
+        plan = iv.build(inv([line("PLAN", 100.0, "c1", *JAN), line("PURCHASE", 50.0),
+                             line("CUSTOM", -10.0, None, title="Goodwill")]), URNS)
+        self.assertEqual(plan.lines, {("HD0001CW", "7100"): 9334, ("HD0001CW", "1010"): 4666})
+        self.assertEqual(plan.fee_7100, 9334)
+
+    def test_cut_off_or_paid_titles_are_asked(self):  # City 680/497/662, West 717/690/720, CW 656
+        for title in ("Referral reward (see famly new…", "Otto's Dec fees already paid", "Payment November 5",
+                      "already paid", "Credit for wrong funding calcu..."):
+            with self.subTest(title=title), self.assertRaises(iv.Hold) as ctx:
+                iv.build(inv([line("PLAN", 100.0, "c1", *JAN), line("CUSTOM", -5.0, None, title=title)]), URNS)
+            self.assertEqual(ctx.exception.note, "adjustment_decision")
+
+    def test_decisions(self):
+        lines = [line("PLAN", 1170.0, "c1", *JAN), line("PURCHASE", 150.0),
+                 line("CREDIT", -300.0, None, title="Ad Hoc already paid externally…")]  # City 497
+        out = iv.build(inv(lines), URNS, iv.D_LEAVE_OUT)
+        self.assertEqual(out.lines, {("HD0001CW", "7100"): 117000})
+        self.assertEqual((out.total, out.fee_7100), (117000, 117000))
+        self.assertEqual(iv.build(inv(lines), URNS, iv.D_SKIP).skip, "decided_skip")
+        fees = iv.build(inv(lines), URNS, iv.D_PLAN)
+        self.assertEqual(fees.lines, {("HD0001CW", "7100"): 87000, ("HD0001CW", "1010"): 15000})
+        with self.assertRaises(iv.Hold) as ctx:  # 150 - 300 < 0
+            iv.build(inv(lines), URNS, iv.D_ADHOC)
+        self.assertEqual(ctx.exception.note, "negative_line")
+        split = iv.build(inv(lines), URNS, iv.D_SPLIT)
+        self.assertEqual(split.lines, {("HD0001CW", "7100"): 90410, ("HD0001CW", "1010"): 11590})
+        with self.assertRaises(iv.Hold) as ctx:
+            iv.build(inv([line("PLAN", 10.0, "c1", *JAN), line("CUSTOM", -1.0, None, title="paid")]), URNS, iv.D_ADHOC)
+        self.assertEqual(ctx.exception.note, "decision_impossible")
+
+    def test_skips_note_bh_and_zero(self):
+        note = inv([line("PLAN", 1437.0, "c1", "2027-02-01", "2027-02-28")])  # City 636
+        note["note"] = "Clearing nursery month paid in advance through Xero."
+        self.assertEqual(iv.build(note, URNS).skip, "paid_in_advance_in_xero")
+        bh = inv([line("PURCHASE", 480.0), line("CUSTOM", -480.0, "c1", title="Bright Horizons Back-up Care 1…")])
+        self.assertEqual(iv.build(bh, URNS).skip, "credit_line_paid_elsewhere")  # City 736
+        zero = inv([line("PURCHASE", 90.0), line("CUSTOM", -90.0, None, title="already paid")])  # West 690
+        self.assertEqual(iv.build(zero, URNS, iv.D_ADHOC).skip, "zero_total")
+
+    def test_negative_total_still_held(self):  # City 680: a credit on account needs a credit note (later)
+        with self.assertRaises(iv.Hold) as ctx:
+            iv.build(inv([line("PLAN", 128.29, "c1", *JAN), line("CREDIT", -150.0, None, title="Referral…")]),
+                     URNS, iv.D_PLAN)
+        self.assertEqual(ctx.exception.note, "negative_line")
+        with self.assertRaises(iv.Hold) as ctx:
+            iv.build(inv([line("PURCHASE", 5.0), line("CUSTOM", -2.0, None, title="x")], amount=4.0), URNS)
+        self.assertEqual(ctx.exception.note, "total_mismatch")
+
+
+class DecisionFlowTests(SyncBase):
+    def setUp(self):
+        super().setUp()
+        self.asked = []
+
+    def run_ask(self, client, invoices, live=True):
+        return iv.run_site("HDCW", invoices, URNS, client, live, self.posts.append, today=date(2026, 12, 10),
+                           store_path=self.path, ask=lambda text, value: self.asked.append((text, value)))
+
+    def click(self, action, value):
+        from actions.xero_sync import decision
+        from unittest import mock
+        with mock.patch.object(store, "store_path", return_value=self.path):
+            return decision.handle_click(action, value, "U1")
+
+    LINES = [line("PLAN", 1170.0, "c1", *JAN), line("PURCHASE", 150.0),
+             line("CREDIT", -300.0, None, title="Ad Hoc already paid externally…")]
+
+    def test_ask_once_click_once_then_applied(self):
+        from integrations import slack
+        client = FakeXero()
+        for _ in range(2):
+            run = self.run_ask(client, [inv(self.LINES)])
+        self.assertEqual((run.rows[0].outcome, run.rows[0].note), (iv.HELD, "adjustment_decision"))
+        self.assertEqual(len(self.asked), 1)
+        text, value = self.asked[0]
+        self.assertIn("Famly invoice 101", text)
+        self.assertIn("Ad Hoc already paid externally", text)
+        self.assertTrue(value.startswith("f101:"))
+        self.assertEqual(client.writes, [])
+        self.assertIn("Recorded", self.click(slack.ACTION_XERO_LEAVE_OUT, value))
+        self.assertIn("already been answered", self.click(slack.ACTION_XERO_SKIP, value))
+        self.assertIn("out of date", self.click(slack.ACTION_XERO_SKIP, "f101:wrong"))
+        self.assertIn("Unknown", self.click(slack.ACTION_XERO_SKIP, "f999:x"))
+        run = self.run_ask(client, [inv(self.LINES)])
+        self.assertEqual(run.rows[0].outcome, iv.PUSHED)
+        self.assertEqual(client.writes[0][1]["LineItems"][0]["UnitAmount"], 1170.0)
+        self.assertEqual(client.writes[0][1]["LineItems"][0]["AccountCode"], "7100")
+
+    def test_changed_invoice_asked_again_old_decision_ignored(self):
+        from integrations import slack
+        client = FakeXero()
+        self.run_ask(client, [inv(self.LINES)])
+        self.click(slack.ACTION_XERO_SKIP, self.asked[0][1])
+        changed = self.LINES[:2] + [line("CREDIT", -150.0, None, title="Ad Hoc already paid externally…")]
+        run = self.run_ask(client, [inv(changed)])
+        self.assertEqual(run.rows[0].note, "adjustment_decision")
+        self.assertEqual(len(self.asked), 2)
+        self.assertIn("out of date", self.click(slack.ACTION_XERO_FEES, self.asked[0][1]))
+
+    def test_impossible_decision_asked_again(self):
+        from integrations import slack
+        client = FakeXero()
+        lines = [line("PLAN", 100.0, "c1", *JAN), line("CUSTOM", -5.0, None, title="paid")]
+        self.run_ask(client, [inv(lines)])
+        self.click(slack.ACTION_XERO_ADHOC, self.asked[0][1])
+        run = self.run_ask(client, [inv(lines)])
+        self.assertEqual(run.rows[0].note, "decision_impossible")
+        self.assertEqual(len(self.asked), 2)
+        self.assertIn("does not fit", self.asked[1][0])
+        self.click(slack.ACTION_XERO_FEES, self.asked[1][1])
+        self.assertEqual(self.run_ask(client, [inv(lines)]).rows[0].outcome, iv.PUSHED)
+
+    def test_dry_run_never_asks_or_stores(self):
+        self.run_ask(FakeXero(), [inv(self.LINES)], live=False)
+        self.assertEqual(self.asked, [])
+        self.assertIsNone(store.decision_for("f101", iv.fingerprint(inv(self.LINES)), self.path))
