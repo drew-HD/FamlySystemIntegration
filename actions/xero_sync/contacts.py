@@ -46,7 +46,7 @@ SHARED, WOULD_SHARE = "shared", "would_share"  # a duplicate Famly payer uses it
 LINKED_OUTCOMES = {LINKED_OK, NAME_UPDATED, LINKED_EXISTING, CREATED}
 # hold notes
 AMBIGUOUS = "ambiguous"
-ALREADY_CODED, XERO_REJECTED = "contact_has_bp_code", "xero_rejected"
+ALREADY_CODED, XERO_REJECTED = "email_used_by_other_payer", "xero_rejected"
 PRIMARY_HELD, SHARE_BROKEN = "duplicate_primary_held", "shared_payer_no_longer_duplicate"
 CODE_CONTACT_MISSING = "code_contact_missing"
 HOLD_TEXT = {
@@ -197,10 +197,11 @@ class SiteSync:
         self.dup_codes: set = set()
         self.new_holds: list[str] = []  # new or changed holds this run: ONE Slack summary at the end
         self.person_email_left: list[str] = []  # links where Xero kept a contact person's email
-        # emails / URNs / contact ids a payer has claimed this run (link or would-link): a second payer matching
-        # one of them is held, never linked or created over it
+        # claimed this run (link or would-link): a second payer with a claimed email (different name) is held;
+        # a claimed contact is skipped when matching, so that payer gets its own contact
         self.claimed_emails: set = set()
         self.claimed_ids: set = set()
+        self.email_owners: dict[str, set] = {}  # contact id -> payers whose email it carries (reserved for them)
 
     def load(self) -> None:
         self.contacts = self.client.list_contacts()
@@ -210,6 +211,17 @@ class SiteSync:
                 if code in self.by_code:
                     self.dup_codes.add(code)
                 self.by_code[code] = c
+
+    def reserve(self, payers: list[BillPayer]) -> None:
+        """A contact carrying a payer's email is reserved for that payer: another payer's URN/name match never
+        takes it first, whatever the order of the run."""
+        emails: dict[str, set] = {}
+        for p in payers:
+            if p.email:
+                emails.setdefault(p.email, set()).add(p.id)
+        for c in self.contacts:
+            if _email(c) in emails:
+                self.email_owners[c.get("ContactID")] = emails[_email(c)]
 
     def _claim(self, contact: dict | None, payer: BillPayer, urns: set) -> None:
         if payer.email:
@@ -237,7 +249,8 @@ class SiteSync:
         if payer.email and payer.email in self.claimed_emails:  # a different person with the same email
             return self.hold(payer, ALREADY_CODED, code)
         _, contact = match(payer, urns, self.contacts,
-                           taken=lambda c: bool(CODE_RE.match(_account(c))) or c.get("ContactID") in self.claimed_ids)
+                           taken=lambda c: bool(CODE_RE.match(_account(c))) or c.get("ContactID") in self.claimed_ids
+                           or payer.id not in self.email_owners.get(c.get("ContactID"), {payer.id}))
         self._claim(contact, payer, urns)
         if not self.live:
             return Row(payer.id, self.site, WOULD_LINK if contact else WOULD_CREATE, "",
@@ -301,6 +314,7 @@ def run_site(site: str, suffix: str, payers: list[BillPayer], urns_by_child: dic
              post: Callable[[str], None], limit: int | None = None, store_path: Path | None = None) -> list[Row]:
     sync = SiteSync(site, suffix, client, live, post, store_path)
     sync.load()
+    sync.reserve(payers)
     rows = []
     primary_of = duplicates(payers, store_path)  # grouped over ALL payers, so --limit never splits a pair
     chosen = list(payers[:limit] if limit else payers)

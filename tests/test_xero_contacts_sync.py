@@ -266,6 +266,13 @@ class SyncTests(Tmp):
                                       payer("d", "dad@x.com", name="Dad Parent")])  # both pay for c1 (HD0001CW)
         self.assertEqual([r.outcome for r in rows], [cs.LINKED_EXISTING, cs.CREATED])
 
+    def test_email_match_beats_an_earlier_name_only_match(self):
+        client = FakeXero([contact("x", "real@x.com", "", name="Pat Parent")])
+        rows = self.run_site(client, [payer("bp1", "pat@x.com", ("c1",)),  # name only, runs first
+                                      payer("bp2", "real@x.com", ("c2",), name="Pat P. Parent")], urns={})
+        self.assertEqual({r.bill_payer_id: r.outcome for r in rows}, {"bp1": cs.CREATED, "bp2": cs.LINKED_EXISTING})
+        self.assertEqual(rows[1].xero_contact_id, "x")
+
     def test_limit_never_splits_a_duplicate_pair(self):
         store.allocate("bp1", "HDCW", "CW", self.path)  # bp1 is the primary (it has the code), listed last
         client = FakeXero([contact("x", "", "BP0001CW", name="Pat Parent")])
