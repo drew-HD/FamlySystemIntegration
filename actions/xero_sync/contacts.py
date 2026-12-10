@@ -138,7 +138,8 @@ def match(payer: BillPayer, urns: set, contacts: list[dict], taken=lambda c: Fal
     `taken` (already carries a BP code, or another payer got it this run) is never a candidate. A URN-only match
     on a contact with someone else's email is not a candidate (a new contact is created); a name-only match is
     linked whatever its email. Several candidates: the highest score; a tie: active before archived, then the
-    first in Xero's order. Whatever the AccountNumber held is overwritten by the BP code; an archived contact is
+    first in Xero's order. An archived contact is never a candidate (Xero's API cannot edit one; Drew
+    2026-12-10: use the live one), so an archived-only match gets a new contact. Whatever the AccountNumber held is overwritten by the BP code; an archived contact is
     made active and contact persons' emails are cleared by the link itself."""
     def score(c: dict) -> int:
         account_urns = set(URN_IN_TEXT.findall(_account(c)))
@@ -150,7 +151,7 @@ def match(payer: BillPayer, urns: set, contacts: list[dict], taken=lambda c: Fal
         return 4 * by_email + 2 * by_urn + by_name
 
     ranked = [(score(c), c.get("ContactStatus") != "ARCHIVED", -i, c)
-              for i, c in enumerate(contacts) if not taken(c)]
+              for i, c in enumerate(contacts) if not taken(c) and c.get("ContactStatus") != "ARCHIVED"]
     ranked = [r for r in ranked if r[0]]
     if not ranked:
         return "create", None
@@ -167,16 +168,13 @@ MINIMAL_LINK = {"Name", "AccountNumber", "EmailAddress"}
 
 
 def link_extras(contact: dict) -> dict:
-    """Drew 2026-12-09/10: a linked contact loses its email, its contact persons' emails (names kept) and is made
-    active if archived."""
+    """Drew 2026-12-09/10: a linked contact loses its email and its contact persons' emails (names kept)."""
     extras = {"EmailAddress": ""}
     persons = [p for p in contact.get("ContactPersons") or [] if isinstance(p, dict)
                and (str(p.get("FirstName") or "").strip() or str(p.get("LastName") or "").strip())]
     if contact.get("ContactPersons"):  # the list is replaced: unnamed persons are dropped, not sent empty
         extras["ContactPersons"] = [{"FirstName": p.get("FirstName") or "", "LastName": p.get("LastName") or "",
                                      "EmailAddress": "", "IncludeInEmails": False} for p in persons]
-    if contact.get("ContactStatus") == "ARCHIVED":
-        extras["ContactStatus"] = "ACTIVE"
     return extras
 
 
