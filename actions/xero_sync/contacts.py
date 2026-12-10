@@ -119,7 +119,7 @@ def _person_email(c: dict) -> bool:
 
 
 URN_SHAPE = re.compile(r"^HD\d{4}[A-Z]{2}$")
-URN_IN_TEXT = re.compile(r"HD\d{4}[A-Z]{2}")
+URN_IN_TEXT = re.compile(r"\bHD\d{4}[A-Z]{2}\b")
 
 
 def _name(value) -> str:
@@ -135,7 +135,10 @@ def match(payer: BillPayer, urns: set, contacts: list[dict]) -> tuple[str, dict 
     held (another child's URN, an old reference, "TBC") is overwritten by the BP code; an archived contact is
     made active and contact persons' emails are cleared by the link itself."""
     by_email = [c for c in contacts if payer.email and _email(c) == payer.email]
-    by_urn = [c for c in contacts if urns and urns & set(URN_IN_TEXT.findall(_account(c)))]
+    # several URNs in one AccountNumber (old sibling values): every one must be this payer's child, so another
+    # family's child in the same text never links on the URN alone
+    by_urn = [c for c in contacts if urns and (found_urns := set(URN_IN_TEXT.findall(_account(c))))
+              and urns & found_urns and (len(found_urns) == 1 or found_urns <= urns)]
     by_name = [c for c in contacts if payer.name and _name(c.get("Name")) == _name(payer.name)]
     found = {id(c): c for c in by_email + by_urn + by_name}
     if not found:
@@ -161,8 +164,9 @@ def link_extras(contact: dict) -> dict:
     """Drew 2026-12-09/10: a linked contact loses its email, its contact persons' emails (names kept) and is made
     active if archived."""
     extras = {"EmailAddress": ""}
-    persons = [p for p in contact.get("ContactPersons") or [] if isinstance(p, dict)]
-    if persons:
+    persons = [p for p in contact.get("ContactPersons") or [] if isinstance(p, dict)
+               and (str(p.get("FirstName") or "").strip() or str(p.get("LastName") or "").strip())]
+    if contact.get("ContactPersons"):  # the list is replaced: unnamed persons are dropped, not sent empty
         extras["ContactPersons"] = [{"FirstName": p.get("FirstName") or "", "LastName": p.get("LastName") or "",
                                      "EmailAddress": "", "IncludeInEmails": False} for p in persons]
     if contact.get("ContactStatus") == "ARCHIVED":

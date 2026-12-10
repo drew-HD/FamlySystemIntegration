@@ -87,9 +87,24 @@ class MatchTests(unittest.TestCase):
         self.assertEqual(self.v([contact("x", "", "HD0042CW", name="Pat Parent")]), "link")
 
     def test_urn_inside_an_old_sibling_value_matches(self):
-        self.assertEqual(self.v([contact("x", "", "HD0042CW / HD0001CW")]), "link")
-        self.assertEqual(self.v([contact("x", "", "HD0001CW & HD0002CW"), contact("z", "", "HD0001CW")]),
+        both = {"HD0001CW", "HD0042CW"}
+        self.assertEqual(self.v([contact("x", "", "HD0042CW / HD0001CW")], urns=both), "link")
+        self.assertEqual(self.v([contact("x", "", "HD0001CW & HD0042CW"), contact("z", "", "HD0001CW")], urns=both),
                          "hold:ambiguous")
+
+    def test_sibling_value_with_another_familys_child_never_links_on_urn_alone(self):
+        self.assertEqual(self.v([contact("x", "", "HD0001CW / HD0077CW", name="Other")]), "create")
+        self.assertEqual(self.v([contact("x", "", "HD0001CW / HD0002CW", name="Other")],
+                                urns={"HD0001CW", "HD0002CW"}), "link")
+        self.assertEqual(self.v([contact("x", "", "HD0001CWX", name="Other")]), "create")
+        # an email match still links and the code overwrites the old value
+        self.assertEqual(self.v([contact("x", "parent@example.com", "HD0001CW / HD0077CW")]), "link")
+
+    def test_unnamed_contact_person_dropped_not_sent_empty(self):
+        extras = cs.link_extras(contact("x", persons=[{"EmailAddress": "a@b.c"}, {"FirstName": "Al"}]))
+        self.assertEqual(extras["ContactPersons"], [{"FirstName": "Al", "LastName": "", "EmailAddress": "",
+                                                     "IncludeInEmails": False}])
+        self.assertEqual(cs.link_extras(contact("x", persons=[{"EmailAddress": "a@b.c"}]))["ContactPersons"], [])
 
     def test_archived_and_person_email_contacts_link(self):
         self.assertEqual(self.v([contact("x", "parent@example.com", status="ARCHIVED")]), "link")
