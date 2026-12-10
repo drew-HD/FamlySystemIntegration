@@ -30,7 +30,7 @@ logger = logging.getLogger(__name__)
 LONDON = ZoneInfo("Europe/London")
 LOCK_PATH = Path(__file__).resolve().parents[2] / "var" / "adhoc_requests.lock"
 FAMLY_CHILD_URL = "https://app.famly.co/#/account/childProfile/{child_id}/activity"
-_PHONE = re.compile(r"\+?\d[\d \-]{7,}\d")
+_PHONE = re.compile(r"\+?\d(?: ?\d){9,}")   # 10+ digits, spaces allowed (not dates)
 
 
 def enabled() -> bool:
@@ -45,7 +45,8 @@ def _esc(text) -> str:
 
 def _note(text) -> str:
     """Parents' free text: escaped, capped, and anything that looks like a phone number removed."""
-    return _PHONE.sub("[number removed]", _esc(text))[:300]
+    one = " ".join(str(text or "").split())[:300]
+    return _esc(_PHONE.sub("[number removed]", one))
 
 
 def _day(value: str) -> str:
@@ -145,16 +146,22 @@ def run_pass(client, notifier, *, baseline: bool = False, db=None) -> dict:
     still = {p.id for p in pending}
     open_rows = [r for r in store.pending_rows(db) if r["purchase_id"] not in still]
     if open_rows:
-        approved = {p.id: p for p in reads.fetch(client, approved=True, max_pages=5)}
-        rejected = {p.id: p for p in reads.fetch(client, rejected=True, max_pages=5)}
+        approved_list, approved_complete = reads.fetch_all(client, approved=True, max_pages=5)
+        rejected_list, rejected_complete = reads.fetch_all(client, rejected=True, max_pages=5)
+        approved = {p.id: p for p in approved_list}
+        rejected = {p.id: p for p in rejected_list}
+        lookup_complete = approved_complete and rejected_complete
         for row in open_rows:
             pid = row["purchase_id"]
             if pid in approved:
                 status, p = store.APPROVED, approved[pid]
             elif pid in rejected:
                 status, p = store.REJECTED, rejected[pid]
-            else:
+            elif lookup_complete:
                 status, p = store.GONE, None
+            else:   # the look-up was cut off: it may be resolved further back; ask again next pass
+                logger.info("ADHOC REQUEST purchase=%s not found in a cut-off look-up; left pending", pid)
+                continue
             if row["slack_ref"] and not notifier.update(row["slack_ref"], resolved_text(p, status)):
                 logger.warning("ADHOC REQUEST purchase=%s message not updated; retried next pass", pid)
                 continue

@@ -28,7 +28,10 @@ def handle(args: argparse.Namespace):
     client, notifier = GraphQLClient(), runner.SlackNotifier()
     if args.digest:
         result = runner.locked(lambda: runner.run_digest(client, notifier))
-        return {"digest": result if result is not None else "locked"}
+        if result is None:
+            print("adhoc-requests: another run holds the lock; nothing done")
+            return 0
+        return {"digest": result}
     result = runner.locked(lambda: runner.run_pass(client, notifier, baseline=args.baseline))
     if result is None:
         print("adhoc-requests: another run holds the lock; nothing done")

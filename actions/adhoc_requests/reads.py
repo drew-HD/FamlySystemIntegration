@@ -1,7 +1,8 @@
 """Read Famly purchases (the PurchasesOverviewList query the Famly app uses on its Purchases page). Read-only.
 
 `fetch(client, approved=..., max_pages=...)` reads every catalogued nursery (reference/catalogue.json `sites`),
-one call per nursery so each purchase carries its nursery label, following the cursor. A failed call RAISES:
+one call per nursery so each purchase carries its nursery label, following the cursor. A failed call, no
+configured nursery, or (for `fetch`) the page cap reached RAISES:
 the runner then does nothing that pass, so a Famly outage never looks like "every request was resolved".
 Names are held in memory for the Slack message only.
 """
@@ -91,12 +92,22 @@ def parse(raw: dict, site: str) -> Purchase | None:
     )
 
 
-def fetch(client, *, approved: bool | None = None, rejected: bool | None = None, max_pages: int = 10) -> list[Purchase]:
-    """Every purchase matching the filter across all nurseries (newest first per nursery). Raises on a failed call."""
+class IncompleteRead(RuntimeError):
+    """The read could not cover every purchase (no nurseries configured, or the page cap reached)."""
+
+
+def fetch_all(client, *, approved: bool | None = None, rejected: bool | None = None,
+              max_pages: int = 10) -> tuple[list[Purchase], bool]:
+    """(purchases matching the filter across all nurseries, complete). `complete` is False when the page cap was
+    reached with a cursor left. Raises IncompleteRead when no nursery is configured, and on any failed call."""
+    nurseries = sites()
+    if not nurseries:
+        raise IncompleteRead("no institutionId in reference/catalogue.json sites")
     out: list[Purchase] = []
-    for label, inst in sites():
+    complete = True
+    for label, inst in nurseries:
         after = None
-        for _ in range(max_pages):
+        for page_no in range(max_pages):
             variables = {"institutionSetIds": [inst], "count": PAGE_SIZE, "ordering": "ByCreation"}
             if approved is not None:
                 variables["approved"] = approved
@@ -113,4 +124,14 @@ def fetch(client, *, approved: bool | None = None, rejected: bool | None = None,
             after = page.get("cursor")
             if len(rows) < PAGE_SIZE or not after:
                 break
+            if page_no == max_pages - 1:
+                complete = False
+    return out, complete
+
+
+def fetch(client, *, approved: bool | None = None, rejected: bool | None = None, max_pages: int = 10) -> list[Purchase]:
+    """Like fetch_all, but every purchase or nothing: raises IncompleteRead when the page cap is reached."""
+    out, complete = fetch_all(client, approved=approved, rejected=rejected, max_pages=max_pages)
+    if not complete:
+        raise IncompleteRead(f"more than {max_pages} pages of purchases")
     return out

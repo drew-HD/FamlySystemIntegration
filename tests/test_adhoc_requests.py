@@ -9,11 +9,11 @@ from actions.adhoc_requests import reads, runner, store
 SITES = [("Westminster", "inst-w")]
 
 
-def purchase(pid, *, approved=False, rejected=False, child="Nora Hobson", note="Ad Hoc Request - Afternoon 11/12"):
+def purchase(pid, *, approved=False, rejected=False, child="Test Child", note="Please book an afternoon"):
     return {
         "id": pid, "createdAt": "2026-12-10T14:27:13Z",
         "approvedAt": "2026-12-10T15:00:00Z" if approved else None,
-        "approvedBy": {"name": {"fullName": "Erika Maneja"}} if approved else None,
+        "approvedBy": {"name": {"fullName": "Staff One"}} if approved else None,
         "rejectedAt": "2026-12-10T15:00:00Z" if rejected else None,
         "rejectedBy": {"name": {"fullName": "Sam Staff"}} if rejected else None,
         "rejectionMessage": "Room full" if rejected else None,
@@ -39,6 +39,24 @@ class FakeClient:
             raise RuntimeError("famly down")
         key = "approved" if variables.get("approved") is True else "rejected" if variables.get("rejected") else "pending"
         return {"data": {"finance": {"purchases": {"filter": {"purchases": self.lists[key], "cursor": None}}}}}
+
+
+class EndlessClient:
+    """Every page is full and has a cursor (more than the page cap). pending_empty: the pending read is empty."""
+
+    def __init__(self, pending_empty=False):
+        self.pending_empty, self.calls, self.n = pending_empty, [], 0
+
+    def execute(self, path, variables, op):
+        self.calls.append(dict(variables))
+        if self.pending_empty and variables.get("approved") is False:
+            return {"data": {"finance": {"purchases": {"filter": {"purchases": [], "cursor": None}}}}}
+        rows = []
+        for _ in range(reads.PAGE_SIZE):
+            self.n += 1
+            rows.append(purchase(f"x{self.n}", approved=variables.get("approved") is True,
+                                 rejected=bool(variables.get("rejected"))))
+        return {"data": {"finance": {"purchases": {"filter": {"purchases": rows, "cursor": "next"}}}}}
 
 
 class FakeNotifier:
@@ -77,8 +95,8 @@ class AdhocRequestsTest(unittest.TestCase):
         self.run_pass(client, n)
         self.assertEqual(len(n.posts), 1)
         text = n.posts[0]
-        for part in ("Nora Hobson", "Westminster", "Hatchlings", "Fri 11 Dec 2026: Afternoon 13:00-18:30",
-                     "£75.00", "Ad Hoc Request", "childProfile/child-p1"):
+        for part in ("Test Child", "Westminster", "Hatchlings", "Fri 11 Dec 2026: Afternoon 13:00-18:30",
+                     "£75.00", "Please book an afternoon", "childProfile/child-p1"):
             self.assertIn(part, text)
         self.assertEqual(client.calls[0]["institutionSetIds"], ["inst-w"])
         self.assertIs(client.calls[0]["approved"], False)
@@ -96,7 +114,7 @@ class AdhocRequestsTest(unittest.TestCase):
                                           rejected=[purchase("p2", rejected=True)]), n)
         self.assertEqual(counts["resolved"], 2)
         texts = dict(n.updates)
-        self.assertIn("approved* by Erika Maneja", texts["C1:1.0"])
+        self.assertIn("approved* by Staff One", texts["C1:1.0"])
         self.assertIn("rejected* by Sam Staff", texts["C1:2.0"])
         self.assertIn("Room full", texts["C1:2.0"])
         self.assertEqual(store.counts(self.db), {"approved": 1, "rejected": 1})
@@ -145,13 +163,38 @@ class AdhocRequestsTest(unittest.TestCase):
             self.run_pass(client, n)
         logged = " ".join(str(a) for c in log.method_calls for a in c.args)
         self.assertIn("p1", logged)
-        self.assertNotIn("Nora", logged)
+        self.assertNotIn("Test Child", logged)
         self.assertNotIn("07700", n.posts[0])
         self.assertEqual(runner.run_digest(client, n, today=date(2026, 12, 12)), 1)
         self.assertIn("waiting 2 days", n.notices[0])
-        self.assertIn("Nora Hobson (Westminster)", n.notices[0])
+        self.assertIn("Test Child (Westminster)", n.notices[0])
         runner.run_digest(FakeClient(), n)
         self.assertIn("none outstanding", n.notices[1])
+
+
+    def test_no_nurseries_configured_raises_and_changes_nothing(self):
+        n = FakeNotifier()
+        self.run_pass(FakeClient(pending=[purchase("p1")]), n)
+        with mock.patch.object(reads, "sites", return_value=[]):
+            with self.assertRaises(reads.IncompleteRead):
+                self.run_pass(FakeClient(), n)
+        self.assertEqual((n.updates, store.counts(self.db)), ([], {"pending": 1}))
+
+    def test_pending_read_past_page_cap_raises(self):
+        client = EndlessClient()
+        with self.assertRaises(reads.IncompleteRead):
+            self.run_pass(client, FakeNotifier())
+        self.assertEqual(len(client.calls), 10)
+
+    def test_cut_off_lookup_leaves_request_pending(self):
+        n = FakeNotifier()
+        self.run_pass(FakeClient(pending=[purchase("p1")]), n)
+        self.run_pass(EndlessClient(pending_empty=True), n)
+        self.assertEqual((n.updates, store.counts(self.db)), ([], {"pending": 1}))
+
+    def test_note_keeps_dates_and_escapes(self):
+        self.assertEqual(runner._note("on 2026-12-11 & <b>"), "on 2026-12-11 &amp; &lt;b&gt;")
+        self.assertIn("[number removed]", runner._note("ring +44 7700 900123"))
 
 
 if __name__ == "__main__":
