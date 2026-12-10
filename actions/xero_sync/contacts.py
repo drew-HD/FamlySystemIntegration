@@ -42,15 +42,20 @@ LINKED_OK, NAME_UPDATED, WOULD_UPDATE_NAME = "linked", "name_updated", "would_up
 LINKED_EXISTING, WOULD_LINK = "linked_existing", "would_link"
 CREATED, WOULD_CREATE = "created", "would_create"
 HELD = "held"
+SHARED, WOULD_SHARE = "shared", "would_share"  # a duplicate Famly payer uses its primary's code and contact
+LINKED_OUTCOMES = {LINKED_OK, NAME_UPDATED, LINKED_EXISTING, CREATED}
 # hold notes
 AMBIGUOUS, EMAIL_MISMATCH = "ambiguous", "email_mismatch"
 ALREADY_CODED, XERO_REJECTED = "contact_has_bp_code", "xero_rejected"
+PRIMARY_HELD, SHARE_BROKEN = "duplicate_primary_held", "shared_payer_no_longer_duplicate"
 CODE_CONTACT_MISSING = "code_contact_missing"
 HOLD_TEXT = {
     AMBIGUOUS: "more than one Xero contact matches (by email, URN or name)",
     EMAIL_MISMATCH: "a Xero contact matches by URN or name but has a different email",
     ALREADY_CODED: "the matching Xero contact is already linked to another bill payer",
     XERO_REJECTED: "Xero rejected the contact write (e.g. a duplicate name)",
+    PRIMARY_HELD: "it duplicates another bill payer (same name and email) that is held",
+    SHARE_BROKEN: "it shares another bill payer's Xero contact but no longer has the same name and email",
     CODE_CONTACT_MISSING: "it was linked, but no Xero contact has its code any more",
 }
 
@@ -146,7 +151,9 @@ def match(payer: BillPayer, urns: set, contacts: list[dict]) -> tuple[str, dict 
     if len(found) > 1:
         return f"hold:{AMBIGUOUS}", None
     c = next(iter(found.values()))
-    if not by_email and _email(c) and (payer.email or not any(x is c for x in by_urn)):
+    urn_and_name = any(x is c for x in by_urn) and any(x is c for x in by_name)
+    if not by_email and _email(c) and not urn_and_name and (payer.email or not any(x is c for x in by_urn)):
+        # URN AND name both on this contact: linked even with another email (likely a backup email; Drew 2026-12-10)
         # URN/name match on a contact with someone else's email. A payer with NO email (none in Famly at all)
         # takes the Xero contact's email as its own (Drew 2026-12-10), but only on a URN match: a name alone
         # could be another family.
@@ -265,6 +272,19 @@ class SiteSync:
         return Row(payer.id, self.site, LINKED_EXISTING if contact else CREATED, code, saved_contact["ContactID"],
                    _email_note(payer))
 
+    def duplicate(self, payer: BillPayer, primary: BillPayer, primary_row: Row) -> Row:
+        """Same name + email as `primary`: one Xero contact for both (Drew 2026-12-10). No Xero write."""
+        if primary_row.outcome in LINKED_OUTCOMES:
+            if self.live:
+                store.set_shared(payer.id, primary.id, self.site, self.store_path)
+                logger.info("xero contacts: bill payer %s shares %s with %s", payer.id, primary_row.code, primary.id)
+            return Row(payer.id, self.site, SHARED if self.live else WOULD_SHARE, primary_row.code,
+                       primary_row.xero_contact_id, f"shares_with:{primary.id}")
+        if primary_row.outcome in (WOULD_LINK, WOULD_CREATE, WOULD_UPDATE_NAME):
+            return Row(payer.id, self.site, WOULD_SHARE, primary_row.code, primary_row.xero_contact_id,
+                       f"shares_with:{primary.id}")
+        return self.hold(payer, PRIMARY_HELD)
+
     def _linked(self, payer: BillPayer, code: str, contact: dict) -> Row:
         cid = contact.get("ContactID", "")
         archived = contact.get("ContactStatus") == "ARCHIVED"
@@ -292,10 +312,30 @@ def run_site(site: str, suffix: str, payers: list[BillPayer], urns_by_child: dic
     sync = SiteSync(site, suffix, client, live, post, store_path)
     sync.load()
     rows = []
+    primary_of = duplicates(payers, store_path)  # grouped over ALL payers, so --limit never splits a pair
+    chosen = list(payers[:limit] if limit else payers)
+    chosen_ids = {p.id for p in chosen}
+    by_id = {p.id: p for p in payers}
+    for dup_id in [i for i in chosen_ids if i in primary_of]:
+        if primary_of[dup_id] not in chosen_ids:  # run the primary too
+            chosen.append(by_id[primary_of[dup_id]])
+            chosen_ids.add(primary_of[dup_id])
+    done: dict[str, Row] = {}
     try:
-        for payer in payers[:limit] if limit else payers:
+        for payer in chosen:  # primaries (and everyone else) first, duplicates after their primary
+            if payer.id in primary_of:
+                continue
+            if store.shared_primary(payer.id, store_path):  # shared once, pair broken: never matched on its own
+                rows.append(sync.hold(payer, SHARE_BROKEN))
+                continue
             urns = {str(urns_by_child.get(c) or "").strip().upper() for c in payer.child_ids} - {""}
-            rows.append(sync.one(payer, urns))
+            done[payer.id] = row = sync.one(payer, urns)
+            rows.append(row)
+        for payer in chosen:
+            if payer.id in primary_of:
+                primary_row = done.get(primary_of[payer.id])
+                rows.append(sync.duplicate(payer, by_id[primary_of[payer.id]], primary_row) if primary_row
+                            else sync.hold(payer, PRIMARY_HELD))
     finally:  # holds already stored must reach Slack even if a later payer stops the run
         if sync.new_holds:
             post(summary_text(site, sync.new_holds))
@@ -303,6 +343,31 @@ def run_site(site: str, suffix: str, payers: list[BillPayer], urns_by_child: dic
             post(f"Xero sync ({site}): linked, but Xero kept a contact person's email on {len(sync.person_email_left)} "
                  "contact(s); remove it by hand:\n" + "\n".join(f"- {x}" for x in sync.person_email_left[:30]))
     return rows
+
+
+def duplicates(payers: list[BillPayer], store_path: Path | None = None) -> dict[str, str]:
+    """{duplicate payer id: primary payer id} for payers with the same name AND email (both non-empty).
+    A payer with its own code is never made a duplicate. The primary: one already recorded as primary, else one
+    with a code, else the first in Famly's order."""
+    groups: dict[tuple, list[BillPayer]] = {}
+    for p in payers:
+        if p.email and p.name:
+            groups.setdefault((_name(p.name), p.email), []).append(p)
+    out = {}
+    for group in groups.values():
+        if len(group) < 2:
+            continue
+        coded = [p for p in group if (store.get(p.id, store_path) or {}).get("code")]
+        shared = {p.id for p in group if store.shared_primary(p.id, store_path)}
+        recorded = {store.shared_primary(p.id, store_path) for p in group} - {""}
+        primary = (next((p for p in group if p.id in recorded), None) or (coded[0] if coded else None)
+                   or next((p for p in group if p.id not in shared), None))
+        if primary is None:  # every member shares a primary that left the group: each is held SHARE_BROKEN
+            continue
+        for p in group:
+            if p is not primary and p not in coded:
+                out[p.id] = primary.id
+    return out
 
 
 SUMMARY_LINES = 30
