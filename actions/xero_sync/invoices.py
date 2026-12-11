@@ -45,6 +45,7 @@ ADJUST_TYPES = ("CUSTOM", "CREDIT")
 NOTE_PAID_IN_XERO = re.compile(r"paid\s+in\s+advance\s+through\s+xero", re.I)
 # An adjustment line Drew decides in Slack: title cut off by Famly, or it says paid / payment (Drew 2026-12-10)
 ASK_TITLE = re.compile(r"…|\.\.\.\s*$|\bpaid\b|\bpayments?\b", re.I)
+MONTH_NAMES = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 ADHOC_TITLE = re.compile(r"ad[\s-]*hoc|bright\s*horizons|\bbh\b", re.I)
 # Slack decisions for an invoice's adjustment lines (store.invoice_decisions)
 D_PLAN, D_ADHOC, D_SPLIT, D_LEAVE_OUT, D_SKIP = "plan", "adhoc", "split", "leave_out_adhoc", "skip"
@@ -160,13 +161,23 @@ class Plan:
     fee_7100: int = 0
     cancelled: bool = False
     skip: str = ""
+    fee_months: list = field(default_factory=list)   # the months the fee lines cover (YYYY-MM), for the line text
 
     @property
     def reference(self) -> str:
         return f"Famly {self.invoice_no}"
 
+    def describe(self, account: str, urn: str) -> str:
+        """The Xero line text. Nursery fee lines show the month(s) they cover (Drew 2026-12-11): "Nursery Fees (Jan)
+        HD0001CL", or "Nursery Fees (Jan–Mar) HD0001CL" when paid in advance. Other lines keep their label."""
+        if account in (FEES, FEES_NEXT, FEES_ADVANCE) and self.fee_months:
+            names = [MONTH_NAMES[int(m[5:7]) - 1] for m in (self.fee_months[0], self.fee_months[-1])]
+            span = names[0] if len(self.fee_months) == 1 else f"{names[0]}\u2013{names[1]}"
+            return f"Nursery Fees ({span}) {urn}"
+        return f"{LABEL[account]} {urn}"
+
     def xero_invoice(self, contact_id: str) -> dict:
-        lines = [{"Description": f"{LABEL[acct]} {urn}", "Quantity": 1, "UnitAmount": cents / 100,
+        lines = [{"Description": self.describe(acct, urn), "Quantity": 1, "UnitAmount": cents / 100,
                   "AccountCode": acct, "TaxType": "NONE"}
                  for (urn, acct), cents in sorted(self.lines.items())]
         return {"Type": "ACCREC", "Contact": {"ContactID": contact_id}, "Date": self.date.isoformat(),
@@ -244,6 +255,7 @@ def build(inv: dict, urns: dict, decision: str | None = None) -> Plan:
     if fee_lines:
         splits = [(urn, cents, split_by_days(cents, start, end)) for urn, cents, start, end in fee_lines]
         months = sorted({m for _, _, s in splits for m in s})
+        plan.fee_months = months
         inv_month = _month(plan.date)
         if len(months) > 1:
             account = FEES_ADVANCE

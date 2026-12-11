@@ -29,7 +29,7 @@ class ContactsSync:
         from actions.pull_roster.runner import _public_client, fetch_children_and_contacts
         from core.worker_loop import file_lock
         from integrations import catalogue
-        from integrations.slack import post_notice
+        from integrations.slack import post_xero_notice
 
         if args.confirm and contacts.sync_mode() != "live":
             print("Refused: --confirm needs XERO_SYNC_MODE=live", file=sys.stderr)
@@ -54,7 +54,7 @@ class ContactsSync:
                     payers = contacts.read_bill_payers(gql, site_id)
                     urns = {c.id: c.external_id for c in children if c.id}
                     site_rows = contacts.run_site(site, suffix, payers, urns, xero.XeroClient(site), live,
-                                                  post_notice, limit=args.limit)
+                                                  post_xero_notice, limit=args.limit)
                 except (xero.XeroError, xero.XeroConfigError) as exc:
                     summary[site] = f"failed: {exc}"
                     show_rejections(site)
@@ -93,7 +93,7 @@ class InvoicesSync:
         from core.rest_client import RestClient
         from core.worker_loop import file_lock
         from integrations import catalogue
-        from integrations.slack import post_notice, post_xero_decision
+        from integrations.slack import post_xero_decision, post_xero_notice
 
         if args.confirm and contacts.sync_mode() != "live":
             print("Refused: --confirm needs XERO_SYNC_MODE=live", file=sys.stderr)
@@ -118,7 +118,7 @@ class InvoicesSync:
                     urns = {c.id: c.external_id for c in children if c.id}
                     payers = contacts.read_bill_payers(gql, site_id)
                     famly_invoices = invoices.read_invoices(rest, site_id, [p.id for p in payers])
-                    run = invoices.run_site(site, famly_invoices, urns, xero.XeroClient(site), live, post_notice,
+                    run = invoices.run_site(site, famly_invoices, urns, xero.XeroClient(site), live, post_xero_notice,
                                             limit=args.limit, ask=post_xero_decision)
                 except (xero.XeroError, xero.XeroConfigError) as exc:
                     summary[site] = f"failed: {exc}"
