@@ -17,8 +17,8 @@ def add_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--confirm", action="store_true", help="Write: one PATCH per contact, never retried")
 
 
-def payer_children(gql, sites=None) -> dict:
-    """{bill payer id: [child ids]} for every site. Raises if any site cannot be read (nothing is written then:
+def payer_children(gql, sites=None, emails=None) -> dict:
+    """{bill payer id: [child ids]} for every site (and each payer's email into `emails`, memory only). Raises if any site cannot be read (nothing is written then:
     a missing site would wrongly list its payers as not in Famly)."""
     from actions.xero_sync import contacts
     from core import xero
@@ -32,6 +32,8 @@ def payer_children(gql, sites=None) -> dict:
             raise RuntimeError(f"no Famly institution id for {site}")
         for payer in contacts.read_bill_payers(gql, site_id):
             out[payer.id] = list(payer.child_ids)
+            if emails is not None:
+                emails[payer.id] = payer.email
     return out
 
 
@@ -49,4 +51,6 @@ def handle(args: argparse.Namespace):
             print("Refused: another hubspot-bp-code-sync run holds the lock", file=sys.stderr)
             raise SystemExit(3)
         hubspot = HubSpotDealWriter() if args.confirm else HubSpotClient()
-        return runner.run(hubspot, payer_children(_public_client()), operations_deals, confirm=args.confirm)
+        emails: dict = {}
+        children = payer_children(_public_client(), emails=emails)
+        return runner.run(hubspot, children, operations_deals, confirm=args.confirm, payer_emails=emails)
