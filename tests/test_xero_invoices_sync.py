@@ -730,6 +730,10 @@ class LineTextTests(unittest.TestCase):
                                     line("PLAN", 100.0, "c1", "2027-02-01", "2027-02-28"),
                                     line("PLAN", 100.0, "c1", "2027-03-01", "2027-03-31")]),
                          ["Nursery Fees (Jan–Mar) HD0001CW"])               # paid in advance (7102)
+        self.assertEqual(self.text([line("PLAN", 100.0, "c1", "2026-12-01", "2026-12-31"),
+                                    line("PLAN", 100.0, "c1", "2027-01-01", "2027-01-31"),
+                                    line("PLAN", 100.0, "c1", "2027-02-01", "2027-02-28")]),
+                         ["Nursery Fees (Dec–Feb) HD0001CW"])               # across the year end
 
     def test_ad_hoc_and_deposit_lines_unchanged(self):
         texts = self.text([line("PLAN", 100.0, "c1", "2026-12-01", "2026-12-31"), line("PURCHASE", 20.0, "c2")])
