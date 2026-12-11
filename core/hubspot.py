@@ -328,6 +328,23 @@ class HubSpotClient:
                 return found
         raise HubSpotError("contact search did not end")
 
+    def contacts_email_history(self, contact_ids: list) -> dict:
+        """READ-ONLY (a POST batch read): {contact id: (current email, [history entries, newest first])} for up to
+        100 contacts. Used by `hubspot-email-restore`. Values are never logged."""
+        if not contact_ids or len(contact_ids) > 100:
+            raise ValueError("contacts_email_history takes 1 to 100 contacts")
+        body = self._call("POST", "/crm/v3/objects/contacts/batch/read",
+                          json_body={"inputs": [{"id": str(c)} for c in contact_ids], "properties": ["email"],
+                                     "propertiesWithHistory": ["email"]}, ok_statuses=(200, 207))
+        found = {}
+        for row in body.get("results") or []:
+            if not isinstance(row, dict):
+                continue
+            history = (row.get("propertiesWithHistory") or {}).get("email") or []
+            found[str(row.get("id"))] = (str((row.get("properties") or {}).get("email") or ""),
+                                         [h for h in history if isinstance(h, dict)])
+        return found
+
     def get_contact(self, contact_id: str) -> dict:
         body = self._get(
             f"/crm/v3/objects/contacts/{contact_id}",
@@ -607,6 +624,21 @@ class HubSpotDealWriter(HubSpotClient):
                                                 for cid, v in values.items()]},
                           attempts=1, ok_statuses=(200, 207))
         return {str(r.get("id")) for r in body.get("results") or [] if isinstance(r, dict)}
+
+    def write_restored_email(self, contact_id: str, email: str) -> None:
+        """ONE-OFF (`hubspot-email-restore --confirm`, Drew 2026-12-11): put back the `email` HubSpot's Xero app
+        blanked on 2026-12-10. ONE PATCH of `email` only, never retried. The caller checks the contact's email
+        is still blank. Values are never logged.
+
+        Raises:
+            ValueError: a blank value or one without "@" (nothing sent).
+            HubSpotError: the request failed (409 = another contact holds that email).
+        """
+        value = str(email or "").strip()
+        if not value or "@" not in value:
+            raise ValueError("refusing to write a blank or malformed email")
+        self._call("PATCH", f"/crm/v3/objects/contacts/{contact_id}",
+                   json_body={"properties": {"email": value}}, attempts=1)
 
     @staticmethod
     def _bill_payer_type(label_type: dict) -> dict:
