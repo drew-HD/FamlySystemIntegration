@@ -13,6 +13,8 @@ HELP = ("One-off: restore contact emails blanked by HubSpot's Xero app on/after 
 def add_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--confirm", action="store_true",
                         help="Write: one PATCH of email per contact, never retried")
+    parser.add_argument("--source-id", action="append", default=[],
+                        help="An unlabelled integration id (from the dry run's blanked_by column) to treat as Xero")
 
 
 def handle(args: argparse.Namespace):
@@ -22,4 +24,4 @@ def handle(args: argparse.Namespace):
 
     configure_logging()
     hubspot = HubSpotDealWriter() if args.confirm else HubSpotClient()
-    return runner.run(hubspot, confirm=args.confirm)
+    return runner.run(hubspot, confirm=args.confirm, source_ids=args.source_id)

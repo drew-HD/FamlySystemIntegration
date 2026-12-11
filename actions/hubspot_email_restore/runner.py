@@ -4,9 +4,9 @@ history still holds the old values; this puts them back.
 
     * candidates: contacts with no email, modified on/after 2026-12-10 (contact search, read-only);
     * history read in batches of 100 (read-only). A contact is restored only when its newest email change is a
-      blank, made by an INTEGRATION (labelled Xero, or unlabelled) on/after 2026-12-10, and an earlier non-blank
-      value exists: that value is written back. Everything else is listed, never written;
-    * a contact whose email is set again is left alone (`has_email`);
+      blank, made by an INTEGRATION labelled Xero (or unlabelled with a --source-id given) on/after 2026-12-10, and
+      a non-blank value from before 2026-12-10 exists: that value is written back (history sorted by time here). Everything else is listed, never written;
+    * a contact whose email is set again is left alone (`has_email`), checked again just before each write;
     * one PATCH of `email` per contact (`HubSpotDealWriter.write_restored_email`), never retried; 409 (another
       contact holds that email) = `conflict`, for a person to check.
 Dry run (default) writes nothing. CSV in reports/ with contact ids, outcomes and the history source only; emails
@@ -29,6 +29,7 @@ WRITE_PAUSE_SECONDS = 0.15                 # stay well under HubSpot's 10-second
 WOULD_RESTORE, RESTORED, FAILED, CONFLICT = "would_restore", "restored", "failed", "conflict"
 HAS_EMAIL, NO_HISTORY, NOT_XERO, NO_PRIOR, BEFORE = ("has_email", "no_history", "not_xero", "no_prior_value",
                                                      "blanked_before_incident")
+UNREADABLE, CHANGED_DURING = "unreadable_history", "changed_during_incident"
 
 
 def _when(entry: dict) -> datetime | None:
@@ -45,24 +46,34 @@ def _source(entry: dict) -> str:
     return ":".join(str(entry.get(k) or "") for k in ("sourceType", "sourceId", "sourceLabel"))
 
 
-def decide(current: str, history: list) -> tuple[str, str, str]:
-    """(status, value to write or "", source of the blanking change). Memory only."""
+def decide(current: str, history: list, source_ids=()) -> tuple[str, str, str]:
+    """(status, value to write or "", source of the blanking change). Memory only. History is sorted newest first
+    here (never trusting the API's order); an entry with no readable time makes the contact unrestorable. The value
+    restored must date from BEFORE the incident, so nothing written during it (e.g. by the Xero app) comes back."""
     if str(current or "").strip():
         return HAS_EMAIL, "", ""
     if not history:
         return NO_HISTORY, "", ""
-    newest = history[0]
+    timed = [(_when(e), e) for e in history]
+    if any(when is None for when, _ in timed):
+        return UNREADABLE, "", ""
+    timed.sort(key=lambda pair: pair[0], reverse=True)
+    when, newest = timed[0]
     source = _source(newest)
     if str(newest.get("value") or "").strip():
         return NO_PRIOR, "", source                      # history disagrees with the blank: leave it
-    when = _when(newest)
-    if when is None or when < INCIDENT_FROM:
+    if when < INCIDENT_FROM:
         return BEFORE, "", source
     label = str(newest.get("sourceLabel") or "").lower()
-    if newest.get("sourceType") != "INTEGRATION" or (label and "xero" not in label):
+    by_xero = "xero" in label if label else str(newest.get("sourceId") or "") in {str(i) for i in source_ids}
+    if newest.get("sourceType") != "INTEGRATION" or not by_xero:
         return NOT_XERO, "", source
-    for entry in history[1:]:
+    for entry_when, entry in timed[1:]:
         value = str(entry.get("value") or "").strip()
+        if entry_when >= INCIDENT_FROM:
+            if value:
+                return CHANGED_DURING, "", source        # a value written during the incident: a person checks
+            continue
         if value:
             return (WOULD_RESTORE, value, source) if "@" in value else (NO_PRIOR, "", source)
     return NO_PRIOR, "", source
@@ -75,7 +86,7 @@ def candidates(hubspot) -> list:
                                    ["hs_object_id"])
 
 
-def run(hubspot, *, confirm: bool = False, writer=None, reports_dir=None, sleep=time.sleep) -> dict:
+def run(hubspot, *, confirm: bool = False, writer=None, reports_dir=None, sleep=time.sleep, source_ids=()) -> dict:
     ids = [str(c["id"]) for c in candidates(hubspot)]
     rows, values = [], {}
     for start in range(0, len(ids), BATCH):
@@ -85,22 +96,31 @@ def run(hubspot, *, confirm: bool = False, writer=None, reports_dir=None, sleep=
             if cid not in found:
                 rows.append([cid, NO_HISTORY, ""])
                 continue
-            status, value, source = decide(*found[cid])
+            status, value, source = decide(*found[cid], source_ids=source_ids)
             rows.append([cid, status, source])
             if value:
                 values[cid] = value
     if confirm and values:
         writer = writer or hubspot
         by_id = {r[0]: r for r in rows}
-        for cid, value in values.items():
-            try:
-                writer.write_restored_email(cid, value)              # one PATCH, never retried
-                by_id[cid][1] = RESTORED
-            except Exception as exc:  # noqa: BLE001 - one contact must not stop the run
-                code = getattr(exc, "status_code", None)
-                by_id[cid][1] = CONFLICT if code == 409 else FAILED
-                logger.warning("email-restore: contact=%s not restored (%s, HTTP %s)", cid, type(exc).__name__, code)
-            sleep(WRITE_PAUSE_SECONDS)
+        pending = list(values)
+        for start in range(0, len(pending), BATCH):
+            chunk = pending[start:start + BATCH]
+            fresh = hubspot.contacts_email_history(chunk)            # read again just before writing
+            for cid in chunk:
+                current = (fresh.get(cid) or ("?", []))[0]
+                if str(current or "").strip():
+                    by_id[cid][1] = HAS_EMAIL                         # set (or unreadable) since the plan: leave it
+                    continue
+                try:
+                    writer.write_restored_email(cid, values[cid])    # one PATCH, never retried
+                    by_id[cid][1] = RESTORED
+                except Exception as exc:  # noqa: BLE001 - one contact must not stop the run
+                    code = getattr(exc, "status_code", None)
+                    by_id[cid][1] = CONFLICT if code == 409 else FAILED
+                    logger.warning("email-restore: contact=%s not restored (%s, HTTP %s)", cid, type(exc).__name__,
+                                   code)
+                sleep(WRITE_PAUSE_SECONDS)
     target_dir = Path(reports_dir or REPORTS_DIR)
     target_dir.mkdir(parents=True, exist_ok=True)
     tag = "" if confirm else "_dryrun"

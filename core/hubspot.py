@@ -627,8 +627,8 @@ class HubSpotDealWriter(HubSpotClient):
 
     def write_restored_email(self, contact_id: str, email: str) -> None:
         """ONE-OFF (`hubspot-email-restore --confirm`, Drew 2026-12-11): put back the `email` HubSpot's Xero app
-        blanked on 2026-12-10. ONE PATCH of `email` only, never retried. The caller checks the contact's email
-        is still blank. Values are never logged.
+        blanked on 2026-12-10. ONE PATCH of `email` only, never retried. The caller re-reads the contact just
+        before and writes only if its email is still blank. Values are never logged.
 
         Raises:
             ValueError: a blank value or one without "@" (nothing sent).

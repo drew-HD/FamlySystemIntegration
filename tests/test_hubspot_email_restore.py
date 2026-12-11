@@ -21,8 +21,8 @@ def old(value="a@example.com", when="2019-11-14T22:26:34Z", source="FORM"):
 
 
 class FakeHub:
-    def __init__(self, history, fail=None):
-        self.history, self.fail = history, fail or {}
+    def __init__(self, history, fail=None, set_later=()):
+        self.history, self.fail, self.set_later = history, fail or {}, set(set_later)
         self.writes, self.reads, self.searches = [], [], []
 
     def search_contacts(self, filters, properties):
@@ -31,7 +31,9 @@ class FakeHub:
 
     def contacts_email_history(self, ids):
         self.reads.append(list(ids))
-        return {cid: self.history[cid] for cid in ids if self.history[cid] is not None}
+        second = len(self.reads) > 1
+        return {cid: (("new@x.y", []) if second and cid in self.set_later else self.history[cid])
+                for cid in ids if self.history[cid] is not None}
 
     def write_restored_email(self, cid, value):
         self.writes.append((cid, value))
@@ -56,13 +58,26 @@ class RestoreTests(unittest.TestCase):
         self.assertEqual(d("", [])[0], "no_history")
         self.assertEqual(d("", [dict(XERO_BLANK, sourceType="CRM_UI"), old()])[0], "not_xero")
         self.assertEqual(d("", [dict(XERO_BLANK, sourceLabel="Other app"), old()])[0], "not_xero")
-        self.assertEqual(d("", [dict(XERO_BLANK, sourceLabel=""), old()])[0], "would_restore")
+        self.assertEqual(d("", [dict(XERO_BLANK, sourceLabel=""), old()])[0], "not_xero")      # unlabelled: needs id
+        self.assertEqual(d("", [dict(XERO_BLANK, sourceLabel=""), old()], source_ids=["123"])[0], "would_restore")
+        self.assertEqual(d("", [dict(XERO_BLANK, sourceLabel=""), old()], source_ids=["999"])[0], "not_xero")
         self.assertEqual(d("", [dict(XERO_BLANK, timestamp="2026-12-09T23:59:59Z"), old()])[0],
                          "blanked_before_incident")
         self.assertEqual(d("", [dict(XERO_BLANK, timestamp=1796917000386), old()])[0], "would_restore")  # ms
         self.assertEqual(d("", [XERO_BLANK])[0], "no_prior_value")
         self.assertEqual(d("", [XERO_BLANK, old("not-an-email")])[0], "no_prior_value")
         self.assertEqual(d("", [old()])[0], "no_prior_value")                            # history not blank
+
+    def test_a_value_written_during_the_incident_is_never_restored(self):
+        xero_wrote = {"value": "wrong@example.com", "timestamp": "2026-12-10T15:40:00Z", "sourceType": "INTEGRATION",
+                      "sourceId": "123", "sourceLabel": "Xero"}
+        self.assertEqual(runner.decide("", [XERO_BLANK, xero_wrote, old()]), ("changed_during_incident", "",
+                                                                            "INTEGRATION:123:Xero"))
+
+    def test_history_sorted_by_time_and_unreadable_times_refused(self):
+        self.assertEqual(runner.decide("", [old("a@example.com"), XERO_BLANK, old("b@example.com", "2018-01-01T00:00Z")]),
+                         ("would_restore", "a@example.com", "INTEGRATION:123:Xero"))
+        self.assertEqual(runner.decide("", [XERO_BLANK, old(when="garbage")])[0], "unreadable_history")
 
     def test_skips_repeated_blanks_to_the_last_real_value(self):
         self.assertEqual(runner.decide("", [XERO_BLANK, dict(XERO_BLANK), old("b@example.com")])[1], "b@example.com")
@@ -85,6 +100,12 @@ class RestoreTests(unittest.TestCase):
         _, rows = self.run_it(hub, confirm=True)
         self.assertEqual(hub.writes, [("1", "a@example.com"), ("2", "b@example.com"), ("3", "c@example.com")])
         self.assertEqual(rows, {"1": "restored", "2": "conflict", "3": "failed", "4": "not_xero"})
+
+    def test_email_set_after_the_plan_is_left_alone(self):
+        hub = FakeHub({"1": ("", [XERO_BLANK, old()]), "2": ("", [XERO_BLANK, old("b@example.com")])}, set_later={"1"})
+        _, rows = self.run_it(hub, confirm=True)
+        self.assertEqual(hub.writes, [("2", "b@example.com")])
+        self.assertEqual(rows, {"1": "has_email", "2": "restored"})
 
     def test_history_read_in_batches_of_100(self):
         hub = FakeHub({str(i): ("", [XERO_BLANK, old()]) for i in range(250)})
