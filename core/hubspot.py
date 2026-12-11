@@ -330,9 +330,9 @@ class HubSpotClient:
 
     def contacts_email_history(self, contact_ids: list) -> dict:
         """READ-ONLY (a POST batch read): {contact id: (current email, [history entries, newest first])} for up to
-        100 contacts. Used by `hubspot-email-restore`. Values are never logged."""
-        if not contact_ids or len(contact_ids) > 100:
-            raise ValueError("contacts_email_history takes 1 to 100 contacts")
+        50 contacts (HubSpot's limit for history reads). Used by `hubspot-email-restore`. Values are never logged."""
+        if not contact_ids or len(contact_ids) > 50:
+            raise ValueError("contacts_email_history takes 1 to 50 contacts")
         body = self._call("POST", "/crm/v3/objects/contacts/batch/read",
                           json_body={"inputs": [{"id": str(c)} for c in contact_ids], "properties": ["email"],
                                      "propertiesWithHistory": ["email"]}, ok_statuses=(200, 207))

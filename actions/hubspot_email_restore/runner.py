@@ -3,7 +3,7 @@
 history still holds the old values; this puts them back.
 
     * candidates: contacts with no email, modified on/after 2026-12-10 (contact search, read-only);
-    * history read in batches of 100 (read-only). A contact is restored only when its newest email change is a
+    * history read in batches of 50 (read-only; HubSpot's limit). A contact is restored only when its newest email change is a
       blank, made by an INTEGRATION labelled Xero (or unlabelled with a --source-id given) on/after 2026-12-10, and
       a non-blank value from before 2026-12-10 exists: that value is written back (history sorted by time here). Everything else is listed, never written;
     * a contact whose email is set again is left alone (`has_email`), checked again just before each write;
@@ -22,7 +22,7 @@ from pathlib import Path
 logger = logging.getLogger(__name__)
 
 REPORTS_DIR = Path("reports")
-BATCH = 100
+BATCH = 50                                 # HubSpot's limit for property-history batch reads
 INCIDENT_FROM = datetime(2026, 12, 10, tzinfo=timezone.utc)
 WRITE_PAUSE_SECONDS = 0.15                 # stay well under HubSpot's 10-second request limit
 

@@ -107,10 +107,10 @@ class RestoreTests(unittest.TestCase):
         self.assertEqual(hub.writes, [("2", "b@example.com")])
         self.assertEqual(rows, {"1": "has_email", "2": "restored"})
 
-    def test_history_read_in_batches_of_100(self):
-        hub = FakeHub({str(i): ("", [XERO_BLANK, old()]) for i in range(250)})
+    def test_history_read_in_batches_of_50(self):
+        hub = FakeHub({str(i): ("", [XERO_BLANK, old()]) for i in range(120)})
         self.run_it(hub)
-        self.assertEqual([len(r) for r in hub.reads], [100, 100, 50])
+        self.assertEqual([len(r) for r in hub.reads], [50, 50, 20])
 
     def test_emails_never_logged_or_in_the_csv(self):
         hub = FakeHub({"1": ("", [XERO_BLANK, old("secret@example.com")]),
