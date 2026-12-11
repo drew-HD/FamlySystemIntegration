@@ -2,8 +2,9 @@
 contacts by email, and our Xero contacts have none. This job adds the links by BP code instead.
 
     * HubSpot invoices created on/after 2026-12-01 -> our pushed invoice (var/xero_sync.sqlite3): by Xero invoice
-      id when HubSpot has it, else by Xero invoice number only when exactly one of our pushed invoices has it (the
-      three Xero companies number separately). No match = `not_ours`, listed;
+      id when HubSpot has it, else by Xero invoice number only when the number is unique among our pushed invoices
+      and among HubSpot's invoices, and the amount billed equals our total (the three Xero companies number
+      separately, and HubSpot also holds invoices we never pushed). Otherwise listed, never linked;
     * -> its bill payer -> BP code (shared payers: the primary's) -> the ONE contact whose `famly_bill_payer_code`
       is that code -> link the invoice to that contact, and to the operations deals (registry) of the payer's
       children where that contact holds the Bill Payer label;
@@ -28,17 +29,33 @@ NOT_OURS, AMBIGUOUS_NUMBER, NO_PAYER, NO_CODE, NO_CONTACT, SEVERAL_CONTACTS, REA
     "not_ours", "number_in_several_sites", "no_bill_payer", "no_bp_code", "no_contact_with_code",
     "several_contacts_with_code", "read_failed")
 WOULD_LINK, LINKED, ALREADY, FAILED = "would_link", "linked", "already_linked", "failed"
+AMOUNT_DIFFERS = "number_match_amount_differs"
 
 
-def match(invoice: dict, by_id: dict, by_number: dict) -> tuple[dict | None, str]:
-    """(our pushed row, "") or (None, status)."""
+def _cents(value) -> int | None:
+    try:
+        return round(float(value) * 100)
+    except (TypeError, ValueError):
+        return None
+
+
+def match(invoice: dict, by_id: dict, by_number: dict, hubspot_numbers: dict) -> tuple[dict | None, str]:
+    """(our pushed row, "") or (None, status). By Xero invoice id; else by Xero number ONLY when the number is
+    unique among our pushed invoices AND among the HubSpot invoices read AND the amount billed equals our total
+    (the three Xero companies number separately, and HubSpot also holds invoices we never pushed)."""
     xero_id = str(invoice.get("xero_invoice_id") or "").strip()
-    if xero_id and xero_id in by_id:
-        return by_id[xero_id], ""
-    rows = by_number.get(str(invoice.get("hs_number") or "").strip(), [])
-    if len(rows) > 1:
+    if xero_id:
+        return (by_id[xero_id], "") if xero_id in by_id else (None, NOT_OURS)
+    number = str(invoice.get("hs_number") or "").strip()
+    rows = by_number.get(number, []) if number else []
+    if not rows:
+        return None, NOT_OURS
+    if len(rows) > 1 or hubspot_numbers.get(number, 0) > 1:
         return None, AMBIGUOUS_NUMBER
-    return (rows[0], "") if rows else (None, NOT_OURS)
+    total = rows[0].get("total_cents")
+    if total is None or _cents(invoice.get("hs_amount_billed")) != total:
+        return None, AMOUNT_DIFFERS
+    return rows[0], ""
 
 
 def run(hubspot, payer_children: dict, operations_deals, *, confirm: bool = False, writer=None,
@@ -57,12 +74,18 @@ def run(hubspot, payer_children: dict, operations_deals, *, confirm: bool = Fals
     contact_cache: dict = {}
     deal_cache: dict = {}
     rows = []
-    for invoice in hubspot.search_invoices(str(int(SINCE.timestamp() * 1000))):
+    invoices = hubspot.search_invoices(str(int(SINCE.timestamp() * 1000)))
+    hubspot_numbers: dict = {}
+    for invoice in invoices:
+        number = str(invoice.get("hs_number") or "").strip()
+        if number:
+            hubspot_numbers[number] = hubspot_numbers.get(number, 0) + 1
+    for invoice in invoices:
         out = {"hubspot_invoice_id": invoice["id"], "xero_number": str(invoice.get("hs_number") or ""),
                "famly_invoice_id": "", "bill_payer_id": "", "code": "", "contact_id": "", "deal_ids": "",
                "status": ""}
         rows.append(out)
-        ours, problem = match(invoice, by_id, by_number)
+        ours, problem = match(invoice, by_id, by_number, hubspot_numbers)
         if not ours:
             out["status"] = problem
             continue

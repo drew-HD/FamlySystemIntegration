@@ -373,13 +373,13 @@ class HubSpotClient:
 
     def search_invoices(self, since_ms: str) -> list[dict]:
         """READ-ONLY invoice search (a POST that only reads): every invoice created on/after `since_ms` (epoch ms)
-        with `hs_number`, `xero_invoice_id`. Used by `hubspot-invoice-link`."""
+        with `hs_number`, `xero_invoice_id`, `hs_amount_billed`. Used by `hubspot-invoice-link`."""
         found: list[dict] = []
         after = None
         for _ in range(500):                                  # a runaway cursor must end
             body = {"filterGroups": [{"filters": [{"propertyName": "hs_createdate", "operator": "GTE",
                                                    "value": since_ms}]}],
-                    "properties": ["hs_number", "xero_invoice_id"], "limit": 100,
+                    "properties": ["hs_number", "xero_invoice_id", "hs_amount_billed"], "limit": 100,
                     "sorts": [{"propertyName": "hs_object_id", "direction": "ASCENDING"}]}
             if after:
                 body["after"] = after

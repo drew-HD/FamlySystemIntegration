@@ -92,7 +92,11 @@ def connect(path: Path | None = None):
         # reliably), so hubspot-invoice-link can find the HubSpot contact.
         for column in ("bill_payer_id", "xero_invoice_number"):
             if column not in have:
-                conn.execute(f"ALTER TABLE invoices ADD COLUMN {column} TEXT")
+                try:
+                    conn.execute(f"ALTER TABLE invoices ADD COLUMN {column} TEXT")
+                except sqlite3.OperationalError as exc:      # another process added it first
+                    if "duplicate column" not in str(exc):
+                        raise
         yield conn
     finally:
         conn.close()
@@ -238,10 +242,10 @@ def set_invoice(famly_invoice_id: str, site: str, status: str, path: Path | None
 
 
 def pushed_invoices(path: Path | None = None) -> list[dict]:
-    """Every pushed invoice: famly id, site, Xero id and number, bill payer id (ids and numbers only)."""
+    """Every pushed invoice: famly id, site, Xero id and number, bill payer id, total (ids and numbers only)."""
     with connect(path) as conn:
-        rows = conn.execute("SELECT famly_invoice_id, site, xero_invoice_id, xero_invoice_number, bill_payer_id "
-                            "FROM invoices WHERE status = ?", (INV_PUSHED,)).fetchall()
+        rows = conn.execute("SELECT famly_invoice_id, site, xero_invoice_id, xero_invoice_number, bill_payer_id, "
+                            "total_cents FROM invoices WHERE status = ?", (INV_PUSHED,)).fetchall()
     return [dict(r) for r in rows]
 
 

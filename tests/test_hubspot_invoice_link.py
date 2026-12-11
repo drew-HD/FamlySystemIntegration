@@ -17,7 +17,7 @@ BP = 7
 
 PUSHED = [
     {"famly_invoice_id": "f1", "site": "HDCW", "xero_invoice_id": "x1", "xero_invoice_number": "INV-1",
-     "bill_payer_id": "p1"},
+     "bill_payer_id": "p1", "total_cents": 12000},
     {"famly_invoice_id": "f2", "site": "HDCW", "xero_invoice_id": "x2", "xero_invoice_number": "INV-2",
      "bill_payer_id": "p1"},
     {"famly_invoice_id": "f3", "site": "HDCL", "xero_invoice_id": "x3", "xero_invoice_number": "INV-2",
@@ -74,24 +74,35 @@ class LinkTests(unittest.TestCase):
 
     def test_matching_and_listed_cases_dry_run_sends_nothing(self):
         hub = FakeHub([{"id": "1", "xero_invoice_id": "x1", "hs_number": "INV-1"},
-                       {"id": "2", "hs_number": "INV-1"},                       # no Xero id: number unique
-                       {"id": "3", "hs_number": "INV-2"},                       # number in two companies
+                       {"id": "3", "hs_number": "INV-2"},                       # number in two of our companies
                        {"id": "4", "hs_number": "INV-5121"},                    # not ours
                        {"id": "5", "xero_invoice_id": "x4"}, {"id": "6", "xero_invoice_id": "x5"},
                        {"id": "7", "xero_invoice_id": "x6"},
-                       {"id": "8", "xero_invoice_id": "x3"}])                   # code with no contact
+                       {"id": "8", "xero_invoice_id": "x3"},                    # code with no contact
+                       {"id": "10", "xero_invoice_id": "x-other", "hs_number": "INV-4"}])   # other Xero id
         rows = self.run_it(hub)
         self.assertEqual(hub.links, [])
         self.assertEqual({k: r["status"] for k, r in rows.items()},
-                         {"1": "would_link", "2": "would_link", "3": "number_in_several_sites", "4": "not_ours",
+                         {"1": "would_link", "3": "number_in_several_sites", "4": "not_ours",
                           "5": "no_bill_payer", "6": "no_bp_code", "7": "several_contacts_with_code",
-                          "8": "no_contact_with_code"})
+                          "8": "no_contact_with_code", "10": "not_ours"})
         self.assertEqual(rows["1"]["deal_ids"], "d1")                            # d2 labels another contact
         self.assertEqual(hub.since, "1796083200000")                             # 2026-12-01 UTC
 
+    def test_number_fallback_needs_unique_number_in_hubspot_and_the_same_amount(self):
+        ok = self.run_it(FakeHub([{"id": "2", "hs_number": "INV-1", "hs_amount_billed": "120"}]))
+        self.assertEqual(ok["2"]["status"], "would_link")
+        other_company = self.run_it(FakeHub([{"id": "2", "hs_number": "INV-1", "hs_amount_billed": "75.5"}]))
+        self.assertEqual(other_company["2"]["status"], "number_match_amount_differs")      # never linked
+        twice = self.run_it(FakeHub([{"id": "2", "hs_number": "INV-1", "hs_amount_billed": "120"},
+                                     {"id": "3", "hs_number": "INV-1", "hs_amount_billed": "120"}]))
+        self.assertEqual({r["status"] for r in twice.values()}, {"number_in_several_sites"})
+        no_total = self.run_it(FakeHub([{"id": "2", "hs_number": "INV-2", "hs_amount_billed": "1"}]))
+        self.assertEqual(no_total["2"]["status"], "number_in_several_sites")
+
     def test_confirm_links_contact_and_labelled_deals_only_missing_ones(self):
         hub = FakeHub([{"id": "1", "xero_invoice_id": "x1"}, {"id": "2", "xero_invoice_id": "x2"},
-                       {"id": "9", "hs_number": "INV-1"}],
+                       {"id": "9", "hs_number": "INV-1", "hs_amount_billed": "120.00"}],
                       linked={("2", "contacts"): ["c1"], ("9", "contacts"): ["c1"], ("9", "deals"): ["d1"]})
         rows = self.run_it(hub, confirm=True)
         self.assertEqual(hub.links, [("1", "contacts", "c1"), ("1", "deals", "d1"), ("2", "deals", "d1")])
