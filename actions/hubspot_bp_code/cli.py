@@ -18,7 +18,7 @@ def add_args(parser: argparse.ArgumentParser) -> None:
 
 
 def payer_children(gql, sites=None, emails=None) -> dict:
-    """{bill payer id: [child ids]} for every site (and each payer's email into `emails`, memory only). Raises if any site cannot be read (nothing is written then:
+    """{bill payer id: [child ids]} for every site; each payer's email goes into `emails` (memory only). Raises if any site cannot be read (nothing is written then:
     a missing site would wrongly list its payers as not in Famly)."""
     from actions.xero_sync import contacts
     from core import xero
