@@ -98,6 +98,10 @@ WHATSAPP_PROPERTY = os.environ.get("HUBSPOT_WHATSAPP_PROPERTY", "hs_whatsapp_pho
 # Drew 2026-12-03: the work phone lives in `work_number` (a phone-number property); the old text property
 # `work_contact_number` is copied over once by `hubspot-work-number-migrate`, then deleted by hand.
 WORK_NUMBER_PROPERTY = "work_number"
+# The Famly bill payer's BP code (BP0001CW, var/xero_sync.sqlite3) on the contact holding the Bill Payer label;
+# written only by `hubspot-bp-code-sync` (Drew 2026-12-11), never overwritten.
+BILL_PAYER_CODE_PROPERTY = "famly_bill_payer_code"
+BP_CODE_SHAPE = re.compile(r"^BP\d{4}[A-Z]{2}$")
 OLD_WORK_NUMBER_PROPERTY = "work_contact_number"
 CONTACT_PROPERTIES = (
     "email",
@@ -344,6 +348,17 @@ class HubSpotClient:
             found[str(row.get("id"))] = (str((row.get("properties") or {}).get("email") or ""),
                                          [h for h in history if isinstance(h, dict)])
         return found
+
+    def contact_bill_payer_codes(self, contact_ids: list) -> dict:
+        """READ-ONLY (a POST batch read): {contact id: its `famly_bill_payer_code` or ""} for up to 100 contacts.
+        Used by `hubspot-bp-code-sync`."""
+        if not contact_ids or len(contact_ids) > 100:
+            raise ValueError("contact_bill_payer_codes takes 1 to 100 contacts")
+        body = self._call("POST", "/crm/v3/objects/contacts/batch/read",
+                          json_body={"inputs": [{"id": str(c)} for c in contact_ids],
+                                     "properties": [BILL_PAYER_CODE_PROPERTY]}, ok_statuses=(200, 207))
+        return {str(r.get("id")): str((r.get("properties") or {}).get(BILL_PAYER_CODE_PROPERTY) or "").strip()
+                for r in body.get("results") or [] if isinstance(r, dict)}
 
     def get_contact(self, contact_id: str) -> dict:
         body = self._get(
@@ -639,6 +654,20 @@ class HubSpotDealWriter(HubSpotClient):
             raise ValueError("refusing to write a blank or malformed email")
         self._call("PATCH", f"/crm/v3/objects/contacts/{contact_id}",
                    json_body={"properties": {"email": value}}, attempts=1)
+
+    def write_bill_payer_code(self, contact_id: str, code: str) -> None:
+        """`hubspot-bp-code-sync --confirm` (Drew 2026-12-11): set `famly_bill_payer_code` on ONE contact (the
+        caller checks it is empty). ONE PATCH of that property only, never retried.
+
+        Raises:
+            ValueError: not a BP code (nothing sent).
+            HubSpotError: the request failed.
+        """
+        value = str(code or "").strip().upper()
+        if not BP_CODE_SHAPE.match(value):
+            raise ValueError("refusing to write a malformed bill payer code")
+        self._call("PATCH", f"/crm/v3/objects/contacts/{contact_id}",
+                   json_body={"properties": {BILL_PAYER_CODE_PROPERTY: value}}, attempts=1)
 
     @staticmethod
     def _bill_payer_type(label_type: dict) -> dict:
