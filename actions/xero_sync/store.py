@@ -56,6 +56,16 @@ CREATE TABLE IF NOT EXISTS journals (
     status           TEXT NOT NULL,
     updated_at       TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS invoice_decisions (
+    famly_invoice_id TEXT PRIMARY KEY,
+    site             TEXT NOT NULL,
+    invoice_no       TEXT,
+    fingerprint      TEXT NOT NULL,
+    nonce            TEXT NOT NULL,
+    decision         TEXT,
+    decided_by       TEXT,
+    updated_at       TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS shared_codes (
     bill_payer_id         TEXT PRIMARY KEY,
     primary_bill_payer_id TEXT NOT NULL,
@@ -77,6 +87,16 @@ def connect(path: Path | None = None):
     conn.row_factory = sqlite3.Row
     try:
         conn.executescript(SCHEMA)
+        have = {r[1] for r in conn.execute("PRAGMA table_info(invoices)")}
+        # Drew 2026-12-11: which payer an invoice is for and Xero's own number (HubSpot's Xero app keeps only that
+        # reliably), so hubspot-invoice-link can find the HubSpot contact.
+        for column in ("bill_payer_id", "xero_invoice_number"):
+            if column not in have:
+                try:
+                    conn.execute(f"ALTER TABLE invoices ADD COLUMN {column} TEXT")
+                except sqlite3.OperationalError as exc:      # another process added it first
+                    if "duplicate column" not in str(exc):
+                        raise
         yield conn
     finally:
         conn.close()
@@ -201,7 +221,8 @@ def get_invoice(famly_invoice_id: str, path: Path | None = None) -> dict | None:
 
 def set_invoice(famly_invoice_id: str, site: str, status: str, path: Path | None = None, **fields) -> bool:
     """Insert or update one invoice row. True when status or note changed (= worth a Slack line)."""
-    allowed = {"invoice_no", "xero_invoice_id", "note", "total_cents", "fee_month", "fee_7100_cents"}
+    allowed = {"invoice_no", "xero_invoice_id", "note", "total_cents", "fee_month", "fee_7100_cents", "bill_payer_id",
+               "xero_invoice_number"}
     if set(fields) - allowed:
         raise ValueError("unknown invoice field")
     with connect(path) as conn:
@@ -218,6 +239,14 @@ def set_invoice(famly_invoice_id: str, site: str, status: str, path: Path | None
             conn.execute(f"INSERT INTO invoices ({cols}) VALUES ({marks})",
                          (famly_invoice_id, site, status, _now(), *fields.values()))
     return changed
+
+
+def pushed_invoices(path: Path | None = None) -> list[dict]:
+    """Every pushed invoice: famly id, site, Xero id and number, bill payer id, total (ids and numbers only)."""
+    with connect(path) as conn:
+        rows = conn.execute("SELECT famly_invoice_id, site, xero_invoice_id, xero_invoice_number, bill_payer_id, "
+                            "total_cents FROM invoices WHERE status = ?", (INV_PUSHED,)).fetchall()
+    return [dict(r) for r in rows]
 
 
 def get_journal(key: str, path: Path | None = None) -> dict | None:
@@ -283,3 +312,63 @@ def months_7100(site: str, path: Path | None = None) -> list[str]:
     with connect(path) as conn:
         return [r[0] for r in conn.execute("SELECT DISTINCT fee_month FROM invoices WHERE site = ? AND "
                                            "fee_month IS NOT NULL ORDER BY fee_month", (site,))]
+
+
+# ---- Slack decisions on an invoice's adjustment lines (Drew 2026-12-10): ids, codes and a Slack user id only ----
+def decision_for(famly_invoice_id: str, fingerprint: str, path: Path | None = None) -> str | None:
+    """Drew's decision, only if it was made on this same invoice content (fingerprint)."""
+    with connect(path) as conn:
+        row = conn.execute("SELECT decision FROM invoice_decisions WHERE famly_invoice_id = ? AND fingerprint = ?",
+                           (famly_invoice_id, fingerprint)).fetchone()
+    return row["decision"] if row else None
+
+
+def ask_decision(famly_invoice_id: str, site: str, invoice_no: str, fingerprint: str, path: Path | None = None,
+                 reset: bool = False) -> str | None:
+    """The nonce of a NEW question to post, or None when this question is already open (asked once only). A row
+    for other content (the invoice changed in Famly), or `reset` (the decision did not fit), is asked again."""
+    import secrets
+    with connect(path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            row = conn.execute("SELECT fingerprint, decision FROM invoice_decisions WHERE famly_invoice_id = ?",
+                               (famly_invoice_id,)).fetchone()
+            if row and row["fingerprint"] == fingerprint and not reset:
+                conn.execute("COMMIT")
+                return None
+            nonce = secrets.token_hex(8)
+            conn.execute("INSERT INTO invoice_decisions (famly_invoice_id, site, invoice_no, fingerprint, nonce, "
+                         "decision, decided_by, updated_at) VALUES (?, ?, ?, ?, ?, NULL, NULL, ?) "
+                         "ON CONFLICT(famly_invoice_id) DO UPDATE SET fingerprint = excluded.fingerprint, "
+                         "nonce = excluded.nonce, decision = NULL, decided_by = NULL, updated_at = excluded.updated_at",
+                         (famly_invoice_id, site, invoice_no, fingerprint, nonce, _now()))
+            conn.execute("COMMIT")
+            return nonce
+        except BaseException:
+            conn.execute("ROLLBACK")
+            raise
+
+
+def drop_question(famly_invoice_id: str, path: Path | None = None) -> None:
+    """Forget an open question whose Slack post failed (only while unanswered), so the next run asks again."""
+    with connect(path) as conn:
+        conn.execute("DELETE FROM invoice_decisions WHERE famly_invoice_id = ? AND decision IS NULL", (famly_invoice_id,))
+
+
+D_OK, D_HANDLED, D_STALE, D_UNKNOWN = "ok", "handled", "stale", "unknown"
+
+
+def decide(famly_invoice_id: str, nonce: str, decision: str, user: str | None, path: Path | None = None) -> str:
+    """Record a click once: only on the open question with this nonce (an old message or a second click does
+    nothing)."""
+    with connect(path) as conn:
+        row = conn.execute("SELECT nonce, decision FROM invoice_decisions WHERE famly_invoice_id = ?",
+                           (famly_invoice_id,)).fetchone()
+        if not row:
+            return D_UNKNOWN
+        if not nonce or row["nonce"] != nonce:
+            return D_STALE
+        cur = conn.execute("UPDATE invoice_decisions SET decision = ?, decided_by = ?, updated_at = ? "
+                           "WHERE famly_invoice_id = ? AND nonce = ? AND decision IS NULL",
+                           (decision, user, _now(), famly_invoice_id, nonce))
+    return D_OK if cur.rowcount == 1 else D_HANDLED

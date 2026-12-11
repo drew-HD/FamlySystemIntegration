@@ -371,6 +371,32 @@ class HubSpotClient:
                                      "emails": {normalise_email(e) for e in raw if str(e or "").strip()}}
         return out
 
+    def search_invoices(self, since_ms: str) -> list[dict]:
+        """READ-ONLY invoice search (a POST that only reads): every invoice created on/after `since_ms` (epoch ms)
+        with `hs_number`, `xero_invoice_id`, `hs_amount_billed`. Used by `hubspot-invoice-link`."""
+        found: list[dict] = []
+        after = None
+        for _ in range(500):                                  # a runaway cursor must end
+            body = {"filterGroups": [{"filters": [{"propertyName": "hs_createdate", "operator": "GTE",
+                                                   "value": since_ms}]}],
+                    "properties": ["hs_number", "xero_invoice_id", "hs_amount_billed"], "limit": 100,
+                    "sorts": [{"propertyName": "hs_object_id", "direction": "ASCENDING"}]}
+            if after:
+                body["after"] = after
+            page = self._call("POST", "/crm/v3/objects/invoices/search", json_body=body)
+            for row in page.get("results") or []:
+                if isinstance(row, dict):
+                    found.append({"id": str(row.get("id")), **(row.get("properties") or {})})
+            after = ((page.get("paging") or {}).get("next") or {}).get("after")
+            if not after:
+                return found
+        raise HubSpotError("invoice search did not end")
+
+    def contacts_with_bill_payer_code(self, code: str) -> list[str]:
+        """READ-ONLY: ids of contacts whose `famly_bill_payer_code` is `code`."""
+        return [c["id"] for c in self.search_contacts(
+            [{"propertyName": BILL_PAYER_CODE_PROPERTY, "operator": "EQ", "value": code}], ["hs_object_id"])]
+
     def get_contact(self, contact_id: str) -> dict:
         body = self._get(
             f"/crm/v3/objects/contacts/{contact_id}",
@@ -679,6 +705,21 @@ class HubSpotDealWriter(HubSpotClient):
             raise ValueError("refusing to write a malformed bill payer code")
         self._call("PATCH", f"/crm/v3/objects/contacts/{contact_id}",
                    json_body={"properties": {BILL_PAYER_CODE_PROPERTY: value}}, attempts=1)
+
+    def link_invoice(self, invoice_id: str, to_type: str, to_id: str) -> None:
+        """`hubspot-invoice-link --confirm` (Drew 2026-12-11): add HubSpot's default association from ONE invoice to
+        ONE contact or deal. ONE request (v4 batch associate-default with one pair), never retried; adds only (an
+        existing link is unchanged), never removes.
+
+        Raises:
+            ValueError: a target type other than contacts/deals or a non-numeric id (nothing sent).
+            HubSpotError: the request failed.
+        """
+        if to_type not in ("contacts", "deals") or not str(invoice_id).isdigit() or not str(to_id).isdigit():
+            raise ValueError("refusing an invoice link other than invoice -> contact/deal by numeric id")
+        self._call("POST", f"/crm/v4/associations/invoices/{to_type}/batch/associate/default",
+                   json_body={"inputs": [{"from": {"id": str(invoice_id)}, "to": {"id": str(to_id)}}]},
+                   attempts=1, ok_statuses=(200, 201, 204))
 
     @staticmethod
     def _bill_payer_type(label_type: dict) -> dict:

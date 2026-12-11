@@ -97,6 +97,14 @@ ACTION_PLAN_CHANGE_APPROVE = "plan_change_approve"
 ACTION_PLAN_CHANGE_REJECT = "plan_change_reject"
 PLAN_CHANGE_ACTIONS = (ACTION_PLAN_CHANGE_APPROVE, ACTION_PLAN_CHANGE_REJECT)
 
+# The Xero invoice sync's decision buttons (actions/xero_sync/decision.py). Value `<famly_invoice_id>:<nonce>`.
+ACTION_XERO_FEES = "xero_adjust_fees"
+ACTION_XERO_ADHOC = "xero_adjust_adhoc"
+ACTION_XERO_SPLIT = "xero_adjust_split"
+ACTION_XERO_LEAVE_OUT = "xero_adjust_leave_out_adhoc"
+ACTION_XERO_SKIP = "xero_adjust_skip"
+XERO_ACTIONS = (ACTION_XERO_FEES, ACTION_XERO_ADHOC, ACTION_XERO_SPLIT, ACTION_XERO_LEAVE_OUT, ACTION_XERO_SKIP)
+
 # Interaction types Slack posts to the same endpoint.
 TYPE_BLOCK_ACTIONS = "block_actions"
 TYPE_VIEW_SUBMISSION = "view_submission"
@@ -972,6 +980,14 @@ def post_deposit_hold(text: str, value: str) -> str | None:
     """A deposit hold notice with one Retry button. Returns a message ref or None. Never raises."""
     return _post_onboard_blocks(text, _adhoc_blocks(text, [_button("Retry", ACTION_DEPOSIT_RETRY, value)]),
                                 "deposit hold notice")
+
+
+def post_xero_decision(text: str, value: str) -> str | None:
+    """The Xero invoice sync's question on an invoice's adjustment lines. Returns a message ref or None. Never raises."""
+    return _post_onboard_blocks(text, _adhoc_blocks(text, [
+        _button("Fees", ACTION_XERO_FEES, value), _button("Ad hoc", ACTION_XERO_ADHOC, value),
+        _button("Split", ACTION_XERO_SPLIT, value), _button("Leave out ad hoc", ACTION_XERO_LEAVE_OUT, value),
+        _button("Skip invoice", ACTION_XERO_SKIP, value, "danger")]), "xero invoice decision")
 
 
 def post_plan_change_gate(text: str, value: str) -> str | None:

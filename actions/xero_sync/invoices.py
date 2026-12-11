@@ -3,9 +3,11 @@
 Rules (Drew 2026-12-09/10; docs/pipelines/xero-sync.md):
   * Invoices dated from CUTOVER (2026-12-01). Famly status 1 = open (pushed), 2 = cancelled (voided in Xero if it
     was pushed), 3 = Famly's credit note (never pushed). Any other status = held.
-  * An invoice with a CREDIT line for ad hoc already paid in Xero or paid by Bright Horizons is SKIPPED, never
-    pushed. Any other CREDIT line, an unknown line type, a child with no URN, fee dates that do not parse, a total
-    that does not add up, or a bill payer with no linked Xero contact = HELD (Slack), never guessed.
+  * An invoice whose adjustment (CUSTOM / CREDIT) lines all say Xero / Bright Horizons, or whose note says it was
+    paid in advance through Xero, is SKIPPED. Other adjustment lines are applied to the fees and/or ad hoc by
+    Drew's rules (2026-12-10, `_place`), or asked in Slack when the title is cut off or says paid / payment.
+    An unknown line type, a child with no URN, fee dates that do not parse, a total that does not add up, or a bill
+    payer with no linked Xero contact = HELD (Slack), never guessed.
   * One Xero line per child URN and account: PURCHASE -> 1010, DEPOSIT -> 7000, PLAN (fees): all in the invoice's
     month (or earlier) -> 1000; all in ONE later month -> 7100; covering more than one month -> 7102 (Parent
     Advanced Fee Payment).
@@ -38,6 +40,15 @@ LINE_ACCOUNT = {"PURCHASE": ADHOC, "DEPOSIT": DEPOSIT}
 LABEL = {ADHOC: "Ad hoc sessions", DEPOSIT: "Deposit", FEES: "Nursery fees", FEES_NEXT: "Nursery fees (next month)",
          FEES_ADVANCE: "Nursery fees paid in advance"}
 CREDIT_SKIP = re.compile(r"xero|bright\s*horizons", re.I)
+ADJUST_TYPES = ("CUSTOM", "CREDIT")
+# Famly's note on an invoice that only clears fees already paid in advance in Xero (e.g. City 636; Drew 2026-12-10)
+NOTE_PAID_IN_XERO = re.compile(r"paid\s+in\s+advance\s+through\s+xero", re.I)
+# An adjustment line Drew decides in Slack: title cut off by Famly, or it says paid / payment (Drew 2026-12-10)
+ASK_TITLE = re.compile(r"…|\.\.\.\s*$|\bpaid\b|\bpayments?\b", re.I)
+ADHOC_TITLE = re.compile(r"ad[\s-]*hoc|bright\s*horizons|\bbh\b", re.I)
+# Slack decisions for an invoice's adjustment lines (store.invoice_decisions)
+D_PLAN, D_ADHOC, D_SPLIT, D_LEAVE_OUT, D_SKIP = "plan", "adhoc", "split", "leave_out_adhoc", "skip"
+DECISIONS = (D_PLAN, D_ADHOC, D_SPLIT, D_LEAVE_OUT, D_SKIP)
 
 # outcomes
 PUSHED, WOULD_PUSH, ALREADY, VOIDED, WOULD_VOID, SKIPPED, HELD = (
@@ -58,6 +69,10 @@ HOLD_TEXT = {
     "changed_after_push": "it changed in Famly after it was pushed to Xero (not updated; check it)",
     "void_rejected": "it was cancelled in Famly but Xero refused to void it (paid?)",
     "journal_rejected": "Xero rejected one of its advance-fee journals",
+    "adjustment_decision": "an adjustment line needs your decision in Slack",
+    "adjustment_no_target": "an adjustment line has no plan or ad hoc line to apply to",
+    "decision_impossible": "the Slack decision does not fit its lines (asked again)",
+    "negative_line": "an adjustment takes a fee or ad hoc line below zero",
 }
 
 
@@ -104,6 +119,33 @@ def split_by_days(cents: int, start: date, end: date) -> dict[str, int]:
     return out
 
 
+def spread(cents: int, weights: list[int]) -> list[int]:
+    """`cents` shared pro rata to `weights` (each truncated toward zero, the last takes the rounding)."""
+    total = sum(weights)
+    if not weights or total <= 0 or any(w < 0 for w in weights):
+        raise Hold("adjustment_no_target")
+    out = [(abs(cents) * w // total) * (1 if cents >= 0 else -1) for w in weights[:-1]]
+    return out + [cents - sum(out)]
+
+
+def even_months(cents: int, months: list[str]) -> dict[str, int]:
+    """`cents` spread evenly over `months` (sorted), the last month takes the rounding."""
+    each =(abs(cents) // len(months)) * (1 if cents >= 0 else -1)
+    out = {m: each for m in months[:-1]}
+    out[months[-1]] = cents - sum(out.values())
+    return out
+
+
+def fingerprint(inv: dict) -> str:
+    """What a Slack decision was made on: the total, the note and every line (type, amount, title, child, dates). A change in
+    Famly makes an old decision stale (asked again)."""
+    import hashlib
+    import json
+    lines = sorted((str(ln.get("type")), str(ln.get("amount")), str(ln.get("title")), str(ln.get("childId")),
+                    str(ln.get("from")), str(ln.get("to"))) for ln in inv.get("lines") or [] if isinstance(ln, dict))
+    return hashlib.sha256(json.dumps([str(inv.get("amount")), str(inv.get("note")), lines]).encode()).hexdigest()[:16]
+
+
 @dataclass
 class Plan:
     famly_id: str
@@ -132,8 +174,9 @@ class Plan:
                 "LineAmountTypes": "NoTax", "LineItems": lines}
 
 
-def build(inv: dict, urns: dict) -> Plan:
-    """The Xero view of one Famly invoice. Raises Hold for anything that could misprice it."""
+def build(inv: dict, urns: dict, decision: str | None = None) -> Plan:
+    """The Xero view of one Famly invoice. Raises Hold for anything that could misprice it. `decision`: Drew's Slack
+    choice for its adjustment (CUSTOM / CREDIT) lines, if any (only ever one made on this same invoice content)."""
     plan = Plan(str(inv.get("id") or ""), str(inv.get("invoiceNo") or ""), str(inv.get("billPayerId") or ""),
                 _date(inv.get("date")), _date(inv.get("due") or inv.get("date")))
     if not plan.famly_id or not plan.invoice_no:
@@ -150,35 +193,66 @@ def build(inv: dict, urns: dict) -> Plan:
     if plan.date < CUTOVER:
         plan.skip = "before_cutover"
         return plan
+    if NOTE_PAID_IN_XERO.search(str(inv.get("note") or "")):
+        plan.skip = "paid_in_advance_in_xero"
+        return plan
     lines = [ln for ln in inv.get("lines") or [] if isinstance(ln, dict)]
-    credits = [ln for ln in lines if ln.get("type") == "CREDIT"]
-    if credits:
-        if all(CREDIT_SKIP.search(str(ln.get("title") or "")) for ln in credits):
-            plan.skip = "credit_line_paid_elsewhere"
-            return plan
-        raise Hold("credit_line_other")
-    fee_lines = []
+    adjust = [ln for ln in lines if ln.get("type") in ADJUST_TYPES]
+    if adjust and all(CREDIT_SKIP.search(str(ln.get("title") or "")) for ln in adjust):
+        plan.skip = "credit_line_paid_elsewhere"
+        return plan
+    if adjust and decision == D_SKIP:
+        plan.skip = "decided_skip"
+        return plan
+    fee_lines, purchases = [], []   # [urn, pence, from, to] / [urn, pence]
     for ln in lines:
-        kind, cents = ln.get("type"), pence(ln.get("amount"))
+        kind = ln.get("type")
+        if kind in ADJUST_TYPES:
+            continue
+        cents = pence(ln.get("amount"))
         urn = str(urns.get(ln.get("childId")) or "").strip().upper()
         if not urn:
             raise Hold("child_urn_missing")
-        if kind in LINE_ACCOUNT:
-            key = (urn, LINE_ACCOUNT[kind])
-            plan.lines[key] = plan.lines.get(key, 0) + cents
+        if kind == "PURCHASE":
+            purchases.append([urn, cents])
+        elif kind == "DEPOSIT":
+            plan.lines[(urn, DEPOSIT)] = plan.lines.get((urn, DEPOSIT), 0) + cents
         elif kind == "PLAN":
-            fee_lines.append((urn, cents, _date(ln.get("from")), _date(ln.get("to"))))
+            fee_lines.append([urn, cents, _date(ln.get("from")), _date(ln.get("to"))])
         else:
             raise Hold("unknown_line_type")
+    left_out, fee_adjusted = 0, False
+    if adjust:
+        if decision is None and any(ASK_TITLE.search(str(ln.get("title") or "")) for ln in adjust):
+            raise Hold("adjustment_decision")
+        if decision == D_LEAVE_OUT:
+            if not purchases:
+                raise Hold("decision_impossible")
+            left_out = sum(c for _, c in purchases) + sum(pence(ln.get("amount")) for ln in adjust)
+            purchases = []
+        else:
+            to_fees, to_adhoc = _place(adjust, fee_lines, purchases, decision)
+            for amount, rows in ((to_fees, fee_lines), (to_adhoc, purchases)):
+                if amount:
+                    for row, share in zip(rows, spread(amount, [r[1] for r in rows])):
+                        row[1] += share
+            fee_adjusted = bool(to_fees)
+            if any(r[1] < 0 for r in fee_lines + purchases):
+                raise Hold("negative_line")
+    for urn, cents in purchases:
+        plan.lines[(urn, ADHOC)] = plan.lines.get((urn, ADHOC), 0) + cents
     if fee_lines:
         splits = [(urn, cents, split_by_days(cents, start, end)) for urn, cents, start, end in fee_lines]
         months = sorted({m for _, _, s in splits for m in s})
         inv_month = _month(plan.date)
         if len(months) > 1:
             account = FEES_ADVANCE
-            for _, _, s in splits:
-                for m, c in s.items():
-                    plan.advance[m] = plan.advance.get(m, 0) + c
+            if fee_adjusted:  # an adjusted advance (e.g. annualised fees): even months (Drew 2026-12-10, CW 634)
+                plan.advance = even_months(sum(c for _, c, _ in splits), months)
+            else:
+                for _, _, s in splits:
+                    for m, c in s.items():
+                        plan.advance[m] = plan.advance.get(m, 0) + c
         elif months[0] > inv_month:
             account, plan.fee_month = FEES_NEXT, months[0]
         else:
@@ -188,11 +262,48 @@ def build(inv: dict, urns: dict) -> Plan:
         if account == FEES_NEXT:
             plan.fee_7100 = sum(c for _, c, _ in splits)
     plan.total = sum(plan.lines.values())
-    if plan.total != pence(inv.get("amount")):
+    if plan.total != pence(inv.get("amount")) - left_out:
         raise Hold("total_mismatch")
     if plan.total < 0:
         raise Hold("negative_total")
+    if plan.total == 0:
+        plan.skip = "zero_total"
     return plan
+
+
+def _place(adjust: list[dict], fee_lines: list, purchases: list, decision: str | None) -> tuple[int, int]:
+    """(pence to the fee lines, pence to the ad hoc lines) for the adjustment lines (Drew 2026-12-10): only fees
+    or only ad hoc on the invoice -> those; a title saying ad hoc / Bright Horizons / BH -> ad hoc; the rest -> ad
+    hoc if they cancel the ad hoc total exactly, fees if they cancel the fee total exactly, else split pro rata."""
+    fees, adhoc = sum(r[1] for r in fee_lines), sum(r[1] for r in purchases)
+    amounts = [(pence(ln.get("amount")), str(ln.get("title") or "")) for ln in adjust]
+    total = sum(a for a, _ in amounts)
+    if decision in (D_PLAN, D_ADHOC, D_SPLIT):
+        if (decision == D_PLAN and not fee_lines) or (decision == D_ADHOC and not purchases) \
+                or (decision == D_SPLIT and not (fee_lines and purchases)):
+            raise Hold("decision_impossible")
+        if decision == D_PLAN:
+            return total, 0
+        if decision == D_ADHOC:
+            return 0, total
+        part = spread(total, [fees, adhoc])
+        return part[0], part[1]
+    if not fee_lines and not purchases:
+        raise Hold("adjustment_no_target")
+    if not purchases:
+        return total, 0
+    if not fee_lines:
+        return 0, total
+    to_adhoc = sum(a for a, t in amounts if ADHOC_TITLE.search(t))
+    rest = total - to_adhoc
+    if rest and -rest == adhoc:
+        return 0, total
+    if rest and -rest == fees:
+        return rest, to_adhoc
+    if not rest:
+        return 0, to_adhoc
+    part = spread(rest, [fees, adhoc])
+    return part[0], to_adhoc + part[1]
 
 
 def advance_journal(plan: Plan, month: str, cents: int) -> dict:
@@ -222,8 +333,9 @@ class Row:
 
 class SiteRun:
     def __init__(self, site: str, client, live: bool, post: Callable[[str], None], today: date,
-                 store_path: Path | None = None):
+                 store_path: Path | None = None, ask: Callable[[str, str], object] | None = None):
         self.site, self.client, self.live, self.post, self.today = site, client, live, post, today
+        self.ask = ask  # (text, button value) -> the Slack question with the decision buttons
         self.store_path = store_path
         self.new_holds: list[str] = []
         self.flags: list[str] = []
@@ -247,19 +359,34 @@ class SiteRun:
     def flag(self, text: str) -> None:
         self.flags.append(text)
 
+    def _ask(self, inv: dict, famly_id: str, no: str, fp: str, retry: bool) -> None:
+        """One Slack question per invoice content (live runs only); the click is stored, the next run applies it."""
+        if not self.live or self.ask is None:
+            return
+        nonce = store.ask_decision(famly_id, self.site, no, fp, self.store_path, reset=retry)
+        if nonce and not self.ask(decision_text(self.site, inv, retry), f"{famly_id}:{nonce}"):
+            store.drop_question(famly_id, self.store_path)  # the post failed: ask again next run
+
     # -- one Famly invoice --
     def one(self, inv: dict, urns: dict) -> Row:
         famly_id, no = str(inv.get("id") or ""), str(inv.get("invoiceNo") or "")
         saved = store.get_invoice(famly_id, self.store_path) if famly_id else None
+        fp = fingerprint(inv)
+        decision = store.decision_for(famly_id, fp, self.store_path) if famly_id else None
         try:
-            plan = build(inv, urns)
+            plan = build(inv, urns, decision)
         except Hold as h:
             if saved and saved["status"] == store.INV_PUSHED:  # already in Xero: never re-held, only flagged
                 return self._changed(saved, famly_id, no)
+            retry = decision is not None and h.note in ("decision_impossible", "negative_line", "adjustment_no_target")
+            if famly_id and (h.note == "adjustment_decision" or retry):
+                self._ask(inv, famly_id, no, fp, retry=retry)
             return self.hold(famly_id, no, h.note)
         if plan.cancelled:
             return self._cancelled(plan, saved)
         if plan.skip:
+            if saved and saved["status"] == store.INV_PUSHED:  # in Xero already: a skip now is a change, flagged
+                return self._changed(saved, famly_id, no)
             if self.live and not saved:
                 store.set_invoice(famly_id, self.site, store.INV_SKIPPED, self.store_path, invoice_no=no,
                                   note=plan.skip)
@@ -290,7 +417,8 @@ class SiteRun:
             if len(existing) > 1:
                 return self.hold(plan.famly_id, plan.invoice_no, "duplicate_in_xero", plan.total)
         store.set_invoice(plan.famly_id, self.site, store.INV_PENDING, self.store_path, invoice_no=plan.invoice_no,
-                          total_cents=plan.total, fee_month=plan.fee_month, fee_7100_cents=plan.fee_7100, note=None)
+                          total_cents=plan.total, fee_month=plan.fee_month, fee_7100_cents=plan.fee_7100, note=None,
+                          bill_payer_id=plan.bill_payer_id or None)
         if existing:
             created = existing[0]
         else:
@@ -302,7 +430,8 @@ class SiteRun:
                 self.rejections.append((plan.invoice_no, exc.validation))
                 return self.hold(plan.famly_id, plan.invoice_no, "xero_rejected", plan.total)
         store.set_invoice(plan.famly_id, self.site, store.INV_PUSHED, self.store_path,
-                          xero_invoice_id=created["InvoiceID"], note=None)
+                          xero_invoice_id=created["InvoiceID"], note=None,
+                          xero_invoice_number=str(created.get("InvoiceNumber") or "") or None)
         logger.info("xero invoices: famly invoice %s pushed as %s", plan.famly_id, created["InvoiceID"])
         journal_note = self._advance_journals(plan)
         return Row(plan.famly_id, plan.invoice_no, self.site, PUSHED, plan.total, created["InvoiceID"],
@@ -455,6 +584,22 @@ class SiteRun:
             self.new_holds.append(f"7100 release {month}: Xero rejected the journal")
 
 
+def decision_text(site: str, inv: dict, retry: bool = False) -> str:
+    """The Slack question: the invoice's adjustment lines as Famly shows them, and what each button does."""
+    lines = [ln for ln in inv.get("lines") or [] if isinstance(ln, dict)]
+    def total(kind):
+        return sum(Decimal(str(ln.get("amount") or 0)) for ln in lines if ln.get("type") == kind)
+    adjust = "\n".join(f"• {ln.get('type')} {Decimal(str(ln.get('amount') or 0)):.2f} \"{ln.get('title') or ''}\""
+                       for ln in lines if ln.get("type") in ADJUST_TYPES)
+    return ((":warning: Your earlier choice does not fit this invoice's lines. " if retry else "")
+            + f"*Xero invoice sync ({site})*: Famly invoice {inv.get('invoiceNo')} "
+            f"(total £{Decimal(str(inv.get('amount') or 0)):.2f}) has adjustment lines I should not guess:\n{adjust}\n"
+            f"Fees on it £{total('PLAN'):.2f}, ad hoc £{total('PURCHASE'):.2f}.\n"
+            "*Fees*: take them off the fees. *Ad hoc*: off the ad hoc. *Split*: pro rata between both. "
+            "*Leave out ad hoc*: push the fees only (ad hoc and these lines stay out of Xero). "
+            "*Skip*: keep the whole invoice out of Xero. The next sync run applies it.")
+
+
 def _note(plan: Plan) -> str:
     if plan.advance:
         return "advance_7102:" + ",".join(sorted(plan.advance))
@@ -467,8 +612,9 @@ SUMMARY_LINES = 30
 
 
 def run_site(site: str, invoices: list[dict], urns: dict, client, live: bool, post: Callable[[str], None],
-             today: date | None = None, limit: int | None = None, store_path: Path | None = None) -> SiteRun:
-    run = SiteRun(site, client, live, post, today or date.today(), store_path)
+             today: date | None = None, limit: int | None = None, store_path: Path | None = None,
+             ask: Callable[[str, str], object] | None = None) -> SiteRun:
+    run = SiteRun(site, client, live, post, today or date.today(), store_path, ask)
     chosen = sorted(invoices, key=lambda i: (str(i.get("date") or ""), str(i.get("invoiceNo") or "")))
     try:
         for inv in chosen[:limit] if limit else chosen:

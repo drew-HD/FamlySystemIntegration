@@ -93,7 +93,7 @@ class InvoicesSync:
         from core.rest_client import RestClient
         from core.worker_loop import file_lock
         from integrations import catalogue
-        from integrations.slack import post_notice
+        from integrations.slack import post_notice, post_xero_decision
 
         if args.confirm and contacts.sync_mode() != "live":
             print("Refused: --confirm needs XERO_SYNC_MODE=live", file=sys.stderr)
@@ -119,7 +119,7 @@ class InvoicesSync:
                     payers = contacts.read_bill_payers(gql, site_id)
                     famly_invoices = invoices.read_invoices(rest, site_id, [p.id for p in payers])
                     run = invoices.run_site(site, famly_invoices, urns, xero.XeroClient(site), live, post_notice,
-                                            limit=args.limit)
+                                            limit=args.limit, ask=post_xero_decision)
                 except (xero.XeroError, xero.XeroConfigError) as exc:
                     summary[site] = f"failed: {exc}"
                     continue
