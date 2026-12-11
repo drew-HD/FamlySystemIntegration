@@ -712,3 +712,44 @@ class DecisionFlowTests(SyncBase):
         run = self.run_ask(client, [changed])
         self.assertEqual(run.rows[0].note, "changed_after_push")
         self.assertTrue(any("changed in Famly" in p for p in self.posts))
+
+
+class LineTextTests(unittest.TestCase):
+    """Drew 2026-12-11: nursery fee lines show the month(s) they cover; other lines keep their label."""
+
+    def text(self, lines, **kw):
+        plan = iv.build(inv(lines, **kw), URNS)
+        return sorted(ln["Description"] for ln in plan.xero_invoice("contact-1")["LineItems"])
+
+    def test_this_month_next_month_and_advance(self):
+        self.assertEqual(self.text([line("PLAN", 100.0, "c1", "2026-12-01", "2026-12-31")]),
+                         ["Nursery Fees (Dec) HD0001CW"])
+        self.assertEqual(self.text([line("PLAN", 100.0, "c1", "2027-01-01", "2027-01-31")]),
+                         ["Nursery Fees (Jan) HD0001CW"])                         # next month (7100)
+        self.assertEqual(self.text([line("PLAN", 100.0, "c1", "2027-01-01", "2027-01-31"),
+                                    line("PLAN", 100.0, "c1", "2027-02-01", "2027-02-28"),
+                                    line("PLAN", 100.0, "c1", "2027-03-01", "2027-03-31")]),
+                         ["Nursery Fees (Jan–Mar) HD0001CW"])               # paid in advance (7102)
+
+    def test_ad_hoc_and_deposit_lines_unchanged(self):
+        texts = self.text([line("PLAN", 100.0, "c1", "2026-12-01", "2026-12-31"), line("PURCHASE", 20.0, "c2")])
+        self.assertEqual(texts, ["Ad hoc sessions HD0002CW", "Nursery Fees (Dec) HD0001CW"])
+
+
+class XeroSlackTargetTests(unittest.TestCase):
+    def test_xero_messages_go_to_the_user_when_set_else_the_channel(self):
+        from unittest import mock
+        from integrations import slack
+        sent = []
+        reply = mock.Mock(status_code=200, json=lambda: {"ok": True, "channel": "D1", "ts": "1"})
+        env = {"SLACK_BOT_TOKEN": "t", "SLACK_CHANNEL_ID": "C-chan"}
+        with mock.patch.object(slack.requests, "post", side_effect=lambda *a, **k: sent.append(k["json"]) or reply):
+            with mock.patch.dict("os.environ", dict(env, XERO_SLACK_USER="U-drew"), clear=False):
+                slack.post_xero_notice("hi")
+                slack.post_xero_decision("which?", "v")
+            with mock.patch.dict("os.environ", env, clear=False):
+                import os
+                os.environ.pop("XERO_SLACK_USER", None)
+                slack.post_xero_notice("hi")
+                slack.post_notice("plain")
+        self.assertEqual([p["channel"] for p in sent], ["U-drew", "U-drew", "C-chan", "C-chan"])

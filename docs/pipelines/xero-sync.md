@@ -16,6 +16,8 @@ Read this before changing this pipeline. Plan approved 2026-12-09 (Drew); steps:
 
 - Invoice rows also keep `bill_payer_id` and Xero's `xero_invoice_number` (Drew 2026-12-11, for `hubspot-invoice-link`; columns added on first open, older rows blank).
 
+- Xero Slack and line text (Drew 2026-12-11): the Xero sync's Slack messages (contacts and invoices summaries, holds, flags, and the invoice decision buttons) go to XERO_SLACK_USER (a Slack user id; the app's DM), else the usual channel. Nursery fee lines read `Nursery Fees (Jan) <URN>`, advances `Nursery Fees (Jan–Mar) <URN>`; ad hoc and deposit lines unchanged. Only new pushes: invoices already in Xero keep their wording (changed-after-push compares totals only).
+
 ## Status
 - Branch xero-invoice-lines (fakes only): the adjustment-line rules and Slack decisions above. Next: review, merge, restart famly-intake (new buttons), dry run per site, then live on one site.
 - Step 3 (branch xero-invoices, fakes only): `xero-invoices-sync [--site] [--limit] [--confirm]`, CSV reports/xero_invoices_*.csv. Next: review, merge, dry run per site in prod (approved), live on one site. Step 2 done 2026-12-10: all bill payers linked (HDCW 128, HDCITY 115, HDWEST 119 + 2 shared).

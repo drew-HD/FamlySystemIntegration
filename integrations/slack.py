@@ -982,12 +982,27 @@ def post_deposit_hold(text: str, value: str) -> str | None:
                                 "deposit hold notice")
 
 
+def xero_slack_target() -> str:
+    """Drew 2026-12-11: the Xero sync's messages go to XERO_SLACK_USER (a Slack user id: Slack posts in the app's DM
+    with that person); unset = the usual channel."""
+    import os
+
+    return os.environ.get("XERO_SLACK_USER", "").strip()
+
+
+def post_xero_notice(text: str) -> bool:
+    """A Xero sync summary or flag, to XERO_SLACK_USER (else the channel). Never raises."""
+    return _post_message(text, None, label="xero notice", channel=xero_slack_target())
+
+
 def post_xero_decision(text: str, value: str) -> str | None:
-    """The Xero invoice sync's question on an invoice's adjustment lines. Returns a message ref or None. Never raises."""
+    """The Xero invoice sync's question on an invoice's adjustment lines, to XERO_SLACK_USER (else the channel).
+    Returns a message ref or None. Never raises."""
     return _post_onboard_blocks(text, _adhoc_blocks(text, [
         _button("Fees", ACTION_XERO_FEES, value), _button("Ad hoc", ACTION_XERO_ADHOC, value),
         _button("Split", ACTION_XERO_SPLIT, value), _button("Leave out ad hoc", ACTION_XERO_LEAVE_OUT, value),
-        _button("Skip invoice", ACTION_XERO_SKIP, value, "danger")]), "xero invoice decision")
+        _button("Skip invoice", ACTION_XERO_SKIP, value, "danger")]), "xero invoice decision",
+        channel=xero_slack_target())
 
 
 def post_plan_change_gate(text: str, value: str) -> str | None:
@@ -1028,11 +1043,11 @@ def post_onboard_hold(text: str, value: str) -> str | None:
     return _post_onboard_blocks(text, _onboard_retry_blocks(text, value), "onboarding hold notice")
 
 
-def _post_onboard_blocks(text: str, blocks: list, label: str) -> str | None:
+def _post_onboard_blocks(text: str, blocks: list, label: str, channel: str | None = None) -> str | None:
     import os
 
     token = os.environ.get("SLACK_BOT_TOKEN", "").strip()
-    channel = os.environ.get("SLACK_CHANNEL_ID", "").strip()
+    channel = (channel or "").strip() or os.environ.get("SLACK_CHANNEL_ID", "").strip()
     if not token or not channel:
         logger.warning("Slack not configured; dropping %s", label)
         return None
@@ -1126,8 +1141,8 @@ def chat_update(ref: str, text: str, label: str = "message") -> bool:
     return True
 
 
-def _post_message(text: str, blocks, label: str) -> bool:
-    """Post to the configured channel. Returns True only when Slack accepted it.
+def _post_message(text: str, blocks, label: str, channel: str | None = None) -> bool:
+    """Post to the configured channel (or `channel` when given). Returns True only when Slack accepted it.
 
     Shared by the posters so they fail identically: log, return False, never
     raise at the caller.
@@ -1135,7 +1150,7 @@ def _post_message(text: str, blocks, label: str) -> bool:
     import os
 
     token = os.environ.get("SLACK_BOT_TOKEN", "").strip()
-    channel = os.environ.get("SLACK_CHANNEL_ID", "").strip()
+    channel = (channel or "").strip() or os.environ.get("SLACK_CHANNEL_ID", "").strip()
 
     if not token or not channel:
         logger.warning("Slack not configured; dropping %s", label)
