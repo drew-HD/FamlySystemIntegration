@@ -29,7 +29,7 @@ WRITE_PAUSE_SECONDS = 0.15                 # stay well under HubSpot's 10-second
 WOULD_RESTORE, RESTORED, FAILED, CONFLICT = "would_restore", "restored", "failed", "conflict"
 HAS_EMAIL, NO_HISTORY, NOT_XERO, NO_PRIOR, BEFORE = ("has_email", "no_history", "not_xero", "no_prior_value",
                                                      "blanked_before_incident")
-UNREADABLE, CHANGED_DURING = "unreadable_history", "changed_during_incident"
+UNREADABLE, CHANGED_DURING, NOT_REREAD = "unreadable_history", "changed_during_incident", "not_reread"
 
 
 def _when(entry: dict) -> datetime | None:
@@ -108,9 +108,11 @@ def run(hubspot, *, confirm: bool = False, writer=None, reports_dir=None, sleep=
             chunk = pending[start:start + BATCH]
             fresh = hubspot.contacts_email_history(chunk)            # read again just before writing
             for cid in chunk:
-                current = (fresh.get(cid) or ("?", []))[0]
-                if str(current or "").strip():
-                    by_id[cid][1] = HAS_EMAIL                         # set (or unreadable) since the plan: leave it
+                if cid not in fresh:
+                    by_id[cid][1] = NOT_REREAD                        # unreadable just before writing: leave it
+                    continue
+                if str(fresh[cid][0] or "").strip():
+                    by_id[cid][1] = HAS_EMAIL                         # set since the plan: leave it
                     continue
                 try:
                     writer.write_restored_email(cid, values[cid])    # one PATCH, never retried
