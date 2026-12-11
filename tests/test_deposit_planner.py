@@ -30,6 +30,12 @@ class AmountTests(unittest.TestCase):
                        date(2026, 11, 27), None)
             self.assertEqual(cm.exception.reason, code)
 
+    def test_is_zero_only_for_exactly_nothing(self):
+        for value, want in (("0", True), ("0.00", True), (" 0 ", True), ("-1", False), ("", False), (None, False),
+                            ("0.001", False), ("0.01", False), ("abc", False), ("NaN", False)):
+            with self.subTest(value=value):
+                self.assertEqual(p.is_zero({"deposit_amount": value}), want)
+
     def test_preference_unknown_holds(self):
         with self.assertRaises(p.Hold) as cm:
             p.plan({"deposit_amount": "1500", "deposit_preference": "Monthly"}, date(2026, 11, 27), None)
