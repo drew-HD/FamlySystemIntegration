@@ -183,7 +183,7 @@ class FakeXero:
         self.writes.append(("invoice", body))
         if self.fail_invoice:
             raise self.fail_invoice
-        saved = dict(body, InvoiceID=self._id())
+        saved = dict(body, InvoiceID=self._id(), InvoiceNumber=f"INV-{len(self.invoices) + 1}")
         self.invoices.append(saved)
         if self.fail_after:  # Xero created it, but the reply is lost
             raise self.fail_after
@@ -243,6 +243,7 @@ class PushTests(SyncBase):
         self.assertEqual(client.writes[0][1]["Contact"], {"ContactID": "contact-1"})
         saved = store.get_invoice("f101", self.path)
         self.assertEqual((saved["status"], saved["total_cents"]), (store.INV_PUSHED, 4550))
+        self.assertEqual((saved["bill_payer_id"], saved["xero_invoice_number"]), ("bp1", "INV-1"))  # for HubSpot
         run = self.run_site(client, [inv([line("PURCHASE", 45.5)])])
         self.assertEqual(run.rows[0].outcome, iv.ALREADY)
         self.assertEqual(len(client.writes), 1)

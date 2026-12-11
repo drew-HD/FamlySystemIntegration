@@ -87,6 +87,12 @@ def connect(path: Path | None = None):
     conn.row_factory = sqlite3.Row
     try:
         conn.executescript(SCHEMA)
+        have = {r[1] for r in conn.execute("PRAGMA table_info(invoices)")}
+        # Drew 2026-12-11: which payer an invoice is for and Xero's own number (HubSpot's Xero app keeps only that
+        # reliably), so hubspot-invoice-link can find the HubSpot contact.
+        for column in ("bill_payer_id", "xero_invoice_number"):
+            if column not in have:
+                conn.execute(f"ALTER TABLE invoices ADD COLUMN {column} TEXT")
         yield conn
     finally:
         conn.close()
@@ -211,7 +217,8 @@ def get_invoice(famly_invoice_id: str, path: Path | None = None) -> dict | None:
 
 def set_invoice(famly_invoice_id: str, site: str, status: str, path: Path | None = None, **fields) -> bool:
     """Insert or update one invoice row. True when status or note changed (= worth a Slack line)."""
-    allowed = {"invoice_no", "xero_invoice_id", "note", "total_cents", "fee_month", "fee_7100_cents"}
+    allowed = {"invoice_no", "xero_invoice_id", "note", "total_cents", "fee_month", "fee_7100_cents", "bill_payer_id",
+               "xero_invoice_number"}
     if set(fields) - allowed:
         raise ValueError("unknown invoice field")
     with connect(path) as conn:
@@ -228,6 +235,14 @@ def set_invoice(famly_invoice_id: str, site: str, status: str, path: Path | None
             conn.execute(f"INSERT INTO invoices ({cols}) VALUES ({marks})",
                          (famly_invoice_id, site, status, _now(), *fields.values()))
     return changed
+
+
+def pushed_invoices(path: Path | None = None) -> list[dict]:
+    """Every pushed invoice: famly id, site, Xero id and number, bill payer id (ids and numbers only)."""
+    with connect(path) as conn:
+        rows = conn.execute("SELECT famly_invoice_id, site, xero_invoice_id, xero_invoice_number, bill_payer_id "
+                            "FROM invoices WHERE status = ?", (INV_PUSHED,)).fetchall()
+    return [dict(r) for r in rows]
 
 
 def get_journal(key: str, path: Path | None = None) -> dict | None:

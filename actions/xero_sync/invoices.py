@@ -417,7 +417,8 @@ class SiteRun:
             if len(existing) > 1:
                 return self.hold(plan.famly_id, plan.invoice_no, "duplicate_in_xero", plan.total)
         store.set_invoice(plan.famly_id, self.site, store.INV_PENDING, self.store_path, invoice_no=plan.invoice_no,
-                          total_cents=plan.total, fee_month=plan.fee_month, fee_7100_cents=plan.fee_7100, note=None)
+                          total_cents=plan.total, fee_month=plan.fee_month, fee_7100_cents=plan.fee_7100, note=None,
+                          bill_payer_id=plan.bill_payer_id or None)
         if existing:
             created = existing[0]
         else:
@@ -429,7 +430,8 @@ class SiteRun:
                 self.rejections.append((plan.invoice_no, exc.validation))
                 return self.hold(plan.famly_id, plan.invoice_no, "xero_rejected", plan.total)
         store.set_invoice(plan.famly_id, self.site, store.INV_PUSHED, self.store_path,
-                          xero_invoice_id=created["InvoiceID"], note=None)
+                          xero_invoice_id=created["InvoiceID"], note=None,
+                          xero_invoice_number=str(created.get("InvoiceNumber") or "") or None)
         logger.info("xero invoices: famly invoice %s pushed as %s", plan.famly_id, created["InvoiceID"])
         journal_note = self._advance_journals(plan)
         return Row(plan.famly_id, plan.invoice_no, self.site, PUSHED, plan.total, created["InvoiceID"],
