@@ -48,6 +48,8 @@ from actions.plan_change.cli_worker import Enqueue as plan_change_enqueue
 from actions.plan_change.cli_worker import Status as plan_change_status
 from actions.plan_change.cli_worker import Worker as plan_change_worker
 from actions.hubspot_work_number import cli as hubspot_work_number_migrate
+from actions.hubspot_email_restore import cli as hubspot_email_restore
+from actions.hubspot_bp_code import cli as hubspot_bp_code_sync
 from actions.deposit import cli_probe as deposit_probe
 from actions.xero_probe.cli import BillPayerRefProbe as famly_bill_payer_ref_probe
 from actions.xero_probe.cli import InvoiceProbe as famly_invoice_probe
@@ -158,6 +160,8 @@ ACTIONS = [
     hubspot_nightly_check,
     hubspot_funding_start_revert,
     hubspot_work_number_migrate,
+    hubspot_email_restore,
+    hubspot_bp_code_sync,
     registry_stats,
     testchild_seed,
     plan_check,

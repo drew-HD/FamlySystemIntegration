@@ -380,6 +380,96 @@ class ScheduleTests(Base):
         self.assertEqual((len(self.gql.persists()), self.job().status), (3, store.DONE))
 
 
+class ZeroDepositTests(Base):
+    """£0 deposit (Drew 2026-12-11): nothing to Famly, no approval; deposit_added, then deposit_paid 10 min later."""
+
+    def setUp(self):
+        super().setUp()
+        self.hub.deals[DEAL] = deal(deposit_amount="0.00")
+        self.clock = mock.patch.object(store, "_now", return_value="2026-11-05T10:00:00+00:00")
+        self.clock.start()
+
+    def at(self, minute, hour=10):
+        return worker.Worker(self.hub, self.rest, self.gql, None, self.note,
+                             now=datetime(2026, 11, 5, hour, minute, tzinfo=ZoneInfo("UTC"))).run_once()
+
+    def test_pending_now_paid_after_ten_minutes_and_nothing_to_famly(self):
+        store.enqueue(DEAL)
+        self.at(0)
+        self.assertEqual((self.job().status, self.job().total), (store.SCHEDULED, "0.00"))
+        self.assertEqual(self.hub.statuses, [(DEAL, "deposit_added")])
+        self.assertEqual(self.note.gates, [])
+        self.at(9)
+        self.assertEqual(self.hub.statuses, [(DEAL, "deposit_added")])
+        self.at(10)
+        self.assertEqual(self.hub.statuses, [(DEAL, "deposit_added"), (DEAL, "deposit_paid")])
+        self.assertEqual(self.job().status, store.DONE)
+        self.at(30)
+        self.assertEqual(len(self.hub.statuses), 2)
+        self.assertEqual((self.rest.posts, self.gql.calls, store.installments(self.job().id)), ([], [], []))
+        self.assertEqual(len(self.note.notices), 2)
+        self.assertIn("Ada Test", self.note.notices[0])
+
+    def test_still_waits_for_child_and_plans(self):
+        self.hub.deals[DEAL] = deal(deposit_amount="0", famly_plan_status="")
+        store.enqueue(DEAL)
+        self.at(0)
+        self.assertEqual((self.job().status, self.hub.statuses), (store.WAITING, []))
+
+    def test_an_existing_deposit_still_holds(self):
+        self.rest.deposits = [{"depositId": "x", "amount": 0, "date": "2026-01-01", "status": "PENDING"}]
+        store.enqueue(DEAL)
+        self.at(0)
+        self.assertEqual(self.job().hold_code, "deposit_exists")
+        self.assertEqual(self.hub.statuses, [(DEAL, "needs_attention")])
+
+    def test_failed_writes_are_tried_again(self):
+        store.enqueue(DEAL)
+        self.hub.write_deposit_status = mock.Mock(side_effect=RuntimeError("hubspot down"))
+        self.at(0)
+        self.assertEqual(self.job().status, store.WAITING)
+        self.hub.write_deposit_status = FakeHub.write_deposit_status.__get__(self.hub)
+        self.at(1)
+        self.assertEqual(self.job().status, store.SCHEDULED)
+        self.hub.write_deposit_status = mock.Mock(side_effect=RuntimeError("hubspot down"))
+        self.at(20)
+        self.assertEqual(self.job().status, store.SCHEDULED)
+        self.hub.write_deposit_status = FakeHub.write_deposit_status.__get__(self.hub)
+        self.at(30)
+        self.assertEqual(self.job().status, store.DONE)
+        self.assertEqual(self.hub.statuses, [(DEAL, "deposit_added"), (DEAL, "deposit_paid")])
+
+    def test_dry_mode_writes_nothing(self):
+        with mock.patch.dict(os.environ, {"DEPOSIT_MODE": "dry"}):
+            store.enqueue(DEAL)
+            self.at(0)
+        self.assertEqual((self.job().status, self.hub.statuses, self.rest.posts), (store.DRY_DONE, [], []))
+        self.assertIn("dry run", self.note.notices[0])
+
+    def test_amount_changed_during_the_wait_holds_and_is_never_paid(self):
+        store.enqueue(DEAL)
+        self.at(0)
+        self.hub.deals[DEAL] = deal(deposit_amount="1500")
+        self.at(15)
+        self.assertEqual((self.job().status, self.job().hold_code), (store.HELD, "plan_changed"))
+        self.assertNotIn((DEAL, "deposit_paid"), self.hub.statuses)
+        self.assertEqual(self.rest.posts, [])
+
+    def test_negative_still_holds(self):
+        self.hub.deals[DEAL] = deal(deposit_amount="-5")
+        store.enqueue(DEAL)
+        self.at(0)
+        self.assertEqual(self.job().hold_code, "deposit_amount_invalid")
+
+    def test_changed_to_zero_after_approval_holds(self):
+        self.hub.deals[DEAL] = deal()
+        self.to_approved()
+        self.hub.deals[DEAL] = deal(deposit_amount="0")
+        self.run_at(2026, 11, 6)
+        self.assertEqual(self.job().hold_code, "plan_changed")
+        self.assertEqual(self.rest.posts, [])
+
+
 class CliWiringTests(unittest.TestCase):
     def test_the_commands_build_a_hub_that_can_write_the_status(self):
         from actions.deposit import cli

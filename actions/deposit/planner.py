@@ -67,6 +67,19 @@ def parse_amount(value: Any, code_missing: str = AMOUNT_MISSING) -> Decimal:
     return amount.quantize(PENNY)
 
 
+def is_zero(deal: dict) -> bool:
+    """True only for a deposit_amount of exactly £0 ("0", "0.00"; Drew 2026-12-11): nothing goes to Famly, the
+    deal goes to Deposit Pending then Deposit Paid. Negative, empty, unreadable or > 2 dp stay holds (parse_amount)."""
+    value = deal.get("deposit_amount")
+    if value is None or str(value).strip() == "":
+        return False
+    try:
+        amount = Decimal(str(value).strip())
+    except InvalidOperation:
+        return False
+    return amount.is_finite() and amount == 0 and amount == amount.quantize(PENNY)
+
+
 def first_of_next_month(d: date) -> date:
     return date(d.year + 1, 1, 1) if d.month == 12 else date(d.year, d.month + 1, 1)
 

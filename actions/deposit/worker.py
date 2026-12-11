@@ -29,6 +29,8 @@ logger = logging.getLogger(__name__)
 NO_RETRY_HOLDS = frozenset({"deposit_exists", "not_live"})
 LONDON = ZoneInfo("Europe/London")
 PAID_LOOKBACK_DAYS = 90  # installment 1 invoices sent this recently are checked for payment on every full pass
+ZERO_PAID_AFTER = timedelta(minutes=10)  # £0 deposit: deposit_added, then deposit_paid this long after (Drew 2026-12-11)
+ZERO_TOTAL = "0.00"
 
 
 class Worker:
@@ -185,6 +187,8 @@ class Worker:
         facts = reads.gather(self.hub, self.rest, self.public, job.deal_id, self.stages())
         if facts.code:
             return facts, None
+        if planner.is_zero(facts.deal):      # £0: nothing for Famly (an empty plan)
+            return facts, []
         try:
             return facts, planner.plan(facts.deal, self.today, facts.plan_start)
         except planner.Hold as exc:
@@ -204,6 +208,9 @@ class Worker:
         if facts.deposits:
             self.hold(job, "deposit_exists")
             return
+        if not insts:
+            self.zero(job, facts)
+            return
         self._save(job, facts, insts)
         nonce = secrets.token_hex(8)
         store.update(job.id, approval_nonce=nonce)
@@ -215,6 +222,51 @@ class Worker:
             return
         store.transition(job.id, store.WAITING, store.AWAITING_APPROVAL, slack_ref=ref)
         logger.info("DEPOSIT awaiting approval job=%s installments=%s", job.id, len(insts))
+
+    # ------------------------------------------------------------------ £0 deposit (Drew 2026-12-11)
+    def is_zero_job(self, job: store.Job) -> bool:
+        return job.total == ZERO_TOTAL and not store.installments(job.id)
+
+    def zero(self, job: store.Job, facts) -> None:
+        """A £0 deposit: nothing is added to Famly (it would be rejected) and there is no approval. Live: the deal's
+        famly_deposit_status -> deposit_added (Deposit Pending) now, deposit_paid in `later` ZERO_PAID_AFTER later.
+        A failed write leaves the job waiting: the next pass tries again."""
+        name = self.name(job, facts.deal)
+        if not config.writes_allowed(job.deal_id):
+            store.transition(job.id, store.WAITING, store.DRY_DONE)
+            self.notifier.notice(messages.done_text(name, job.deal_id, "£0 deposit (dry run): nothing was written."),
+                                 deal_id=job.deal_id)
+            return
+        try:
+            self.hub.write_deposit_status(job.deal_id, DEPOSIT_STATUS_ADDED)
+        except Exception as exc:  # noqa: BLE001 - stays waiting: tried again next pass
+            logger.error("DEPOSIT zero job=%s deposit_added write failed: %s", job.id, type(exc).__name__)
+            return
+        store.transition(job.id, store.WAITING, store.SCHEDULED, child_id=facts.child_id,
+                         institution_id=facts.institution_id, bill_payer_id=facts.bill_payer_id,
+                         preference=planner.preference_of(facts.deal)[0], total=ZERO_TOTAL,
+                         plan_start=facts.plan_start.isoformat())
+        logger.info("DEPOSIT zero job=%s deal=%s: deposit_added written, nothing for Famly", job.id, job.deal_id)
+        self.notifier.notice(messages.done_text(name, job.deal_id, "£0 deposit, so nothing was added to Famly. "
+                                                "Deposit Pending now, Deposit Paid in about 10 minutes."),
+                             deal_id=job.deal_id)
+
+    def zero_paid(self, job: store.Job) -> None:
+        """The second step of a £0 deposit: deposit_paid once ZERO_PAID_AFTER has passed since deposit_added
+        (the job's updated_at). A failed write keeps the job scheduled: the next full pass tries again."""
+        if self.now - datetime.fromisoformat(job.updated_at) < ZERO_PAID_AFTER:
+            return
+        if not planner.is_zero(self.hub.get_deposit_deal(job.deal_id)):   # changed in the wait: a person looks
+            raise writes.Held("plan_changed")
+        try:
+            self.hub.write_deposit_status(job.deal_id, DEPOSIT_STATUS_PAID)
+        except Exception as exc:  # noqa: BLE001
+            logger.error("DEPOSIT zero job=%s deposit_paid write failed: %s", job.id, type(exc).__name__)
+            return
+        store.transition(job.id, store.SCHEDULED, store.DONE)
+        logger.info("DEPOSIT zero job=%s deal=%s: deposit_paid written", job.id, job.deal_id)
+        self.notifier.notice(messages.done_text(self.name(job), job.deal_id, "£0 deposit marked Deposit Paid."),
+                             deal_id=job.deal_id)
 
     def _save(self, job, facts, insts) -> None:
         store.update(job.id, child_id=facts.child_id, institution_id=facts.institution_id,
@@ -277,6 +329,9 @@ class Worker:
                                                 f"{messages.money(first.amount)} added and invoiced."), deal_id=job.deal_id)
 
     def later(self, job: store.Job) -> None:
+        if self.is_zero_job(job):
+            self.zero_paid(job)
+            return
         for inst in store.installments(job.id)[1:]:
             on = date.fromisoformat(inst.on_date)
             if inst.deposit_state != store.D_ADDED and self.today >= on - timedelta(days=1):
