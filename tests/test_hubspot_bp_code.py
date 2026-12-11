@@ -16,15 +16,15 @@ OTHER = 1
 
 
 class FakeHub:
-    def __init__(self, deals, current=None, fail=()):
-        self.deals, self.current, self.fail = deals, dict(current or {}), set(fail)
+    def __init__(self, deals, current=None, fail=(), emails=None):
+        self.deals, self.current, self.fail, self.emails = deals, dict(current or {}), set(fail), emails or {}
         self.writes = []
 
     def associations(self, from_type, deal_id, to_type):
         return [{"id": cid, "types": [{"typeId": t} for t in types]} for cid, types in self.deals.get(deal_id, [])]
 
     def contact_bill_payer_codes(self, ids):
-        return {i: self.current.get(i, "") for i in ids}
+        return {i: {"code": self.current.get(i, ""), "emails": set(self.emails.get(i, ()))} for i in ids}
 
     def write_bill_payer_code(self, cid, code):
         self.writes.append((cid, code))
@@ -115,7 +115,26 @@ class SyncTests(unittest.TestCase):
         _, rows = self.run_it(hub, {"p1": ("HDCW", "BP0001CW"), "p2": ("HDCW", "BP0002CW")},
                               {"p1": ["k1", "k2"], "p2": ["k3"]}, confirm=True)
         self.assertEqual(hub.writes, [])
-        self.assertEqual(rows["p2"][0], "contact_has_several_codes")
+        self.assertEqual(rows["p2"][0], "contact_in_ambiguous_payer")
+
+    def test_two_famly_payers_on_one_contact_resolved_by_email(self):
+        hub = FakeHub({"d1": [("c1", [BP])], "d2": [("c2", [BP])], "d3": [("c3", [BP])]},
+                      emails={"c1": {"mum@x.com"}, "c2": {"dad@x.com"}, "c3": {"a@x.com", "b@x.com"}})
+        codes = {"p1": ("HDCW", "BP0001CW"), "p1x": ("HDCW", "BP0011CW"),      # c1: mum matches p1
+                 "p2": ("HDCW", "BP0002CW"), "p2x": ("HDCW", "BP0012CW"),      # c2: neither matches
+                 "p3": ("HDCW", "BP0003CW"), "p3x": ("HDCW", "BP0013CW")}      # c3: both match
+        children = {"p1": ["k1"], "p1x": ["k1"], "p2": ["k2"], "p2x": ["k2"], "p3": ["k3"], "p3x": ["k3"]}
+        emails = {"p1": " Mum@X.com", "p1x": "dad@x.com", "p2": "z@x.com", "p2x": "", "p3": "a@x.com",
+                  "p3x": "b@x.com"}
+        result = runner.run(hub, children, lambda c: REGISTRY.get(c, []), payer_codes=codes, payer_emails=emails,
+                            reports_dir=self.dir, sleep=lambda s: None, confirm=True)
+        with Path(result["report"]).open() as handle:
+            rows = {r["bill_payer_id"]: r["status"] for r in csv.DictReader(handle)}
+        self.assertEqual(hub.writes, [("c1", "BP0001CW")])
+        self.assertEqual(rows, {"p1": "written", "p1x": "extra_famly_payer", "p2": "contact_has_several_codes",
+                                "p2x": "contact_has_several_codes", "p3": "contact_has_several_codes",
+                                "p3x": "contact_has_several_codes"})
+        self.assertNotIn("@x.com", Path(result["report"]).read_text())
 
     def test_an_unreadable_famly_site_stops_before_any_write(self):
         from actions.hubspot_bp_code import cli

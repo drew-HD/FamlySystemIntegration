@@ -350,15 +350,26 @@ class HubSpotClient:
         return found
 
     def contact_bill_payer_codes(self, contact_ids: list) -> dict:
-        """READ-ONLY (a POST batch read): {contact id: its `famly_bill_payer_code` or ""} for up to 100 contacts.
-        Used by `hubspot-bp-code-sync`."""
+        """READ-ONLY (a POST batch read): {contact id: {"code": its `famly_bill_payer_code` or "", "emails": its
+        normalised email + additional emails}} for up to 100 contacts. Used by `hubspot-bp-code-sync`; emails are
+        for matching in memory only, never logged."""
+        from actions.onboard_dry_run.famly_reads import normalise_email
+
         if not contact_ids or len(contact_ids) > 100:
             raise ValueError("contact_bill_payer_codes takes 1 to 100 contacts")
         body = self._call("POST", "/crm/v3/objects/contacts/batch/read",
                           json_body={"inputs": [{"id": str(c)} for c in contact_ids],
-                                     "properties": [BILL_PAYER_CODE_PROPERTY]}, ok_statuses=(200, 207))
-        return {str(r.get("id")): str((r.get("properties") or {}).get(BILL_PAYER_CODE_PROPERTY) or "").strip()
-                for r in body.get("results") or [] if isinstance(r, dict)}
+                                     "properties": [BILL_PAYER_CODE_PROPERTY, "email", "hs_additional_emails"]},
+                          ok_statuses=(200, 207))
+        out = {}
+        for r in body.get("results") or []:
+            if not isinstance(r, dict):
+                continue
+            props = r.get("properties") or {}
+            raw = [props.get("email")] + str(props.get("hs_additional_emails") or "").split(";")
+            out[str(r.get("id"))] = {"code": str(props.get(BILL_PAYER_CODE_PROPERTY) or "").strip(),
+                                     "emails": {normalise_email(e) for e in raw if str(e or "").strip()}}
+        return out
 
     def get_contact(self, contact_id: str) -> dict:
         body = self._get(
