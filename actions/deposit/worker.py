@@ -256,6 +256,8 @@ class Worker:
         (the job's updated_at). A failed write keeps the job scheduled: the next full pass tries again."""
         if self.now - datetime.fromisoformat(job.updated_at) < ZERO_PAID_AFTER:
             return
+        if not planner.is_zero(self.hub.get_deposit_deal(job.deal_id)):   # changed in the wait: a person looks
+            raise writes.Held("plan_changed")
         try:
             self.hub.write_deposit_status(job.deal_id, DEPOSIT_STATUS_PAID)
         except Exception as exc:  # noqa: BLE001

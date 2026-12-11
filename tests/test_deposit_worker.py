@@ -446,6 +446,15 @@ class ZeroDepositTests(Base):
         self.assertEqual((self.job().status, self.hub.statuses, self.rest.posts), (store.DRY_DONE, [], []))
         self.assertIn("dry run", self.note.notices[0])
 
+    def test_amount_changed_during_the_wait_holds_and_is_never_paid(self):
+        store.enqueue(DEAL)
+        self.at(0)
+        self.hub.deals[DEAL] = deal(deposit_amount="1500")
+        self.at(15)
+        self.assertEqual((self.job().status, self.job().hold_code), (store.HELD, "plan_changed"))
+        self.assertNotIn((DEAL, "deposit_paid"), self.hub.statuses)
+        self.assertEqual(self.rest.posts, [])
+
     def test_negative_still_holds(self):
         self.hub.deals[DEAL] = deal(deposit_amount="-5")
         store.enqueue(DEAL)
