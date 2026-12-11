@@ -104,9 +104,28 @@ class SyncTests(unittest.TestCase):
         from actions.xero_sync import store
         path = self.dir / "x.sqlite3"
         store.allocate("p1", "HDCW", "CW", path)
+        store.mark_linked("p1", "x1", path)
+        store.allocate("p4", "HDCW", "CW", path)                      # pending, not linked in Xero yet
         store.mark_held("p2", "HDCW", "note", path)
         store.set_shared("p3", "p1", "HDCW", path)
         self.assertEqual(runner.codes(path), {"p1": ("HDCW", "BP0001CW"), "p3": ("HDCW", "BP0001CW")})
+
+    def test_contact_also_reached_by_an_ambiguous_payer_is_listed(self):
+        hub = FakeHub({"d1": [("c1", [BP])], "d2": [("c2", [BP])], "d3": [("c1", [BP])]})
+        _, rows = self.run_it(hub, {"p1": ("HDCW", "BP0001CW"), "p2": ("HDCW", "BP0002CW")},
+                              {"p1": ["k1", "k2"], "p2": ["k3"]}, confirm=True)
+        self.assertEqual(hub.writes, [])
+        self.assertEqual(rows["p2"][0], "contact_has_several_codes")
+
+    def test_an_unreadable_famly_site_stops_before_any_write(self):
+        from actions.hubspot_bp_code import cli
+        with mock.patch("integrations.catalogue.load_sites", return_value={"HDCW": {"institutionId": "s1"}}), \
+                mock.patch("actions.xero_sync.contacts.read_bill_payers", side_effect=RuntimeError("famly down")):
+            with self.assertRaises(RuntimeError):
+                cli.payer_children(object(), sites=["HDCW"])
+        with mock.patch("integrations.catalogue.load_sites", return_value={}):
+            with self.assertRaises(RuntimeError):
+                cli.payer_children(object(), sites=["HDCW"])
 
 
 class WriterGuardTests(unittest.TestCase):

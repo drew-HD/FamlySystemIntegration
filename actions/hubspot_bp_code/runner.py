@@ -46,7 +46,8 @@ def codes(path=None) -> dict:
     """{bill payer id: (site, code)} for linked payers and shared payers (the primary's code)."""
     from actions.xero_sync import store
 
-    own = {r["bill_payer_id"]: (r["site"], r["code"]) for r in store.all_rows(path) if r.get("code")}
+    own = {r["bill_payer_id"]: (r["site"], r["code"]) for r in store.all_rows(path)
+           if r.get("code") and r.get("status") == store.LINKED}
     out = dict(own)
     with store.connect(path) as conn:
         for bp, primary, site in conn.execute("SELECT bill_payer_id, primary_bill_payer_id, site FROM shared_codes"):
@@ -77,7 +78,7 @@ def labelled_contact(hubspot, deal_id: str, type_id: int) -> tuple[str, str]:
 
 def plan(payer_codes: dict, payer_children: dict, operations_deals, hubspot, type_id: int) -> list:
     """One Row per payer with a code; status set for those that cannot be written. Memory only."""
-    rows = []
+    rows, tainted = [], set()
     for bp, (site, code) in sorted(payer_codes.items()):
         row = Row(bp, site, code)
         rows.append(row)
@@ -103,6 +104,7 @@ def plan(payer_codes: dict, payer_children: dict, operations_deals, hubspot, typ
             continue
         if len(found) > 1:
             row.status = SEVERAL_CONTACTS
+            tainted |= found
         elif SEVERAL_LABELLED in problems:
             row.status = SEVERAL_LABELLED
         elif not found:
@@ -114,8 +116,9 @@ def plan(payer_codes: dict, payer_children: dict, operations_deals, hubspot, typ
         if row.contact_id and not row.status:
             by_contact.setdefault(row.contact_id, set()).add(row.code)
     for row in rows:
-        if row.contact_id and not row.status and len(by_contact[row.contact_id]) > 1:
-            row.status = SEVERAL_CODES
+        if row.contact_id and not row.status and (len(by_contact[row.contact_id]) > 1
+                                                  or row.contact_id in tainted):
+            row.status = SEVERAL_CODES          # another payer (ambiguous or not) points at this contact too
     return rows
 
 
