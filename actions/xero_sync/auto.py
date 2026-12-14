@@ -3,7 +3,8 @@
 Famly's BillpayerEvent and InvoiceEvent webhooks are already queued in var/famly_sync.sqlite3 (famly_webhook) with
 their site. Per site: when such an event arrived after the site's mark (sync_marks in var/xero_sync.sqlite3), run the
 usual contacts sync and then the invoice sync for that site (runs.py, the same code as the manual commands); the
-mark moves to the newest event seen at the start only after both finished, so a failed run is tried again.
+mark (the famly_events rowid, so an event in the same second is never lost) moves to the newest event seen at the
+start only after both finished, so a failed run is tried again.
 Payment events are ignored (payments are a later step).
 
 --all (the nightly cron) runs every site whether or not events arrived, and lists once in Slack the BP codes whose
@@ -33,20 +34,23 @@ def auto_enabled() -> bool:
     return os.environ.get("XERO_AUTO_SYNC", "off").strip().lower() == "on"
 
 
-def newest_event(site: str, events_path=None) -> str:
-    """received_at of the newest bill payer or invoice webhook for this site ("" when none)."""
+def newest_event(site: str, events_path=None) -> int:
+    """rowid of the newest bill payer or invoice webhook for this site (0 when none)."""
     from actions.famly_webhook import store as events
     marks = ", ".join("?" for _ in EVENT_TYPES)
     with events.connect(events_path) as conn:
-        row = conn.execute(f"SELECT MAX(received_at) FROM famly_events WHERE site = ? AND object_type IN ({marks})",
+        row = conn.execute(f"SELECT MAX(rowid) FROM famly_events WHERE site = ? AND object_type IN ({marks})",
                            (site.lower(), *EVENT_TYPES)).fetchone()
-    return row[0] or ""
+    return row[0] or 0
 
 
-def reconcile(site: str, payer_ids: set, post, store_path=None) -> list[str]:
-    """BP codes of this site whose Famly bill payer no longer exists: posted once each, re-posted if they return."""
+def reconcile(site: str, payer_ids: set, post, store_path=None, live: bool = True) -> list[str]:
+    """BP codes of this site whose Famly bill payer no longer exists: posted once each, re-posted if they return
+    (a dry run only counts them)."""
     gone = [r for r in store.all_rows(store_path)
             if r["site"] == site and r.get("code") and r["bill_payer_id"] not in payer_ids]
+    if not live:
+        return [r["code"] for r in gone]
     keys = {GONE + r["bill_payer_id"] for r in gone}
     store.clear_flags(site, GONE, keys, store_path)
     new = [r for r in gone if store.new_flag(GONE + r["bill_payer_id"], site, store_path)]
@@ -63,9 +67,17 @@ def sync_site(site: str, run_all: bool, live: bool, gql, rest, post, ask, store_
     if not run_all and not (newest and newest > mark):
         return {"due": False}
     out = {"due": True, "contacts_rows": [], "invoice_rows": [], "journals": []}
-    c = runs.contacts_site(site, gql, live, post)
+    try:
+        c = runs.contacts_site(site, gql, live, post)
+    except Exception as exc:  # noqa: BLE001 - e.g. a Famly read error: this site fails, the others still run
+        c = runs.SiteResult(summary=f"failed: {type(exc).__name__}")
     out["contacts"], out["contacts_rows"] = c.summary, c.rows
-    i = runs.invoices_site(site, gql, rest, live, post, ask) if c.ok else None
+    i = None
+    if c.ok:
+        try:
+            i = runs.invoices_site(site, gql, rest, live, post, ask)
+        except Exception as exc:  # noqa: BLE001 - as above (the type only: a message may carry data)
+            i = runs.SiteResult(summary=f"failed: {type(exc).__name__}")
     if i is not None:
         out["invoices"], out["invoice_rows"], out["journals"] = i.summary, i.rows, i.journals
     ok = c.ok and i is not None and i.ok
@@ -77,8 +89,8 @@ def sync_site(site: str, run_all: bool, live: bool, gql, rest, post, ask, store_
         elif store.new_flag(FAILED + site, site, store_path):
             post(f"Xero sync ({site}): the automatic run failed and will retry every few minutes; "
                  f"contacts: {c.summary}; invoices: {i.summary if i else 'not run'}")
-        if run_all and c.ok:
-            out["gone_codes"] = len(reconcile(site, c.payer_ids or set(), post, store_path))
+    if run_all and c.ok:
+        out["gone_codes"] = len(reconcile(site, c.payer_ids or set(), post, store_path, live))
     return out
 
 

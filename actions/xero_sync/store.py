@@ -68,7 +68,7 @@ CREATE TABLE IF NOT EXISTS invoice_decisions (
 );
 CREATE TABLE IF NOT EXISTS sync_marks (
     site        TEXT PRIMARY KEY,
-    received_at TEXT NOT NULL,
+    event_rowid INTEGER NOT NULL,
     updated_at  TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS reconcile_flags (
@@ -391,18 +391,19 @@ def decide(famly_invoice_id: str, nonce: str, decision: str, user: str | None, p
 
 
 # ---- xero-sync-run (auto.py): the newest Famly webhook handled per site, and reconcile flags posted once ----
-def get_mark(site: str, path: Path | None = None) -> str:
+def get_mark(site: str, path: Path | None = None) -> int:
+    """The famly_events rowid of the newest webhook already handled for this site (0 = none)."""
     with connect(path) as conn:
-        row = conn.execute("SELECT received_at FROM sync_marks WHERE site = ?", (site,)).fetchone()
-    return row["received_at"] if row else ""
+        row = conn.execute("SELECT event_rowid FROM sync_marks WHERE site = ?", (site,)).fetchone()
+    return row["event_rowid"] if row else 0
 
 
-def set_mark(site: str, received_at: str, path: Path | None = None) -> None:
+def set_mark(site: str, event_rowid: int, path: Path | None = None) -> None:
     """Move the site's mark forward only (never back)."""
     with connect(path) as conn:
-        conn.execute("INSERT INTO sync_marks (site, received_at, updated_at) VALUES (?, ?, ?) ON CONFLICT(site) DO "
-                     "UPDATE SET received_at = MAX(sync_marks.received_at, excluded.received_at), "
-                     "updated_at = excluded.updated_at", (site, received_at, _now()))
+        conn.execute("INSERT INTO sync_marks (site, event_rowid, updated_at) VALUES (?, ?, ?) ON CONFLICT(site) DO "
+                     "UPDATE SET event_rowid = MAX(sync_marks.event_rowid, excluded.event_rowid), "
+                     "updated_at = excluded.updated_at", (site, event_rowid, _now()))
 
 
 def new_flag(key: str, site: str, path: Path | None = None) -> bool:
