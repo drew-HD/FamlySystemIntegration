@@ -246,6 +246,30 @@ class SyncTests(Tmp):
             self.assertEqual(client.saves, [])
         self.assertEqual(len(self.posts), 1)
 
+    def _linked_then_recoded(self):
+        self.run_site(FakeXero(), [payer()])
+        cid = store.get("bp1", self.path)["xero_contact_id"]
+        return cid, FakeXero([contact(cid, "", "HD1093CD", name="Pat Parent")])  # same contact, code overwritten
+
+    def test_overwritten_code_put_back_on_the_same_contact_once(self):
+        cid, client = self._linked_then_recoded()
+        self.assertEqual(self.run_site(client, [payer()], live=False)[0].outcome, cs.WOULD_RESTORE_CODE)
+        self.assertEqual(client.saves, [])
+        self.assertEqual(self.run_site(client, [payer()])[0].outcome, cs.CODE_RESTORED)
+        self.assertEqual(client.saves, [(cid, {"AccountNumber": "BP0001CW"})])
+        self.assertEqual(self.run_site(client, [payer()])[0].outcome, cs.LINKED_OK)  # code found again
+        self.assertEqual(len(client.saves), 1)
+        self.assertEqual(store.contact_for("bp1", self.path), cid)
+
+    def test_overwritten_code_on_archived_or_recoded_contact_stays_held(self):
+        for acct, status in (("HD1093CD", "ARCHIVED"), ("BP0009CW", "ACTIVE")):
+            first = FakeXero()
+            self.run_site(first, [payer()])
+            cid = store.get("bp1", self.path)["xero_contact_id"]
+            client = FakeXero([contact(cid, "", acct, name="Pat Parent", status=status)])
+            self.assertEqual(self.run_site(client, [payer()])[0].note, cs.CODE_CONTACT_MISSING)
+            self.assertEqual(client.saves, [])
+
     def test_two_payers_matching_one_contact_in_one_run(self):
         client = FakeXero([contact("x", "parent@example.com", "HD0001CW")])
         rows = self.run_site(client, [payer("bp1"), payer("bp2", name="Sam Other")])  # different person
