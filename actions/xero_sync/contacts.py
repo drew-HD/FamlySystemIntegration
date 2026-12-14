@@ -43,7 +43,8 @@ LINKED_EXISTING, WOULD_LINK = "linked_existing", "would_link"
 CREATED, WOULD_CREATE = "created", "would_create"
 HELD = "held"
 SHARED, WOULD_SHARE = "shared", "would_share"  # a duplicate Famly payer uses its primary's code and contact
-LINKED_OUTCOMES = {LINKED_OK, NAME_UPDATED, LINKED_EXISTING, CREATED}
+CODE_RESTORED, WOULD_RESTORE_CODE = "code_restored", "would_restore_code"
+LINKED_OUTCOMES = {LINKED_OK, NAME_UPDATED, LINKED_EXISTING, CREATED, CODE_RESTORED}
 # hold notes
 AMBIGUOUS = "ambiguous"
 ALREADY_CODED, XERO_REJECTED = "email_used_by_other_payer", "xero_rejected"
@@ -262,7 +263,7 @@ class SiteSync:
             if contact is not None:
                 return self._linked(payer, code, contact)
             if saved.get("xero_contact_id"):  # it was linked once: never matched or created again (sticky)
-                return self.hold(payer, CODE_CONTACT_MISSING, code)
+                return self._restore_code(payer, code, saved["xero_contact_id"])
         if payer.email and payer.email in self.claimed_emails:  # a different person with the same email
             return self.hold(payer, ALREADY_CODED, code)
         _, contact = match(payer, urns, self.contacts,
@@ -317,10 +318,32 @@ class SiteSync:
                 logger.info("xero contacts: bill payer %s shares %s with %s", payer.id, primary_row.code, primary.id)
             return Row(payer.id, self.site, SHARED if self.live else WOULD_SHARE, primary_row.code,
                        primary_row.xero_contact_id, f"shares_with:{primary.id}")
-        if primary_row.outcome in (WOULD_LINK, WOULD_CREATE, WOULD_UPDATE_NAME):
+        if primary_row.outcome in (WOULD_LINK, WOULD_CREATE, WOULD_UPDATE_NAME, WOULD_RESTORE_CODE):
             return Row(payer.id, self.site, WOULD_SHARE, primary_row.code, primary_row.xero_contact_id,
                        f"shares_with:{primary.id}")
         return self.hold(payer, PRIMARY_HELD)
+
+    def _restore_code(self, payer: BillPayer, code: str, contact_id: str) -> Row:
+        """The payer's linked contact lost its BP code (Drew 2026-12-14: something rewrote AccountNumber on 6
+        contacts after the 10 Dec links). Put the code back on that SAME contact when it is still active and
+        carries no BP code; else held (gone, archived or recoded), never matched or created again."""
+        contact = next((c for c in self.contacts if c.get("ContactID") == contact_id), None)
+        if contact is None or contact.get("ContactStatus") == "ARCHIVED" or CODE_RE.match(_account(contact)):
+            return self.hold(payer, CODE_CONTACT_MISSING, code)
+        if not self.live:
+            return Row(payer.id, self.site, WOULD_RESTORE_CODE, code, contact_id)
+        try:
+            self.client.save_contact({"AccountNumber": code}, contact_id)
+        except xero.XeroError as exc:
+            if exc.status_code != 400:
+                raise
+            self.rejections.append((payer, exc.validation))
+            return self.hold(payer, XERO_REJECTED, code)
+        store.mark_linked(payer.id, contact_id, self.store_path)
+        contact["AccountNumber"] = code
+        self.by_code[code] = contact
+        logger.info("xero contacts: bill payer %s code %s put back on its contact", payer.id, code)
+        return Row(payer.id, self.site, CODE_RESTORED, code, contact_id)
 
     def _linked(self, payer: BillPayer, code: str, contact: dict) -> Row:
         cid = contact.get("ContactID", "")
