@@ -1,0 +1,119 @@
+"""xero-sync-run: keep Xero in step with Famly from Famly's webhooks, plus a nightly reconcile (Drew 2026-12-14).
+
+Famly's BillpayerEvent and InvoiceEvent webhooks are already queued in var/famly_sync.sqlite3 (famly_webhook) with
+their site. Per site: when such an event arrived after the site's mark (sync_marks in var/xero_sync.sqlite3), run the
+usual contacts sync and then the invoice sync for that site (runs.py, the same code as the manual commands); the
+mark moves to the newest event seen at the start only after both finished, so a failed run is tried again.
+Payment events are ignored (payments are a later step).
+
+--all (the nightly cron) runs every site whether or not events arrived, and lists once in Slack the BP codes whose
+Famly bill payer is gone (their Xero contacts are never archived or deleted). Bill payers whose Xero contact is
+missing are already held by the contacts sync (code_contact_missing), also posted once.
+
+Live needs --confirm, XERO_SYNC_MODE=live and XERO_AUTO_SYNC=on (default off: a quiet no-op, for the cron).
+Slack: the syncs post only new holds; a failed site is posted once until it works again. Logs: counts only.
+"""
+
+import logging
+import os
+import sys
+
+from core import xero
+
+from . import contacts, invoices, runs, store
+
+logger = logging.getLogger(__name__)
+EVENT_TYPES = ("BillpayerEvent", "InvoiceEvent")
+QUIET_CONTACTS = {contacts.LINKED_OK, contacts.SHARED}
+QUIET_INVOICES = {invoices.ALREADY, invoices.SKIPPED}
+GONE, FAILED = "gone:", "failed:"
+
+
+def auto_enabled() -> bool:
+    return os.environ.get("XERO_AUTO_SYNC", "off").strip().lower() == "on"
+
+
+def newest_event(site: str, events_path=None) -> str:
+    """received_at of the newest bill payer or invoice webhook for this site ("" when none)."""
+    from actions.famly_webhook import store as events
+    marks = ", ".join("?" for _ in EVENT_TYPES)
+    with events.connect(events_path) as conn:
+        row = conn.execute(f"SELECT MAX(received_at) FROM famly_events WHERE site = ? AND object_type IN ({marks})",
+                           (site.lower(), *EVENT_TYPES)).fetchone()
+    return row[0] or ""
+
+
+def reconcile(site: str, payer_ids: set, post, store_path=None) -> list[str]:
+    """BP codes of this site whose Famly bill payer no longer exists: posted once each, re-posted if they return."""
+    gone = [r for r in store.all_rows(store_path)
+            if r["site"] == site and r.get("code") and r["bill_payer_id"] not in payer_ids]
+    keys = {GONE + r["bill_payer_id"] for r in gone}
+    store.clear_flags(site, GONE, keys, store_path)
+    new = [r for r in gone if store.new_flag(GONE + r["bill_payer_id"], site, store_path)]
+    if new:
+        post(f"Xero sync ({site}): {len(new)} bill payer(s) no longer in Famly; their Xero contacts are left as they "
+             "are (archive by hand if wanted):\n" + "\n".join(f"- {r['code']} (Famly {r['bill_payer_id']})" for r in new[:30]))
+    return [r["code"] for r in gone]
+
+
+def sync_site(site: str, run_all: bool, live: bool, gql, rest, post, ask, store_path=None, events_path=None) -> dict:
+    """One site: due or not, then contacts, invoices, the mark and (--all) the reconcile. Returns its summary."""
+    newest = newest_event(site, events_path)
+    mark = store.get_mark(site, store_path)
+    if not run_all and not (newest and newest > mark):
+        return {"due": False}
+    out = {"due": True, "contacts_rows": [], "invoice_rows": [], "journals": []}
+    c = runs.contacts_site(site, gql, live, post)
+    out["contacts"], out["contacts_rows"] = c.summary, c.rows
+    i = runs.invoices_site(site, gql, rest, live, post, ask) if c.ok else None
+    if i is not None:
+        out["invoices"], out["invoice_rows"], out["journals"] = i.summary, i.rows, i.journals
+    ok = c.ok and i is not None and i.ok
+    if live:
+        if ok:
+            store.clear_flags(site, FAILED, set(), store_path)
+            if newest:
+                store.set_mark(site, newest, store_path)
+        elif store.new_flag(FAILED + site, site, store_path):
+            post(f"Xero sync ({site}): the automatic run failed and will retry every few minutes; "
+                 f"contacts: {c.summary}; invoices: {i.summary if i else 'not run'}")
+        if run_all and c.ok:
+            out["gone_codes"] = len(reconcile(site, c.payer_ids or set(), post, store_path))
+    return out
+
+
+def handle(site: str | None, run_all: bool, confirm: bool, events_path=None):
+    from actions.pull_roster.runner import _public_client
+    from core.rest_client import RestClient
+    from core.worker_loop import file_lock
+    from integrations.slack import post_xero_decision, post_xero_notice
+    from .cli import LOCK
+
+    if confirm and contacts.sync_mode() != "live":
+        print("Refused: --confirm needs XERO_SYNC_MODE=live", file=sys.stderr)
+        raise SystemExit(3)
+    if confirm and not auto_enabled():
+        return {"mode": "off", "note": "XERO_AUTO_SYNC is not on: nothing run"}
+    live = bool(confirm)
+    sites = [site] if site else list(xero.SITE_ORGS)
+    summary, c_rows, i_rows, journals = {}, [], [], []
+    with file_lock(LOCK) as held:
+        if not held:
+            return {"mode": "live" if live else "dry", "note": "another xero sync run holds the lock: skipped"}
+        gql, rest = _public_client(), RestClient()
+        for s in sites:
+            out = sync_site(s, run_all, live, gql, rest, post_xero_notice, post_xero_decision, events_path=events_path)
+            c_rows += out.pop("contacts_rows", [])
+            i_rows += out.pop("invoice_rows", [])
+            journals += out.pop("journals", [])
+            summary[s] = out
+    result = {"mode": "live" if live else "dry", "sites": summary}
+    changed = (any(r.outcome not in QUIET_CONTACTS for r in c_rows)
+               or any(r.outcome not in QUIET_INVOICES for r in i_rows) or journals)
+    if c_rows and (not live or run_all or changed):  # a quiet 5-minute run leaves no CSV behind
+        result["contacts_csv"] = str(contacts.write_csv(c_rows, live))
+    if i_rows and (not live or run_all or changed):
+        result["invoices_csv"] = str(invoices.write_csv(i_rows, journals, live))
+    logger.info("xero-sync-run mode=%s %s", result["mode"],
+                {s: ("due" if v.get("due") else "idle") for s, v in summary.items()})
+    return result
