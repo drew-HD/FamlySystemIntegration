@@ -498,6 +498,11 @@ class SiteRun:
             if saved and saved["status"] == store.INV_VOIDED:
                 return Row(plan.famly_id, plan.invoice_no, self.site, ALREADY, 0, saved["xero_invoice_id"] or "",
                            "voided")
+            if self.live and saved and saved["status"] == store.INV_HELD:  # held, then cancelled in Famly (e.g. City
+                # 497): no longer waiting on anything, and its question or answer is gone with it
+                store.set_invoice(plan.famly_id, self.site, store.INV_SKIPPED, self.store_path,
+                                  note="cancelled_not_pushed")
+                store.delete_decision(plan.famly_id, self.store_path)
             return Row(plan.famly_id, plan.invoice_no, self.site, SKIPPED, 0, "", "cancelled_not_pushed")
         xero_id = saved["xero_invoice_id"]
         if saved["status"] == store.INV_PENDING and not xero_id:

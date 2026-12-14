@@ -66,6 +66,16 @@ CREATE TABLE IF NOT EXISTS invoice_decisions (
     decided_by       TEXT,
     updated_at       TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS sync_marks (
+    site        TEXT PRIMARY KEY,
+    event_rowid INTEGER NOT NULL,
+    updated_at  TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS reconcile_flags (
+    key        TEXT PRIMARY KEY,
+    site       TEXT NOT NULL,
+    first_seen TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS shared_codes (
     bill_payer_id         TEXT PRIMARY KEY,
     primary_bill_payer_id TEXT NOT NULL,
@@ -355,6 +365,12 @@ def drop_question(famly_invoice_id: str, path: Path | None = None) -> None:
         conn.execute("DELETE FROM invoice_decisions WHERE famly_invoice_id = ? AND decision IS NULL", (famly_invoice_id,))
 
 
+def delete_decision(famly_invoice_id: str, path: Path | None = None) -> None:
+    """Forget a question and any answer (the invoice was cancelled in Famly before it reached Xero)."""
+    with connect(path) as conn:
+        conn.execute("DELETE FROM invoice_decisions WHERE famly_invoice_id = ?", (famly_invoice_id,))
+
+
 D_OK, D_HANDLED, D_STALE, D_UNKNOWN = "ok", "handled", "stale", "unknown"
 
 
@@ -372,3 +388,36 @@ def decide(famly_invoice_id: str, nonce: str, decision: str, user: str | None, p
                            "WHERE famly_invoice_id = ? AND nonce = ? AND decision IS NULL",
                            (decision, user, _now(), famly_invoice_id, nonce))
     return D_OK if cur.rowcount == 1 else D_HANDLED
+
+
+# ---- xero-sync-run (auto.py): the newest Famly webhook handled per site, and reconcile flags posted once ----
+def get_mark(site: str, path: Path | None = None) -> int:
+    """The famly_events rowid of the newest webhook already handled for this site (0 = none)."""
+    with connect(path) as conn:
+        row = conn.execute("SELECT event_rowid FROM sync_marks WHERE site = ?", (site,)).fetchone()
+    return row["event_rowid"] if row else 0
+
+
+def set_mark(site: str, event_rowid: int, path: Path | None = None) -> None:
+    """Move the site's mark forward only (never back)."""
+    with connect(path) as conn:
+        conn.execute("INSERT INTO sync_marks (site, event_rowid, updated_at) VALUES (?, ?, ?) ON CONFLICT(site) DO "
+                     "UPDATE SET event_rowid = MAX(sync_marks.event_rowid, excluded.event_rowid), "
+                     "updated_at = excluded.updated_at", (site, event_rowid, _now()))
+
+
+def new_flag(key: str, site: str, path: Path | None = None) -> bool:
+    """True the first time this flag is seen (= post it); False after."""
+    with connect(path) as conn:
+        cur = conn.execute("INSERT OR IGNORE INTO reconcile_flags (key, site, first_seen) VALUES (?, ?, ?)",
+                           (key, site, _now()))
+    return cur.rowcount == 1
+
+
+def clear_flags(site: str, prefix: str, keep: set, path: Path | None = None) -> None:
+    """Forget this site's flags with `prefix` that are no longer true, so they are posted again if they return."""
+    with connect(path) as conn:
+        for row in conn.execute("SELECT key FROM reconcile_flags WHERE site = ? AND key LIKE ?",
+                                (site, prefix + "%")).fetchall():
+            if row["key"] not in keep:
+                conn.execute("DELETE FROM reconcile_flags WHERE key = ?", (row["key"],))

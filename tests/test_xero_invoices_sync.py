@@ -464,6 +464,19 @@ class CancelTests(SyncBase):
         self.assertEqual(run.rows[0].note, "cancelled_not_pushed")
         self.assertEqual(client.writes, [])
 
+    def test_held_then_cancelled_becomes_skipped_and_forgets_its_decision(self):  # City 497
+        store.set_invoice("f101", "HDCW", store.INV_HELD, self.path, invoice_no="101", note="adjustment_decision")
+        nonce = store.ask_decision("f101", "HDCW", "101", "fp", self.path)
+        store.decide("f101", nonce, iv.D_LEAVE_OUT, "drew", self.path)
+        self.run_site(FakeXero(), [inv([], status=2, amount=0)], live=False)  # a dry run changes nothing
+        self.assertEqual(store.get_invoice("f101", self.path)["status"], store.INV_HELD)
+        client = FakeXero()
+        self.run_site(client, [inv([], status=2, amount=0)])
+        self.assertEqual(store.get_invoice("f101", self.path)["status"], store.INV_SKIPPED)
+        self.assertIsNone(store.decision_for("f101", "fp", self.path))
+        self.assertEqual(client.writes, [])
+        self.assertEqual(self.posts, [])
+
     def test_cancelled_after_push_voided_once(self):
         client = FakeXero()
         self.run_site(client, [inv([line("PURCHASE", 5.0)])])
