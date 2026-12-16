@@ -25,7 +25,7 @@ Add new entries as one or two lines, in the pipeline file when there is one. Whe
 - XERO_AUTO_SYNC on | off (default off): `xero-sync-run --confirm` (cron) runs the Xero contacts + invoice syncs from Famly webhooks; needs XERO_SYNC_MODE=live too.
 - XERO_SLACK_USER (Slack user id, unset = channel): the Xero sync's Slack messages and invoice decisions go to that person's DM.
 - HUBSPOT_OWNER_SLACK `hubspotOwnerId=SlackUserId,...` (unset = no cc): the deal owner is cc'd on per-deal Slack messages (onboarding, ad hoc, deposits, plan change, plan preview/status).
-- ADVANCED_FEE_INVOICE_SLACK (Slack user id, unset = no tag): tagged on the request to create an advanced fee invoice.
+- ADVANCED_FEE_INVOICE_SLACK (Slack user id, unset = no tag; set in prod 2026-12-16): tagged on the request to create an advanced fee invoice.
 - FAMLY_WEBHOOK_SECRETS `site=secret,...` (one Famly webhook per nursery; unknown site = 404).
 - REFERENCE_DIR (outside the repo, shared by web, workers and cron), PREVIEW_STORE_PATH, ONBOARD_STORE_PATH.
 - Secrets (never print): XERO_<SITE>_CLIENT_SECRET, FAMLY_ACCESS_TOKEN, HUBSPOT_TOKEN, SLACK_BOT_TOKEN, SLACK_SIGNING_SECRET, INTAKE_SHARED_SECRET.
