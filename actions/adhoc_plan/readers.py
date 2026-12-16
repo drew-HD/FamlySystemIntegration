@@ -98,7 +98,8 @@ class Readers:
             urn=lambda deal_id, site: urn_plan.urn_section(UrnService(self.hubspot, famly), deal_id, site, live),
             bill_payers=famly.bill_payers if payer_scan.enabled() else None,
             allocated_urn=allocated_urn_for_deal, resume_contacts=resume_contacts_for_deal,
-            registry=registry_lookup.candidates, registry_deals=registry_lookup.operations_deals)
+            registry=registry_lookup.candidates, registry_deals=registry_lookup.operations_deals,
+            registry_excluded=registry_lookup.store.is_excluded)
 
     def deal_and_contacts(self, deal_id: str):
         """The deal and contacts from the SAME read that produced the last plan for this deal (memory only), so the

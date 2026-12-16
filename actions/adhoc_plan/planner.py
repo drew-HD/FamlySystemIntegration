@@ -57,6 +57,8 @@ class Deps:
     # registry cannot be read (the job is then held). None = no registry check (older callers, tests).
     registry: Callable[[str, str], list] | None = None
     registry_deals: Callable[[str], list] | None = None
+    # child id -> True when the child was removed from the registry for good (its operations deals are then unknown).
+    registry_excluded: Callable[[str], bool] | None = None
 
 
 def _tokens(*parts) -> frozenset:
@@ -277,6 +279,9 @@ def build_plan(deal: dict, stage: str | None, contacts, index, deps: Deps, today
             # even with no Famly plan yet (that is flagged for a person).
             try:
                 operations = list(deps.registry_deals(child.id))
+                if deps.registry_excluded is not None and deps.registry_excluded(child.id):
+                    plan["adHocOnly"] = False       # cannot tell: never tagged, end date kept
+                    flags.append("child_not_kept_in_registry")
             except Exception:  # noqa: BLE001
                 operations = []
                 holds.append(REGISTRY_UNREADABLE)

@@ -149,6 +149,7 @@ def operations_lines(plan: dict, child_name: str | None, booked: bool) -> list[s
 REGISTRY_WORDS = {
     "added": "Children registry: updated.",
     "already": "Children registry: already up to date.",
+    "excluded": "Children registry: this child is not kept in it.",
     "conflict": "⚠️ Needs checking: in the children registry this deal (or the URN) is linked to a different child, "
                 "so it was not changed.",
     "failed": "⚠️ Needs checking: the children registry could not be updated.",
@@ -194,6 +195,9 @@ def gate_text(plan: dict, digest: str, mode: str, changed: bool = False, child_n
             lines.append(f"Sibling of {who}: saved as siblings in the children registry after the child is created")
         lines += _new_child_lines(plan)
     lines.append("Ad hoc only child" if plan["adHocOnly"] else "Standard child booking ad hoc")
+    if "child_not_kept_in_registry" in plan["flags"]:
+        lines.append("This child is not kept in the children registry, so we cannot tell if they have an operations "
+                     "deal: no Ad Hoc Only tag will be added and the end date is kept.")
     lines += operations_lines(plan, child_name, booked=False)
     for number, b in enumerate(plan["bookings"], 1):
         lines.append(f"{number}. {long_date(b['date'])} {b['session']} {_money(b['price'])}")
