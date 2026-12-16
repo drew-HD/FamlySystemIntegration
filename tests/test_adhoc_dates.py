@@ -158,6 +158,7 @@ class RunnerTests(unittest.TestCase):
         gql, rest = self.two()
         out = self.go(gql, rest, confirm=False)
         self.assertEqual((out["toChange"], gql.sent, rest.posts, self.posts), (2, [], [], []))
+        self.assertEqual(out["secondReadDiffers"], 0)
         self.assertFalse(runner.STATE_PATH.exists())
 
     def test_live_writes_keep_the_start_and_the_recorded_reason(self):
@@ -233,6 +234,14 @@ class RunnerTests(unittest.TestCase):
         gql.rows = gql.pages[0] + gql.pages[1]
         gql.dates["a"]["endInfo"] = None
         self.assertEqual(self.go(gql, rest)["toChange"], 0)
+        gql.pages.insert(1, [])                        # an empty page with a cursor is not the end either
+        self.assertEqual(self.go(gql, rest)["toChange"], 0)
+
+    def test_end_info_without_a_date_is_unreadable(self):
+        gql, rest = self.two()
+        gql.dates["a"]["endInfo"] = {"endDate": None}
+        self.go(gql, rest)
+        self.assertEqual([s["childId"] for s in gql.sent], ["b"])
 
     def test_a_booking_or_plan_made_while_it_runs_stops_both_writes(self):
         gql, rest = self.two()

@@ -100,7 +100,7 @@ class Famly:
                     if days:
                         (approved if p["approvedAt"] else pending).setdefault(p["child"]["id"], []).extend(days)
                 last, cursor = cursor, page["cursor"]
-                if not cursor or not page["purchases"]:
+                if not cursor:
                     break
                 if cursor == last:
                     raise reads.IncompleteRead("the cursor did not move")
@@ -157,6 +157,8 @@ class Famly:
     def facts(self, child_id: str, site_id: str, approved: list, pending: list) -> tuple[rules.Facts, dict]:
         """Everything the rules need about one child, and the active dates as read. Raises if anything is unreadable."""
         seen = self.active_dates(child_id)
+        if seen["endInfo"] and not seen["endInfo"].get("endDate"):
+            raise ValueError("end info without a leave date")     # never taken as "no leave date"
         return rules.Facts(
             start=_date(seen["startDate"]), end=_date((seen["endInfo"] or {}).get("endDate")),
             plans=self.plans(child_id), approved=approved, pending=pending, tagged=self.tagged(child_id, site_id),
@@ -312,7 +314,8 @@ def run(famly: Famly, *, confirm: bool = False, today: date | None = None, post=
               "changed": 0, "failed": 0, "lines": []}
     result["lines"] = [f"{r['site']}: {r['name']}: " + "; ".join(_planned(r) + ["CHECK: " + TEXT[i] for i in r["decision"].issues])
                        for r in rows]
-    if not confirm:
+    if not confirm:                                   # the list also proves the second read the live run relies on
+        result["secondReadDiffers"] = sum(_unchanged(famly, r, today) is not None for r in changing)
         return result
     if len(changing) > max_changes:
         logger.error("ADHOC DATES %s children to change, over the limit of %s: nothing written", len(changing), max_changes)
