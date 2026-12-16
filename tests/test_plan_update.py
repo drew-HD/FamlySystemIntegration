@@ -1,6 +1,7 @@
 """plan_update: a new plan from a date, copied from the plan in force. Fake ids, fake Famly throughout."""
 
 import copy
+import json
 import os
 import tempfile
 import unittest
@@ -341,6 +342,71 @@ def three_plans(**kw):
 
 def booked(node):
     return [(b["sessionId"], b["day"], b["fundable"]) for b in node["planParts"][0]["sessionBookings"]]
+
+
+class FundedProductTests(StoreCase):
+    """Famly's automatic products (isVirtual) are never sent back, and a funded plan is sent with none at all."""
+    AUTO = {"productId": "meals", "day": "MONDAY", "amount": 1, "isVirtual": True}
+    MEAL = {"productId": "meals", "day": "TUESDAY", "amount": 1, "isVirtual": False}
+
+    def plans(self, **over):
+        nodes = three_plans().nodes
+        for node in nodes:
+            node["planParts"][0]["productBookings"] = [dict(self.AUTO), dict(self.MEAL)]
+            node.update(over)
+        return nodes
+
+    def products(self, plan):
+        return plan["planParts"][0]["productBookings"]
+
+    def test_change_of_hours_sends_no_products_on_funded_plans(self):
+        nodes = self.plans()
+        body, _ = pu.build_update_body(parse_plan(nodes[0]), request(), None, {S_FULL, S_MORN})
+        self.assertEqual(self.products(body["plan"]), [])
+        for sessions in (None, [(S_FULL, "MONDAY")]):
+            self.assertEqual(self.products(pu.editor.build_edit_body(parse_plan(nodes[1]), sessions=sessions)["plan"]), [])
+
+    def test_without_funding_only_the_booked_ones_are_kept(self):
+        nodes = self.plans(publicFundingSettings=None)
+        body, _ = pu.build_update_body(parse_plan(nodes[0]), request(), None, {S_FULL, S_MORN})
+        self.assertEqual(self.products(body["plan"]), [self.MEAL])
+        self.assertEqual(self.products(pu.editor.build_edit_body(parse_plan(nodes[1]))["plan"]), [self.MEAL])
+
+    def test_a_stored_body_with_products_is_refused(self):
+        famly = three_plans()
+        for where in ("plan", "later"):
+            proposal = self.approved(famly, **later_request(LATER, LATER2))
+            row = store.get(proposal.update_id)
+            plan = row.body["plan"] if where == "plan" else row.body["laterEdits"][0]["body"]["plan"]
+            plan["planParts"][0]["productBookings"] = [dict(self.MEAL)]
+            with store._connect() as c:
+                c.execute("UPDATE plan_updates SET body = ? WHERE update_id = ?", (json.dumps(row.body), row.update_id))
+            famly.calls.clear()
+            with self.assertRaises(pu.PlanUpdateRefused):
+                self.commit(famly, proposal.update_id)
+            self.assertEqual(famly.calls, [])
+
+    def test_products_booked_on_the_saved_funded_plan_are_flagged(self):
+        famly = FakeFamly([plan_node()])
+        proposal = self.approved(famly)
+        post = famly.post
+
+        def adds_one(path, params=None, json_body=None):
+            out = post(path, params, json_body)
+            if params["preview"] == "false":
+                famly.nodes[-1]["planParts"][0]["productBookings"] = [dict(self.MEAL)]
+            return out
+        famly.post = adds_one
+        outcome = self.commit(famly, proposal.update_id)
+        self.assertEqual((outcome.status, outcome.detail), (store.NEEDS_ATTENTION, "funded_products_booked"))
+        from actions.plan_change import messages
+        self.assertIn(outcome.detail, messages.COMMIT_TEXT)
+
+    def test_adding_funding_takes_the_products_off(self):
+        node = self.plans(publicFundingSettings=None)[0]
+        body, _ = pu.build_update_body(parse_plan(node), request(
+            sessions=None, funding=pu.FundingChange(method="ASSISTED", hours=15)), None, {S_FULL})
+        self.assertEqual(self.products(body["plan"]), [])
 
 
 class LaterPlanTests(StoreCase):

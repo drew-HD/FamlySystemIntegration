@@ -45,7 +45,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from typing import Any, Callable
 
-from actions.plan_estimate.runner import PreviewBuildError, build_preview_body
+from actions.plan_estimate.runner import PreviewBuildError, build_preview_body, is_funded, products_on_funded
 from actions.plan_write import runner as plan_runner
 from actions.plan_write.builder import NEW_PLAN_ID, new_plan_part_id
 from actions.read_child_plans import runner as read_child_plans
@@ -245,6 +245,8 @@ def build_update_body(plan, request: UpdateRequest, new_to: date | None, known_s
              "start": None, "end": None} for c in request.sessions]
     if request.funding is not None:
         node["publicFundingSettings"] = _apply_funding(node.get("publicFundingSettings"), request.funding)
+        if is_funded(node):
+            part["productBookings"] = []
     node.update({"id": NEW_PLAN_ID, "from": request.effective_date.isoformat(),
                  "to": new_to.isoformat() if new_to else None,
                  "note": f"Plan update from {request.effective_date.isoformat()}"})
@@ -407,6 +409,8 @@ def commit(update_id: str, *, confirm: bool, settings: Settings | None = None, r
         raise PlanUpdateRefused("the stored body is for another child")
     if any(((e.get("body") or {}).get("plan") or {}).get("childId") != row.child_id for e in later):
         raise PlanUpdateRefused("a stored later-plan body is for another child")
+    if any(products_on_funded(n) for n in [create, *((e.get("body") or {}).get("plan") for e in later)] if n):
+        raise PlanUpdateRefused("a stored body books products on a funded plan; preview again")
     if any(_day(e.get("from")) is None or _day(e.get("from")) <= _today(today) for e in later):
         raise PlanUpdateRefused("a plan to give new days has started; preview again")
     effective = date.fromisoformat(row.effective_date)
@@ -432,7 +436,11 @@ def commit(update_id: str, *, confirm: bool, settings: Settings | None = None, r
                          update_id, row.child_id, type(exc).__name__)
             return CommitOutcome(store.FAILED, detail=type(exc).__name__)
         new_id = result.plan.id if result.plan else None
-        problem = read_back(reader(row.child_id).plans, row.old_plan_id, effective, create["to"])
+        after = reader(row.child_id).plans
+        problem = read_back(after, row.old_plan_id, effective, create["to"])
+        made = editor.plan_on_span(after, create["from"], create["to"])
+        if problem is None and made is not None and products_on_funded(made.raw or {}):
+            problem = "funded_products_booked"
     if problem is None and later:
         problem = _commit_later(later, client, reader, row.child_id, update_id)
     status = store.NEEDS_ATTENTION if problem else store.COMMITTED
@@ -468,6 +476,9 @@ def _commit_later(later: list[dict], client, reader: Callable, child_id: str, up
         if now is None or editor.booked_days(now.raw) != editor.booked_days(item["body"]["plan"]):
             logger.error("PLAN UPDATE LATER PLAN NOT SET update_id=%s plan_id=%s", update_id, plan_id)
             return "later_plan_not_set"
+        if products_on_funded(now.raw):
+            logger.error("PLAN UPDATE LATER PLAN PRODUCTS update_id=%s plan_id=%s", update_id, plan_id)
+            return "funded_products_booked"
         logger.info("PLAN UPDATE LATER PLAN SET update_id=%s plan_id=%s now_plan_id=%s", update_id, plan_id, now.id)
     return None
 

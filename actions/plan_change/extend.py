@@ -45,7 +45,8 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any, Callable
 
-from actions.plan_estimate.runner import PreviewBuildError, build_preview_body
+from actions.plan_estimate.runner import (PreviewBuildError, booked_products, build_preview_body, is_funded,
+                                           products_on_funded)
 from actions.plan_update import editor as edit
 from actions.plan_update import runner as plan_update
 from actions.plan_update import store
@@ -176,7 +177,8 @@ def funding_of(node: dict) -> tuple | None:
 
 
 def content(node: dict) -> dict:
-    """What a raw plan node charges for, without its dates and ids: compared before and after every write."""
+    """What a raw plan node charges for, without its dates and ids: compared before and after every write. Famly's
+    automatic products are left out: it works them out itself."""
     parts = [p for p in node.get("planParts") or [] if isinstance(p, dict)]
 
     def rows(key: str, fields: tuple) -> list[str]:
@@ -184,8 +186,14 @@ def content(node: dict) -> dict:
 
     return {"days": rows("sessionBookings", ("sessionId", "day", "start", "end")), "funding": funding_of(node),
             "discounts": rows("discounts", ("title", "amount", "isPercent", "period")),
-            "products": rows("productBookings", ("productId", "day", "amount")),
+            "products": sorted(repr([b.get(f) for f in ("productId", "day", "amount")])
+                               for p in parts for b in booked_products(p)),
             "billing": [_billing(p) for p in parts], "rules": node.get("ruleGroupId")}
+
+
+def sent_content(node: dict) -> dict:
+    """`content` of the plan once this server has saved or copied it: a funded plan loses any booked products."""
+    return {**content(node), "products": []} if is_funded(node) else content(node)
 
 
 def _billing(part: dict) -> tuple:
@@ -277,7 +285,8 @@ def check_pair(kind: str, ending, other, catalogue: Callable[[], dict]) -> None:
     else:
         if not advanced_a or advanced_b:
             raise ExtendError("not_the_advanced_end")
-        if funded_a != funded_b or (a.get("productBookings") or []) != (b.get("productBookings") or []):
+        if funded_a != funded_b or (
+                sent_content(ending.raw)["products"] != sent_content(other.raw)["products"]):
             raise ExtendError("plans_differ", "the funding or products")
         same_days = edit.booked_days(ending.raw) == edit.booked_days(other.raw)
     if not same_days:
@@ -531,6 +540,10 @@ def propose(request: ExtendRequest, *, settings=None, rest=None, reader: Callabl
     if d["invoicedTo"] is None and _day(nxt.from_) <= today:
         warnings.append("The next plan has already started, but no Famly invoice for it was found. If it was invoiced "
                         "(e.g. to a bill payer since removed from the child), reject this.")
+    if any(products_on_funded(p.raw) for p in (ending, nxt)):
+        warnings.append("A funded plan of this child has booked products (e.g. meals), which are charged twice. They are "
+                        "taken off any plan this change saves or copies, so its price can be lower than shown; check "
+                        "the child's other plans and invoices in Famly.")
     if d["finalTo"] and d["newStart"] != d["finalTo"]:
         notes.append("The new end date is after the child's actual end, so it stops at the actual end.")
     body = {"kind": request.kind, "childId": request.child_id, "currentEnd": request.current_end.isoformat(),
@@ -623,6 +636,8 @@ def commit(update_id: str, *, confirm: bool, settings=None, rest=None, reader: C
         raise refused("the approval window has passed; preview again")
     if any(plan_runner.child_id_of(c) != row.child_id for c in body["creates"]):
         raise refused("a stored plan body is for another child")
+    if any(products_on_funded(c["plan"]) for c in body["creates"]):
+        raise refused("a stored plan body books products on a funded plan; preview again")
     today = plan_update._today(today)
     request = stored_request(update_id)
     try:
@@ -667,7 +682,8 @@ def _write(d: dict, creates: list[dict], plans: list, rest, reader, child_id: st
     # What each plan that stays must still charge for at the end, by its start date (dates and ids may change).
     kept = {str(p.from_)[:10]: content(p.raw) for p in plans if str(p.id) not in d["deleteIds"]}
     if d["path"] == MOVE:
-        kept[d["newStart"]] = kept.pop(d["boundary"])
+        kept.pop(d["boundary"])
+        kept[d["newStart"]] = sent_content(next(p for p in plans if str(p.id) == d["nextId"]).raw)
     if d["path"] == MOVE:
         nxt = next(p for p in plans if str(p.id) == d["nextId"])
         _step("end_move_failed", update_id, lambda: edit.move_plan_start(
@@ -693,6 +709,7 @@ def _write(d: dict, creates: list[dict], plans: list, rest, reader, child_id: st
             _step("end_set_failed", update_id, lambda: edit.set_plan_end(
                 edit.PlanEditRest(rest), ending[0], _day(d["finalTo"]), today=today, confirm=True, plans=plans,
                 ended_ok=True))
+            kept[d["endingFrom"]] = sent_content(ending[0].raw)
     failed, not_set = ("end_advance_failed", "end_advance_not_set") if advanced and d["path"] in (MOVE, DELETE) else (
         "end_create_failed", "end_create_not_set")
     for number, create in enumerate(creates):

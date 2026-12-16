@@ -35,7 +35,7 @@ import re
 from datetime import date
 from typing import Any
 
-from actions.plan_estimate.runner import part_body
+from actions.plan_estimate.runner import part_body, is_funded
 
 logger = logging.getLogger(__name__)
 
@@ -58,7 +58,7 @@ def build_edit_body(plan, *, new_from: date | None = None, new_to: date | None =
     """`{"plan": {...}}` for saving `plan` (as the list call returned it, `plan.raw`) with only `from` and/or `to`
     (exclusive) changed, or with `sessions` ([(session_id, day)]) as the one plan part's new weekly bookings
     (`fundable` kept per session as read; the part's rounding adjustments dropped, they were for the old totals).
-    Every other field is copied as read; nothing is guessed (a missing id raises)."""
+    A funded plan is sent without products (Famly adds its own). Every other field is copied as read; nothing is guessed (a missing id raises)."""
     raw = plan.raw if isinstance(getattr(plan, "raw", None), dict) else {}
     for key in ("id", "childId"):
         if not raw.get(key):
@@ -67,7 +67,7 @@ def build_edit_body(plan, *, new_from: date | None = None, new_to: date | None =
     if not isinstance(parts, list) or not parts:
         raise EditRefused("the plan has no plan parts")
     try:
-        mapped = [part_body(p) for p in parts if isinstance(p, dict)]
+        mapped = [part_body(p, funded=is_funded(raw)) for p in parts if isinstance(p, dict)]
     except ValueError as exc:
         raise EditRefused(str(exc)) from None
     if sessions is not None:

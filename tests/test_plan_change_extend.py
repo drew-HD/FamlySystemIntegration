@@ -32,6 +32,23 @@ BOOKED = {"title": "Five days", "amount": 0.02, "ordering": 8, "isPercent": True
 DEL = [{"id": "CanSavePlan"}, {"id": "CanDeletePlan"}]
 
 
+def with_automatic(node):
+    """What Famly returns: on a funded plan its own charges for each day are added to whatever is booked."""
+    for part in node["planParts"]:
+        part["productBookings"] = list(part.get("productBookings") or []) + [
+            {"productId": "meals", "day": b["day"], "amount": 1, "isVirtual": True, "bookedPrice": 9.6}
+            for b in part["sessionBookings"] if extend.is_funded(node)]
+    return node
+
+
+MEAL = {"productId": "meals", "day": "MONDAY", "amount": 1, "isVirtual": False}
+
+
+def sent_products(famly):
+    """Every product in every body sent to Famly (previews too)."""
+    return [p for body in famly.bodies for part in body["planParts"] for p in part["productBookings"]]
+
+
 def plan(pid, start, end, *, funded=False, adv=False, days=("MONDAY", "TUESDAY"), session=None, discounts=(),
          behaviors=DEL, adjustments=(), **part):
     node = list_call_plan(id=pid, **{"from": start}, to=end, behaviors=behaviors,
@@ -43,7 +60,7 @@ def plan(pid, start, end, *, funded=False, adv=False, days=("MONDAY", "TUESDAY")
                             for d in days],
         "discounts": [dict(d) for d in discounts] + ([dict(ADV)] if adv else []),
         "totalAdjustments": list(adjustments), **part})
-    return parse_plan(node)
+    return parse_plan(with_automatic(node))
 
 
 def invoice(*lines, status=1):
@@ -72,7 +89,7 @@ class FakeFamly:
     def __init__(self, plans, child_end=None, fail=(), join=True):
         self.nodes = [copy.deepcopy(p.raw) for p in plans]
         self.child_end, self.fail, self.join = child_end, set(fail), join
-        self.calls, self.serial = [], 0
+        self.calls, self.serial, self.bodies = [], 0, []
         self.price_changes = []          # [(first day, estimate)]: the plan's later pricing periods
 
     def states(self, body):
@@ -104,7 +121,8 @@ class FakeFamly:
         if method == "DELETE":
             self.nodes = [n for n in self.nodes if n["id"] != pid]
             return []
-        body = copy.deepcopy(json_body["plan"])
+        self.bodies.append(copy.deepcopy(json_body["plan"]))
+        body = with_automatic(copy.deepcopy(json_body["plan"]))
         later = sorted(n["from"] for n in self.nodes if n["id"] != pid and n["from"] > body["from"])
         if later and (not body["to"] or body["to"] > later[0]):
             body["to"] = later[0]
@@ -112,7 +130,7 @@ class FakeFamly:
             return {"plan": body}
         node = next(n for n in self.nodes if n["id"] == pid)
         old_from = node["from"]
-        node.update({"id": self._new_id(), "from": body["from"], "to": body["to"]})
+        node.update({"id": self._new_id(), "from": body["from"], "to": body["to"], "planParts": body["planParts"]})
         if self.join:
             for other in self.nodes:
                 if other is not node and other["to"] == old_from:
@@ -125,7 +143,8 @@ class FakeFamly:
         self.calls.append(("POST preview" if preview else "POST", json_body["plan"]["from"]))
         if not preview and ("POST" in self.fail or (creates == 1 and "POST2" in self.fail)):
             raise RuntimeError("boom")
-        body = copy.deepcopy(json_body["plan"])
+        self.bodies.append(copy.deepcopy(json_body["plan"]))
+        body = with_automatic(copy.deepcopy(json_body["plan"]))
         later = sorted(n["from"] for n in self.nodes if n["from"] > body["from"])
         if later and (not body["to"] or body["to"] > later[0]):
             body["to"] = later[0]
@@ -529,6 +548,62 @@ class AdvancedTests(Base):
         self.assertIsNone(extend.months_total(p.months))
         self.assertIn("No total", "\n".join(messages.month_lines(p.months)))
         self.assertIsNone(extend.months_total([]))
+
+
+class FundedProductTests(Base):
+    """A funded plan is never sent with products: Famly adds its own, and would charge them twice."""
+
+    def run_all(self, pair, kind, new, invoices=(), child_end=None):
+        self.invoices = list(invoices)
+        famly = FakeFamly(pair, child_end)
+        p, out = self.apply(famly, request(new, kind=kind))
+        self.assertApplied(out)
+        self.assertFalse([n for n in famly.nodes if extend.products_on_funded(n)])
+        return famly, p
+
+    def test_no_path_books_the_automatic_products(self):
+        jan = [fees("2027-01-01", "2027-01-31")]
+        for kind, pair, new in ((extend.FUNDING, funding_pair, "2027-08-31"),
+                                (extend.ADVANCED, lambda end=None: advanced_pair(end, funded=True), "2027-06-30")):
+            for invoices in ([], jan):
+                for end in (None, "2027-09-01" if kind == extend.FUNDING else "2027-07-01"):
+                    with self.subTest(kind=kind, invoiced=bool(invoices), end=end):
+                        if kind == extend.ADVANCED and invoices:
+                            new, end = "2027-07-31", end and "2027-08-01"
+                        famly, _ = self.run_all(pair(end), kind, new, invoices)
+                        self.assertEqual(sent_products(famly), [])
+                        self.assertTrue(famly.bodies)
+
+    def test_booked_products_stay_on_a_plan_without_funding(self):
+        pair = funding_pair()
+        pair[1].raw["planParts"][0]["productBookings"] = [dict(MEAL)]
+        famly, p = self.run_all(pair, extend.FUNDING, "2027-08-31")
+        self.assertEqual(sent_products(famly), [MEAL] * len(famly.bodies))      # previews and the save
+        self.assertFalse([w for w in p.warnings if "charged twice" in w])
+
+    def test_a_plan_already_doubled_is_put_right_when_saved_and_the_approver_is_told(self):
+        for invoices in ([], [fees("2027-01-01", "2027-01-31")]):
+            pair = advanced_pair(funded=True)
+            for item in pair[1:] if not invoices else pair[:1]:
+                item.raw["planParts"][0]["productBookings"].append(dict(MEAL))
+            self.invoices = invoices
+            famly = FakeFamly(pair)
+            p, out = self.apply(famly, request("2027-07-31" if invoices else "2027-06-30", kind=extend.ADVANCED))
+            self.assertApplied(out)
+            self.assertEqual(sent_products(famly), [])
+            self.assertTrue([w for w in p.warnings if "charged twice" in w])
+
+    def test_a_stored_body_with_products_is_refused(self):
+        self.invoices = [fees("2027-01-01", "2027-01-31")]
+        famly = FakeFamly(funding_pair())
+        p = self.propose(famly)
+        plan_update.approve(p.update_id, "U1")
+        row = update_store.get(p.update_id)
+        row.body["creates"][0]["plan"]["planParts"][0]["productBookings"] = [dict(MEAL)]
+        with mock.patch.object(update_store, "get", side_effect=lambda _id: row):
+            with self.assertRaises(plan_update.PlanUpdateRefused):
+                self.commit(famly, p.update_id)
+        self.assertEqual(famly.writes(), [])
 
 
 class CommitGuardTests(Base):

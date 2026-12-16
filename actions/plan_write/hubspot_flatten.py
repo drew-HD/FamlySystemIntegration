@@ -379,9 +379,9 @@ def build_product_bookings(data: Any, booked_days: list[str]) -> tuple[list, lis
 
     raw_quantity = _s(data.get("addon_quantity"))
 
-    # The funded path (or a non-funded deal with no add-ons): nothing sent,
-    # nothing booked, nothing wrong.
-    if raw_quantity == "":
+    # A funded plan never books products, whatever was sent (Drew 2026-12-16): Famly adds its own meal and
+    # activity charges on funded days. A non-funded deal with no add-ons: nothing sent, nothing booked.
+    if raw_quantity == "" or _as_bool(data.get("funded")):
         return [], []
 
     institution = _s(data.get("institution"))

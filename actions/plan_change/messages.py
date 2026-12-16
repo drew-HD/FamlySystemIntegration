@@ -123,6 +123,8 @@ COMMIT_TEXT = {
     "later_plan_failed": "A plan could not be given the new days; plans before it in the approval may have been "
                          "changed. Check the plans.",
     "later_plan_unreadable": "A later plan's new days were sent, but the plans could not be read back. Check Famly.",
+    "funded_products_booked": "The plan was saved, but it is funded and has booked products (e.g. meals), which would be "
+                              "charged twice. Remove them in Famly, and check any plan after it.",
     "end_unreadable": "The change was sent (at least in part), but the plans could not be read back. Check Famly.",
     "end_move_failed": "The next plan's start could not be moved. Check the plans: if it did move after all, the plan "
                        "before it now runs to the new end date (an advanced fee plan at its OLD discount).",

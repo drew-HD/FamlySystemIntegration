@@ -100,7 +100,25 @@ def _need(node: dict, key: str, where: str) -> Any:
     return value
 
 
-def _part(node: dict) -> dict:
+def is_funded(node: dict) -> bool:
+    """Whether a raw plan node has funded hours."""
+    settings = node.get("publicFundingSettings")
+    return isinstance(settings, dict) and bool(settings.get("hours") or settings.get("minutes"))
+
+
+def booked_products(part: dict) -> list[dict]:
+    """The part's products a person booked: Famly's automatic ones (`isVirtual`, added by its own charge rules on
+    funded days) left out. Sending those back books them, and Famly then adds its own again: charged twice."""
+    return [b for b in part.get("productBookings") or [] if not (isinstance(b, dict) and b.get("isVirtual"))]
+
+
+def products_on_funded(node: dict) -> bool:
+    """Whether a FUNDED plan node carries booked products. Never allowed (Drew 2026-12-16)."""
+    return is_funded(node) and any(booked_products(p) for p in node.get("planParts") or [] if isinstance(p, dict))
+
+
+def _part(node: dict, *, funded: bool) -> dict:
+    """One plan part as Famly's screen sends it. A funded plan carries NO products; another keeps its booked ones."""
     term_only = bool(node.get("termTimeOnly"))
     return {
         "ordering": node.get("ordering", 0),
@@ -112,7 +130,7 @@ def _part(node: dict) -> dict:
             for s in node.get("sessionBookings") or []
         ],
         "chargeRuleExemptions": node.get("chargeRuleExemptions") or [],
-        "productBookings": node.get("productBookings") or [],
+        "productBookings": [] if funded else booked_products(node),
         "billing": {k: (node.get("billing") or {}).get(k) for k in ("id", "invoices", "weeksOfCare", "title")},
         "termTimeOnly": term_only,
         "attendanceScheduleId": node.get("attendanceScheduleId"),
@@ -150,7 +168,7 @@ def build_preview_body(plan, today=None) -> dict:
         "note": raw.get("note"),
         "from": max(start, day).isoformat(),
         "to": raw.get("to"),
-        "planParts": [_part(p) for p in parts if isinstance(p, dict)],
+        "planParts": [_part(p, funded=is_funded(raw)) for p in parts if isinstance(p, dict)],
     }
     if isinstance(settings, dict):
         keep = {k: settings[k] for k in ("method", "hours", "minutes", "fundingTypeIds", "maxFundedMinutes")
