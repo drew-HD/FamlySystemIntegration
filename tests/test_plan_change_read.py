@@ -152,7 +152,7 @@ class EndDateTests(unittest.TestCase):
     def deal(self, **over):
         deal = {"dealstage": "s_ops", "famly_childid": CHILD, "funding_reconfirmation_received": "Yes",
                 "grace_period_end_date": "2027-03-31", "funding_reconfirmation_new_grace_period_end": "2027-08-31",
-                "funding_reconfirmation_new_end_date": "2027-07-31",
+                "funding_reconfirmation_new_end_date": "2027-01-31",
                 "funding_reconfirmation_approval": "Pending"}
         deal.update(over)
         return deal
@@ -168,7 +168,7 @@ class EndDateTests(unittest.TestCase):
                 self.assertEqual(fr["approval"], "Pending")
         _, changes = run(self.deal())
         self.assertEqual(changes["funding_reconfirmation"]["data"]["funding_reconfirmation_new_end_date"],
-                         "2027-07-31")
+                         "2027-01-31")
 
     def test_missing_new_date_is_an_error_missing_current_is_a_note(self):
         _, changes = run(self.deal(funding_reconfirmation_new_grace_period_end=""))

@@ -27,6 +27,7 @@ import logging
 import os
 import re
 import time
+from datetime import date
 from typing import Any, Callable
 
 import requests
@@ -534,6 +535,17 @@ CHANGE_OF_HOURS_STATUS_VALUES = (CHANGE_OF_HOURS_PENDING, CHANGE_OF_HOURS_APPLIE
 PLAN_CHANGE_STATUS_PROPERTIES = {"change_of_hours": CHANGE_OF_HOURS_STATUS_PROPERTY,
                                  "funding_reconfirmation": "famly_funding_reconfirmation_status",
                                  "advanced_fee_extension": "famly_advanced_fee_extension_status"}
+# Once an end date change is applied in Famly (Drew 2026-12-16): the deal's current dates take the new ones and the
+# request properties are cleared. NOT in WRITABLE_DEAL_PROPERTIES: only `write_plan_change_applied` sends them.
+# The reconfirmation is due on the new FUNDING end (when the new term starts), not the grace period end.
+PLAN_CHANGE_END_PROPERTIES = {"funding_reconfirmation": ("grace_period_end_date",),
+                              "advanced_fee_extension": ("advanced_fee_discount_end_date",)}
+FUNDING_END_PROPERTIES = ("funding_end_date", "funding_reconfirmation_due_date")
+PLAN_CHANGE_REQUEST_PROPERTIES = {
+    "funding_reconfirmation": ("funding_reconfirmation_received", "funding_reconfirmation_new_end_date",
+                               "funding_reconfirmation_new_grace_period_end", "funding_reconfirmation_approval"),
+    "advanced_fee_extension": ("advanced_fee_extension_requested", "advanced_fee_extension_new_end_date",
+                               "advanced_fee_extension_approval")}
 
 # The Famly -> HubSpot child sync (actions/famly_webhook/child_sync.py, Drew 2026-12-02: Famly owns the child's
 # personal data). NOT in WRITABLE_DEAL_PROPERTIES: only `HubSpotDealWriter.write_child_details` sends them, one
@@ -798,6 +810,27 @@ class HubSpotDealWriter(HubSpotClient):
         self._call("PATCH", f"/crm/v3/objects/deals/{deal_id}",
                    json_body={"properties": {PLAN_CHANGE_STATUS_PROPERTIES[kind]: value,
                                              PLAN_CHANGE_NOTE_PROPERTY: note}}, attempts=1)
+
+    def write_plan_change_applied(self, deal_id: str, kind: str, new_end: date, new_funding_end: date | None) -> None:
+        """An end date change is in Famly: in ONE PATCH, never retried here, set the kind's status to applied (note
+        cleared), copy the new date(s) over the deal's current ones and clear the request properties.
+
+        Raises:
+            ValueError: another kind, a value that is not a date, or a funding reconfirmation without its new funding
+                end (nothing sent).
+            HubSpotError: the request failed.
+        """
+        if kind not in PLAN_CHANGE_END_PROPERTIES:
+            raise ValueError("this plan change kind has no end date on the deal")
+        funding = kind == "funding_reconfirmation"
+        if type(new_end) is not date or (funding and type(new_funding_end) is not date):
+            raise ValueError("the new end dates must be dates")
+        properties = {PLAN_CHANGE_STATUS_PROPERTIES[kind]: CHANGE_OF_HOURS_APPLIED, PLAN_CHANGE_NOTE_PROPERTY: ""}
+        properties.update({name: new_end.isoformat() for name in PLAN_CHANGE_END_PROPERTIES[kind]})
+        if funding:
+            properties.update({name: new_funding_end.isoformat() for name in FUNDING_END_PROPERTIES})
+        properties.update({name: "" for name in PLAN_CHANGE_REQUEST_PROPERTIES[kind]})
+        self._call("PATCH", f"/crm/v3/objects/deals/{deal_id}", json_body={"properties": properties}, attempts=1)
 
     def write_deposit_status(self, deal_id: str, value: str) -> None:
         """PATCH `famly_deposit_status` to `deposit_added`, `needs_attention` or `deposit_paid`: ONE request, never retried.

@@ -251,8 +251,26 @@ def end_date_change(kind: str, deal: dict, flag: str, new_prop: str, current_pro
         change.notes.append("extended" if new > current else "shortened")
         if not child_id:
             return change.fail("no_famly_childid")
-        change.request = extend.ExtendRequest(child_id, kind, current, new)
+        funding_end = None
+        if kind == extend.FUNDING:      # goes on the deal as the next reconfirmation due date (Drew 2026-12-16)
+            funding_end = parse_date(deal.get("funding_reconfirmation_new_end_date"))
+            if funding_end is None:
+                return change.fail("new_funding_end_missing")
+            if funding_end > new:
+                return change.fail("funding_end_after_grace")
+        change.request = extend.ExtendRequest(child_id, kind, current, new, funding_end)
     return change
+
+
+def extension(kind: str, deal: dict, child_id: str | None) -> ChangeSet:
+    """The funding reconfirmation or advanced fee extension on a deal, from its properties alone (no reads)."""
+    if kind == "funding_reconfirmation":
+        return end_date_change(kind, deal, "funding_reconfirmation_received",
+                               "funding_reconfirmation_new_grace_period_end", "grace_period_end_date",
+                               "funding_reconfirmation_approval",
+                               extra_dates=("funding_reconfirmation_new_end_date",), child_id=child_id)
+    return end_date_change(kind, deal, "advanced_fee_extension_requested", "advanced_fee_extension_new_end_date",
+                           "advanced_fee_discount_end_date", "advanced_fee_extension_approval", child_id=child_id)
 
 
 def leave_date(deal: dict, child_id: str | None, today: date) -> ChangeSet:
@@ -299,13 +317,8 @@ def check(deal: dict, stages: dict, *, plans_reader: Callable | None = None,
     child_id = _s(deal.get("famly_childid")) or None
     return None, [
         change_of_hours(deal, child_id, today, plans_reader, catalogue),
-        end_date_change("funding_reconfirmation", deal, "funding_reconfirmation_received",
-                        "funding_reconfirmation_new_grace_period_end", "grace_period_end_date",
-                        "funding_reconfirmation_approval", extra_dates=("funding_reconfirmation_new_end_date",),
-                        child_id=child_id),
-        end_date_change("advanced_fee_extension", deal, "advanced_fee_extension_requested",
-                        "advanced_fee_extension_new_end_date", "advanced_fee_discount_end_date",
-                        "advanced_fee_extension_approval", child_id=child_id),
+        extension("funding_reconfirmation", deal, child_id),
+        extension("advanced_fee_extension", deal, child_id),
         leave_date(deal, child_id, today),
     ]
 

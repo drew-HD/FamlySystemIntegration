@@ -73,7 +73,8 @@ class ExtendRequest:
     child_id: str
     kind: str
     current_end: date       # inclusive, HubSpot's current end date
-    new_end: date           # inclusive
+    new_end: date           # inclusive; the plans follow this one (the grace period end for funding)
+    new_funding_end: date | None = None     # funding only: goes on the deal, never into the plans
 
 
 @dataclass
@@ -449,7 +450,7 @@ def propose(request: ExtendRequest, *, settings=None, rest=None, reader: Callabl
     if d["finalTo"] and d["newStart"] != d["finalTo"]:
         notes.append("The new end date is after the child's actual end, so it stops at the actual end.")
     body = {"kind": request.kind, "childId": request.child_id, "currentEnd": request.current_end.isoformat(),
-            "newEnd": request.new_end.isoformat(), "decision": d, "creates": creates}
+            "newEnd": request.new_end.isoformat(), "newFundingEnd": _iso(request.new_funding_end), "decision": d, "creates": creates}
     row = store.Update(update_id=str(uuid.uuid4()), child_id=request.child_id,
                        effective_date=request.new_end.isoformat(), old_plan_id=d["endingId"],
                        fingerprint=plan_update.fingerprint(plans), body=body, status=store.PREVIEWED,
@@ -458,6 +459,16 @@ def propose(request: ExtendRequest, *, settings=None, rest=None, reader: Callabl
     logger.info("PLAN END PREVIEWED update_id=%s child_id=%s kind=%s path=%s new_end=%s deletes=%d", row.update_id,
                 request.child_id, request.kind, d["path"], body["newEnd"], len(d["deleteIds"]))
     return Proposal(row.update_id, d, periods, notes, list(dict.fromkeys(warnings)))
+
+
+def stored_request(update_id: str | None) -> ExtendRequest | None:
+    """The approved request as stored with its preview, or None when the row is missing or of another kind."""
+    row = store.get(update_id) if update_id else None
+    body = row.body if row is not None and isinstance(row.body, dict) else {}
+    if body.get("kind") not in KINDS:
+        return None
+    return ExtendRequest(row.child_id, body["kind"], date.fromisoformat(body["currentEnd"]),
+                         date.fromisoformat(body["newEnd"]), _day(body.get("newFundingEnd")))
 
 
 def _last_kept_day(d: dict) -> date:
@@ -496,8 +507,7 @@ def commit(update_id: str, *, confirm: bool, settings=None, rest=None, reader: C
     if any(plan_runner.child_id_of(c) != row.child_id for c in body["creates"]):
         raise refused("a stored plan body is for another child")
     today = plan_update._today(today)
-    request = ExtendRequest(row.child_id, body["kind"], date.fromisoformat(body["currentEnd"]),
-                            date.fromisoformat(body["newEnd"]))
+    request = stored_request(update_id)
     try:
         d, plans = _facts(request, rest, reader, invoices, catalogue, today)
         if d["deleteIds"]:

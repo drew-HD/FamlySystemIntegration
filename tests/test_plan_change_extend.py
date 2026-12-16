@@ -606,7 +606,12 @@ class WorkerTests(Base):
     def deal(self, **over):
         return deal(**{"change_of_hours": "No", "famly_childid": CHILD, "funding_reconfirmation_received": "Yes",
                        "grace_period_end_date": "2026-12-31", "funding_reconfirmation_new_grace_period_end": "2027-08-31",
+                       "funding_reconfirmation_new_end_date": "2027-07-31",
                        "funding_reconfirmation_approval": "Approved", **over})
+
+    ADVANCED_DEAL = {"funding_reconfirmation_received": "No", "advanced_fee_extension_requested": "Yes",
+                     "advanced_fee_extension_approval": "Approved", "advanced_fee_discount_end_date": "2026-12-31",
+                     "advanced_fee_extension_new_end_date": "2027-08-31"}
 
     def run_pass(self, famly, hub, settings=DRY):
         self.notifier = FakeNotifier()
@@ -629,7 +634,10 @@ class WorkerTests(Base):
         approval.handle_click(approval.slack.ACTION_PLAN_CHANGE_APPROVE, f"{job_id}:{nonce}", "U1")
         self.run_pass(famly, hub, LIVE)
         self.assertEqual(store.get(job.id).status, store.DONE)
-        self.assertEqual(hub.statuses, [(DEAL, "pending", ""), (DEAL, "applied", "")])
+        self.assertEqual(hub.statuses, [(DEAL, "pending", "")])   # applied goes with the dates, in one PATCH
+        self.assertEqual(hub.applied, [(DEAL, extend.FUNDING, "2027-08-31", "2027-07-31")])
+        self.assertIn("- Funding Reconfirmation Due Date: 31/07/2027", text)
+        self.assertNotIn("invoice by hand", text)
         self.assertEqual(set(hub.kinds), {extend.FUNDING})
         self.assertEqual(len(famly.writes()), 2)
 
@@ -638,6 +646,8 @@ class WorkerTests(Base):
                  ("not_approved", {"funding_reconfirmation_approval": "Yes"}),
                  ("end_date_unchanged", {"funding_reconfirmation_new_grace_period_end": "2026-12-31"}),
                  ("current_end_date_missing", {"grace_period_end_date": ""}),
+                 ("new_funding_end_missing", {"funding_reconfirmation_new_end_date": ""}),
+                 ("funding_end_after_grace", {"funding_reconfirmation_new_end_date": "2027-09-30"}),
                  ("no_famly_childid", {"famly_childid": ""})]
         for number, (code, over) in enumerate(cases, 1):
             with self.subTest(code=code, over=over):
@@ -646,6 +656,77 @@ class WorkerTests(Base):
                 self.run_pass(FakeFamly(funding_pair()), hub)
                 self.assertEqual(store.get(job.id).hold_code, code)
                 self.assertEqual((hub.statuses, self.notifier.gates), ([], []))
+
+    def approve_and_commit(self, famly, hub, kind=extend.FUNDING, between=None):
+        store.enqueue(DEAL, kind)
+        self.run_pass(famly, hub)
+        text, job_id, nonce = self.notifier.gates[0]
+        approval.handle_click(approval.slack.ACTION_PLAN_CHANGE_APPROVE, f"{job_id}:{nonce}", "U1")
+        if between:
+            between()
+        self.run_pass(famly, hub, LIVE)
+        return text, store.get(job_id)
+
+    def test_advanced_fee_dates_and_the_invoice_reminder(self):
+        famly = FakeFamly([plan("plan-adv-001", "2026-09-01", "2027-01-01", adv=True),
+                           plan("plan-next-01", "2027-01-01", None)])
+        hub = FakeHub(self.deal(**self.ADVANCED_DEAL))
+        text, job = self.approve_and_commit(famly, hub, extend.ADVANCED)
+        self.assertEqual((job.status, hub.applied), (store.DONE, [(DEAL, extend.ADVANCED, "2027-08-31", "None")]))
+        self.assertIn("- Advanced Fee Discount End Date: 31/08/2027", text)
+        for message in (text, self.notifier.notices[0]):
+            self.assertIn("invoice by hand", message)
+
+    def test_a_request_changed_after_the_preview_is_never_copied_or_cleared(self):
+        for change in ({"funding_reconfirmation_new_end_date": "2027-06-30"}, {"grace_period_end_date": "2027-01-31"},
+                       {"funding_reconfirmation_new_grace_period_end": "2027-12-31"},
+                       {"funding_reconfirmation_received": ""}):
+            with self.subTest(change):
+                famly, hub = FakeFamly(funding_pair()), FakeHub(self.deal())
+                _, job = self.approve_and_commit(famly, hub, between=lambda: hub.deal.update(change))
+                self.assertEqual((job.status, hub.applied), (store.DONE, []))
+                self.assertEqual(hub.statuses[-1], (DEAL, "applied", ""))
+                self.assertIn("Funding End Date: 31/07/2027", self.notifier.notices[-1])
+
+    def test_deal_unreadable_or_patch_failing_after_the_famly_write(self):
+        for attribute, text in (("error", "did not copy"), ("write_error", "could not be updated")):
+            with self.subTest(attribute):
+                famly, hub = FakeFamly(funding_pair()), FakeHub(self.deal())
+                _, job = self.approve_and_commit(famly, hub,
+                                                 between=lambda: setattr(hub, attribute, RuntimeError("down")))
+                self.assertEqual((job.status, hub.applied), (store.DONE, []))
+                self.assertIn(text, self.notifier.notices[-1])
+                self.assertIn("Grace Period End date: 31/08/2027", self.notifier.notices[-1])
+                self.assertEqual(len(famly.writes()), 1)
+
+    def test_a_failed_famly_write_copies_nothing(self):
+        famly, hub = FakeFamly(funding_pair(), fail=["PUT"]), FakeHub(self.deal())
+        _, job = self.approve_and_commit(famly, hub)
+        self.assertEqual((job.hold_code, hub.applied), ("end_move_failed", []))
+        self.assertEqual(hub.statuses[-1], (DEAL, "needs_attention", "end_move_failed"))
+
+    def test_the_exact_hubspot_patch(self):
+        writer = HubSpotDealWriter.__new__(HubSpotDealWriter)
+        end, funding_end = date(2027, 8, 31), date(2027, 7, 31)
+        with mock.patch.object(writer, "_call") as call:
+            writer.write_plan_change_applied("1", extend.FUNDING, end, funding_end)
+            writer.write_plan_change_applied("1", extend.ADVANCED, end, None)
+            for bad in ((extend.FUNDING, end, None), (extend.FUNDING, "2027-08-31", funding_end),
+                        ("change_of_hours", end, None)):
+                with self.assertRaises(ValueError):
+                    writer.write_plan_change_applied("1", *bad)
+        sent = [(c.args[:2], c.kwargs["json_body"]["properties"], c.kwargs["attempts"]) for c in call.call_args_list]
+        self.assertEqual(sent, [
+            (("PATCH", "/crm/v3/objects/deals/1"), {
+                "famly_funding_reconfirmation_status": "applied", "famly_plan_change_note": "",
+                "grace_period_end_date": "2027-08-31", "funding_end_date": "2027-07-31",
+                "funding_reconfirmation_due_date": "2027-07-31", "funding_reconfirmation_received": "",
+                "funding_reconfirmation_new_end_date": "", "funding_reconfirmation_new_grace_period_end": "",
+                "funding_reconfirmation_approval": ""}, 1),
+            (("PATCH", "/crm/v3/objects/deals/1"), {
+                "famly_advanced_fee_extension_status": "applied", "famly_plan_change_note": "",
+                "advanced_fee_discount_end_date": "2027-08-31", "advanced_fee_extension_requested": "",
+                "advanced_fee_extension_new_end_date": "", "advanced_fee_extension_approval": ""}, 1)])
 
     def test_reject_sets_the_kinds_own_status(self):
         famly, hub, click = FakeFamly(funding_pair()), FakeHub(self.deal()), FakeHub()
