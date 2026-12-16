@@ -9,6 +9,11 @@ isTestChild true), to confirm live that moving a future plan's start also moves 
                 sent; with --confirm the plan is saved once, read back, and the join checked: the plan before it
                 must now end on the new start (`to` exclusive).
 
+    copy        create a NEW plan copied from --plan-id, from --new-from to --new-to (exclusive; none = open), as a
+                funding extension does. With --confirm it is created once and every plan is listed again.
+    --started   with move-start, set-end or delete-after: allow a plan that has started (or ended, for set-end), as
+                only a funding / advanced fee end date change does. Nothing on it may be invoiced.
+
 Prints ids and dates only and writes reports/plan_update_probe_<stamp>.csv. Each live run is approved by Drew.
 """
 
@@ -37,7 +42,7 @@ def _plans(reader, child_id: str) -> list:
 
 def run(site: str, step: str, *, rest, plan_id: str | None = None, new_from: date | None = None,
         new_to: date | None = None, after: date | None = None, confirm: bool = False, days: list | None = None, today: date | None = None, out: Callable[[str], None] = print,
-        reader=None, store_path=None, reports_dir: Path | None = None) -> dict:
+        reader=None, store_path=None, reports_dir: Path | None = None, started: bool = False) -> dict:
     today = today or date.today()
     children = verify_test_children(rest, load_test_children(store_path))
     child_id = children.get(site)
@@ -57,7 +62,8 @@ def run(site: str, step: str, *, rest, plan_id: str | None = None, new_from: dat
         if target is None:
             raise ProbeRefused("that plan is not one of this test child's plans")
         editor = edit.PlanEditRest(rest)
-        moved = edit.move_plan_start(editor, target, new_from, today=today, confirm=confirm, plans=before)
+        moved = edit.move_plan_start(editor, target, new_from, today=today, confirm=confirm, plans=before,
+                                     started_ok=started)
         out(f"preview: {plan_id} {moved['previewFrom']} .. {moved['previewTo'] or 'open'}")
         result.update(moved)
         if moved["saved"]:
@@ -81,7 +87,7 @@ def run(site: str, step: str, *, rest, plan_id: str | None = None, new_from: dat
         if target is None:
             raise ProbeRefused("that plan is not one of this test child's plans")
         ended = edit.set_plan_end(edit.PlanEditRest(rest), target, new_to, today=today, confirm=confirm,
-                                  plans=before)
+                                  plans=before, ended_ok=started)
         out(f"preview: {plan_id} {ended['previewFrom']} .. {ended['previewTo'] or 'open'}")
         result.update(ended)
         if ended["saved"]:
@@ -119,10 +125,11 @@ def run(site: str, step: str, *, rest, plan_id: str | None = None, new_from: dat
     elif step == "delete-after":
         if after is None:
             raise ProbeRefused("delete-after needs --after")
-        doomed = edit.check_delete(before, after, today)
+        doomed = edit.check_delete(before, after, today, started_ok=started)
         out("to delete: " + (", ".join(str(p.id) for p in doomed) or "none"))
         sent = edit.delete_plans_after(edit.PlanDeleteRest(rest), before, after, today=today, confirm=confirm,
-                                       backup_dir=Path(__file__).resolve().parents[2] / "var" / "plan-backups")
+                                       backup_dir=Path(__file__).resolve().parents[2] / "var" / "plan-backups",
+                                       started_ok=started)
         result["deleted"] = sent
         if sent:
             left = {p.id for p in _plans(reader, child_id)}
@@ -131,6 +138,28 @@ def run(site: str, step: str, *, rest, plan_id: str | None = None, new_from: dat
             out(f"check: all gone = {result['allGone']}")
         elif not confirm:
             out("list only (no --confirm): nothing was deleted")
+    elif step == "copy":
+        from actions.plan_change.extend import copy_body, spans
+        from actions.plan_write import runner as plan_runner
+        if not plan_id or new_from is None:
+            raise ProbeRefused("copy needs --plan-id and --new-from")
+        target = next((p for p in before if p.id == plan_id), None)
+        if target is None:
+            raise ProbeRefused("that plan is not one of this test child's plans")
+        body, _ = copy_body(target, new_from.isoformat(), new_to.isoformat() if new_to else None, "Probe copy")
+        previewed = plan_runner.preview(body, 3, client=rest)
+        out(f"preview: {_span(previewed.plan) if previewed.plan else 'no plan returned'}")
+        result["saved"] = bool(confirm)
+        if confirm:
+            plan_runner.commit(body, 3, confirm=True, allowed_child_ids={child_id}, client=rest)
+            after_plans = _plans(reader, child_id)
+            rows += [("after", p.id, *_span(p)) for p in after_plans]
+            for p in after_plans:
+                out(f"  {p.id}  {_span(p)[0]} .. {_span(p)[1]}")
+            result["created"] = [body["plan"]["from"], body["plan"]["to"]] in spans(after_plans)
+            out(f"check: the copy reads back on its dates = {result['created']}")
+        else:
+            out("preview only (no --confirm): nothing was created")
     elif step != "list":
         raise ProbeRefused(f"unknown step {step}")
     target_dir = reports_dir or REPORTS_DIR

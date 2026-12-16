@@ -175,10 +175,10 @@ class WriterTests(unittest.TestCase):
         self.assertNotIn(CHANGE_OF_HOURS_STATUS_PROPERTY, WRITABLE_DEAL_PROPERTIES)
         writer = HubSpotDealWriter(token="test-token")
         with mock.patch.object(writer, "_call") as call:
-            writer.write_change_of_hours_status("1", "needs_attention", "read_back_mismatch")
+            writer.write_plan_change_status("1", "change_of_hours", "needs_attention", "read_back_mismatch")
             for value, note in (("done", ""), ("applied", "Alice Smith"), ("applied", None)):
                 with self.assertRaises(ValueError):
-                    writer.write_change_of_hours_status("1", value, note)
+                    writer.write_plan_change_status("1", "change_of_hours", value, note)
         call.assert_called_once_with("PATCH", "/crm/v3/objects/deals/1", json_body={"properties": {
             CHANGE_OF_HOURS_STATUS_PROPERTY: "needs_attention", PLAN_CHANGE_NOTE_PROPERTY: "read_back_mismatch"}},
             attempts=1)

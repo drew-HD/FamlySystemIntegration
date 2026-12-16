@@ -13,6 +13,10 @@ CHANGE OF HOURS (Drew 2026-12-07): `set_plan_days` gives a FUTURE plan new weekl
 part's rounding adjustments are dropped), previewed with the same body first; plan_update.runner uses it for every
 plan that starts on or after a change of hours date.
 
+FUNDING / ADVANCED FEE END DATES (Drew 2026-12-16): only actions/plan_change/extend.py passes `started_ok=True`
+(`ended_ok` for an end), which lets it move or delete the plan AFTER the old end date even when that plan has
+started, and extend the plan that ended there. It does so only when nothing on the next plan has been invoiced.
+
 The first edit was moving a future plan's START (`from`). Famly then moves the previous plan's `to`
 itself (Drew, 2026-12-01), so extending or shortening the plan before it needs no other write and nothing is
 ever deleted.
@@ -122,7 +126,7 @@ class PlanEditRest:
                                     params={"version": EDIT_VERSION}, json_body=body)
 
 
-def check_move(plan, new_from: date, today: date, plans: list) -> None:
+def check_move(plan, new_from: date, today: date, plans: list, *, started_ok: bool = False) -> None:
     """The guards for moving `plan`'s start to `new_from`, given ALL the child's plans. Raises EditRefused.
     The previous plan must still start before the new start: a move onto or past it would swallow that plan,
     which is a delete in effect."""
@@ -130,7 +134,7 @@ def check_move(plan, new_from: date, today: date, plans: list) -> None:
     end = _as_date(getattr(plan, "to", None) or (plan.raw or {}).get("to"))
     if start is None:
         raise EditRefused("the plan has no start date")
-    if start <= today:
+    if start <= today and not started_ok:
         raise EditRefused("only a plan that starts after today can be edited (this one is in force or past)")
     if new_from <= today:
         raise EditRefused("the new start must be after today")
@@ -150,11 +154,11 @@ def check_move(plan, new_from: date, today: date, plans: list) -> None:
 
 
 def move_plan_start(editor: PlanEditRest, plan, new_from: date, *, today: date, confirm: bool,
-                    plans: list) -> dict:
+                    plans: list, started_ok: bool = False) -> dict:
     """Move a future plan's start. `plans`: ALL the child's plans, read just before. Previews, then saves once.
     Returns {"previewFrom", "previewTo", "saved"}. Without confirm=True only the preview is sent. Callers other
     than the test-child probe must also gate on PLAN_UPDATE_MODE=live, COMMIT_ENABLED and an approval."""
-    check_move(plan, new_from, today, plans)
+    check_move(plan, new_from, today, plans, started_ok=started_ok)
     body = build_edit_body(plan, new_from=new_from)
     plan_id = body["plan"]["id"]
     preview = editor.preview(plan_id, body)
@@ -229,7 +233,7 @@ def set_plan_days(editor: PlanEditRest, body: dict, *, confirm: bool) -> dict:
 
 
 # --------------------------------------------------------------------------- leave dates: end and delete
-def check_end(plan, new_to: date, today: date, plans: list) -> None:
+def check_end(plan, new_to: date, today: date, plans: list, *, ended_ok: bool = False) -> None:
     """Guards for setting `plan`'s `to` (EXCLUSIVE) to `new_to`, given ALL the child's plans. Raises EditRefused.
     The plan may be in force or in the future, never ended; the new last covered day (new_to - 1) is today or
     later; no other plan may start inside the new span (the leave date change deletes the later plans BEFORE this
@@ -238,7 +242,7 @@ def check_end(plan, new_to: date, today: date, plans: list) -> None:
     end = _as_date(getattr(plan, "to", None) or (plan.raw or {}).get("to"))
     if start is None:
         raise EditRefused("the plan has no start date")
-    if end is not None and end <= today:
+    if end is not None and end <= today and not ended_ok:
         raise EditRefused("the plan has ended; a past plan is never edited")
     if new_to <= today:
         raise EditRefused("the new end must leave today or later covered (to is exclusive)")
@@ -259,11 +263,12 @@ def check_end(plan, new_to: date, today: date, plans: list) -> None:
             raise EditRefused("another plan starts inside the new span; it would overlap")
 
 
-def set_plan_end(editor: PlanEditRest, plan, new_to: date, *, today: date, confirm: bool, plans: list) -> dict:
+def set_plan_end(editor: PlanEditRest, plan, new_to: date, *, today: date, confirm: bool, plans: list,
+                 ended_ok: bool = False) -> dict:
     """Set the `to` (exclusive) of the plan in force or a future plan. Previews, then saves once with confirm=True.
     Returns {"previewFrom", "previewTo", "saved"}. Callers gate on PLAN_UPDATE_MODE=live, COMMIT_ENABLED and an
     approval."""
-    check_end(plan, new_to, today, plans)
+    check_end(plan, new_to, today, plans, ended_ok=ended_ok)
     body = build_edit_body(plan, new_to=new_to)
     plan_id = body["plan"]["id"]
     preview = editor.preview(plan_id, body)
@@ -310,11 +315,12 @@ def plans_after(plans: list, last_day: date) -> list:
     return [p for _, p in sorted(out, key=lambda pair: pair[0])]
 
 
-def check_delete(plans: list, last_day: date, today: date) -> list:
-    """The plans to delete after `last_day`, checked: each starts after today and carries CanDeletePlan."""
+def check_delete(plans: list, last_day: date, today: date, *, started_ok: bool = False) -> list:
+    """The plans to delete after `last_day`, checked: each starts after today (unless `started_ok`) and carries
+    CanDeletePlan."""
     doomed = plans_after(plans, last_day)
     for plan in doomed:
-        if _as_date(plan.from_) <= today:
+        if _as_date(plan.from_) <= today and not started_ok:
             raise EditRefused("a plan to delete has already started")
         if CAN_DELETE not in (getattr(plan, "behaviors", None) or []):
             raise EditRefused(f"plan {plan.id} cannot be deleted (no {CAN_DELETE})")
@@ -322,14 +328,14 @@ def check_delete(plans: list, last_day: date, today: date) -> list:
 
 
 def delete_plans_after(deleter: PlanDeleteRest, plans: list, last_day: date, *, today: date, confirm: bool,
-                       backup_dir) -> list[str]:
+                       backup_dir, started_ok: bool = False) -> list[str]:
     """Delete every plan that starts after `last_day`, latest first. Each plan's full JSON is written to
     `backup_dir/<child>/<plan>.json` BEFORE its delete (no backup, no delete). One request per plan, never
     retried; an error stops the rest and is raised. Returns the ids sent. The caller reads back."""
     from json import dumps
     from pathlib import Path
 
-    doomed = check_delete(plans, last_day, today)
+    doomed = check_delete(plans, last_day, today, started_ok=started_ok)
     if confirm is not True:
         return []
     sent = []

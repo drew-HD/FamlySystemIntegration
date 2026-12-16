@@ -9,7 +9,7 @@ plan_change_jobs
       waiting            queued; the worker reads the deal and previews the change
       awaiting_approval  the Slack approval is posted (update_id = the plan_update row that was previewed)
       approved           Approve was clicked (the plan_update row is approved too); the worker's next pass commits it
-      done               the new plan was written to Famly and read back (deal famly_change_of_hours_status=applied)
+      done               the change was written to Famly and read back (the kind's status on the deal = applied)
       held               a person must look (hold_code says why). Not active: a new webhook makes a new job.
     ONE ACTIVE JOB PER DEAL AND KIND (unique partial index): active = waiting, awaiting_approval, approved.
 """

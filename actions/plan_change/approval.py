@@ -3,7 +3,7 @@
 A click never writes to Famly: Approve moves the job awaiting_approval -> approved (atomic, nonce checked, so a
 double click or an old message does nothing) and approves the previewed plan_update row; the commit step writes
 it later, re-checking everything. An expired preview (plan_update's 96 h window) holds the job instead.
-A Reject or an expired preview sets the deal's famly_change_of_hours_status to needs_attention (Drew 2026-12-07;
+A Reject or an expired preview sets the kind's status on the deal (a leave date has none) to needs_attention (Drew 2026-12-07;
 note `rejected` or the hold code): one PATCH, never retried, never raises into the click.
 """
 
@@ -23,15 +23,15 @@ def _writer():
 
 
 def _needs_attention(job: store.Job, note: str) -> None:
-    from core.hubspot import CHANGE_OF_HOURS_NEEDS_ATTENTION
-    if job.kind != "change_of_hours":
-        return  # only change of hours has a HubSpot status property
+    from core.hubspot import CHANGE_OF_HOURS_NEEDS_ATTENTION, PLAN_CHANGE_STATUS_PROPERTIES
+    if job.kind not in PLAN_CHANGE_STATUS_PROPERTIES:
+        return  # a leave date has no HubSpot status property
     try:
-        _writer().write_change_of_hours_status(job.deal_id, CHANGE_OF_HOURS_NEEDS_ATTENTION, note)
+        _writer().write_plan_change_status(job.deal_id, job.kind, CHANGE_OF_HOURS_NEEDS_ATTENTION, note)
     except Exception as exc:  # noqa: BLE001 - the click's answer must not depend on HubSpot
         logger.error("PLAN CHANGE STATUS job=%s deal=%s value=needs_attention failed: %s", job.id, job.deal_id,
                      type(exc).__name__)
-        slack.post_notice(f"⚠️ Could not set the Famly change of hours status to `needs_attention` on deal "
+        slack.post_notice(f"⚠️ Could not set the Famly {job.kind.replace('_', ' ')} status to `needs_attention` on deal "
                           f"{job.deal_id} ({note}). Set it by hand.")
         return
     logger.info("PLAN CHANGE STATUS job=%s deal=%s value=needs_attention note=%s", job.id, job.deal_id, note)

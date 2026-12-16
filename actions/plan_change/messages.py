@@ -46,6 +46,36 @@ HOLD_TEXT = {
     "plan_without_start": "One of the child's Famly plans has no start date.",
     "plan_edit_refused": "The plan end or the plans to delete failed a safety check (a plan has ended or started, "
                          "cannot be deleted, or Famly's preview moved other dates). Change it by hand.",
+    "end_date_unchanged": "The new end date is the same as the current one.",
+    "current_end_date_missing": "The deal has no current end date to change from.",
+    "new_end_past": "The new end date has passed.",
+    "end_date_differs": "No Famly plan ends on the deal's current end date with the next one starting the day after. "
+                        "Check the dates in HubSpot and Famly.",
+    "no_next_plan": "No Famly plan follows the one that ends on the current end date, so there is nothing to move.",
+    "plans_not_joined": "There is a gap or an overlap between the child's later Famly plans.",
+    "plans_differ": "The plans before and after the current end date differ in more than this (days, discounts, "
+                    "products or billing), so moving the date would change that too. Change it by hand.",
+    "not_the_funded_end": "The current end date is not where a funded plan is followed by one without funding.",
+    "not_the_advanced_end": "The current end date is not where a plan with the Advanced Fee Discount is followed by "
+                            "one without it.",
+    "several_plan_parts": "One of the plans has several parts, which the server does not handle.",
+    "plan_incomplete": "One of the plans lacks an id needed to copy it.",
+    "passes_another_plan": "The new end date reaches past the next plan, where another change starts. Change it by "
+                           "hand.",
+    "actual_end_unclear": "The child's end date and the last plan's end differ in Famly, and the new end date "
+                          "reaches them. Make them match, then queue it again.",
+    "invoices_unreadable": "The child's Famly invoices could not all be read, so what has been invoiced is unknown.",
+    "bill_payer_missing": "The child has no bill payer in Famly, so what has been invoiced is unknown.",
+    "invoices_before_famly": "The next plan starts before January 2027 and Famly shows no invoice for it, but those "
+                             "months may have been invoiced in Xero. Change it by hand.",
+    "extension_all_invoiced": "Every month up to the new end date is already invoiced at the old price. Nothing to "
+                              "change in the plans: decide on a credit.",
+    "shorter_end_invoiced": "The new end date is earlier, and months after it are already invoiced. Change it by "
+                            "hand.",
+    "shorter_end_refused": "The new, earlier end date is today, or on or before the plan's own start, or after the "
+                           "child's end.",
+    "preview_empty": "Famly's preview returned no plan.",
+    "preview_dates_differ": "Famly's preview moved the plan dates.",
     "no_change": "Famly already has this leave date, the plan already ends there and no later plan exists.",
 }
 
@@ -76,6 +106,23 @@ COMMIT_TEXT = {
     "later_plan_failed": "A plan could not be given the new days; plans before it in the approval may have been "
                          "changed. Check the plans.",
     "later_plan_unreadable": "A later plan's new days were sent, but the plans could not be read back. Check Famly.",
+    "end_unreadable": "The change was sent (at least in part), but the plans could not be read back. Check Famly.",
+    "end_move_failed": "The next plan's start could not be moved. Check the plans.",
+    "end_deletes_changed": "The plans to delete changed at the last moment. Nothing was written.",
+    "end_delete_failed": "A later plan could not be deleted (backups in var/plan-backups), and nothing after that "
+                         "was written. The child may be left with days not covered by a plan: check Famly now.",
+    "end_delete_not_done": "A later plan is still in Famly after its delete. Check the plans.",
+    "end_set_failed": "The later plans were deleted (backups in var/plan-backups), but the plan's end could not be "
+                      "moved, so the child has days NOT covered by a plan. Fix it in Famly now.",
+    "end_create_failed": "The new plan could not be created (any later plans were already deleted, backups in "
+                         "var/plan-backups). Check the plans.",
+    "end_create_not_set": "The new plan was sent but does not read back as expected. Check the plans.",
+    "end_second_create_failed": "The funding or discount was extended, but the plan after the new end date could not "
+                                "be created, so it now runs TOO LONG. Fix it in Famly.",
+    "end_second_create_not_set": "The funding or discount was extended, but the plan after the new end date does not "
+                                 "read back as expected. Check the plans.",
+    "end_not_set": "The change was sent, but the plan dates do not read back as approved. Check the plans for a gap "
+                   "or an overlap.",
     "later_plan_not_set": "A later plan does not read back with the new days. Later plans after it were NOT changed.",
 }
 
@@ -167,6 +214,31 @@ def leave_gate_text(name: str, deal_id: str, proposal) -> str:
     return "\n".join(lines)
 
 
+_WITH = {"funding_reconfirmation": ("Funded", "Not funded"),
+         "advanced_fee_extension": ("With the Advanced Fee Discount", "Without the Advanced Fee Discount")}
+
+
+def extend_gate_text(name: str, deal_id: str, request, proposal) -> str:
+    """The new end date, then one block per plan period after the change with Famly's monthly estimate."""
+    d = proposal.decision
+    lines = [f"*{KIND_TITLE[request.kind]}* for {_name(name, deal_id)}",
+             f"End date: {fmt_date(request.current_end.isoformat())} now, {fmt_date(request.new_end.isoformat())} "
+             "after the change", ""]
+    for item in proposal.periods:
+        label = _WITH[request.kind][0 if item["what"] == "ending" else 1]
+        lines.append(f"- {_period(item['from'], item['to'])}: {label}, {money(item['estimate'])} a month "
+                     f"({item['change']})")
+    if d["copyFrom"]:
+        lines += ["", f"⚠️ {_period(d['boundary'], d['copyFrom'])} is already invoiced at the old price and is NOT "
+                      "changed. Decide whether the family is owed a credit."]
+    if d["deleteIds"]:
+        lines += ["", f"Plans DELETED (backed up first): {', '.join(f'`{i}`' for i in d['deleteIds'])}"]
+    lines.append("")
+    lines += [f"Note: {n}" for n in proposal.notes] + [f"Warning: {w}" for w in proposal.warnings]
+    lines.append("Approve to write this to Famly.")
+    return "\n".join(lines)
+
+
 def applied_text(name: str, deal_id: str, kind: str = "change_of_hours") -> str:
     return f"✅ *{KIND_TITLE.get(kind, kind)}* for {_name(name, deal_id)} was written to Famly and read back."
 
@@ -176,8 +248,8 @@ def commit_hold_text(name: str, deal_id: str, code: str, kind: str = "change_of_
             f"• {COMMIT_TEXT.get(code, code)}")
 
 
-def status_failed_text(name: str, deal_id: str, value: str) -> str:
-    return (f"⚠️ Could not set the deal's Famly change of hours status to `{value}` for {_name(name, deal_id)}. "
+def status_failed_text(name: str, deal_id: str, value: str, kind: str = "change_of_hours") -> str:
+    return (f"⚠️ Could not set the deal's Famly {KIND_TITLE.get(kind, kind).lower()} status to `{value}` for {_name(name, deal_id)}. "
             "Set it by hand.")
 
 
