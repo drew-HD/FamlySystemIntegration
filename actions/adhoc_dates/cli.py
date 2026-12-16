@@ -8,7 +8,7 @@ from . import rules
 NAME = "adhoc-leave-dates"
 HELP = (f"Ad hoc children with no current or future plan: add the Ad Hoc Only tag; leave date to the last ad hoc day "
         f"(children who had a plan, or nothing booked for {rules.IDLE_DAYS} days), or removed when it is before a "
-        "booked session. Lists only, unless --confirm with ADHOC_LEAVE_DATES=live")
+        "booked session. Children with a plan now or ahead: the tag is removed. Lists only, unless --confirm with ADHOC_LEAVE_DATES=live")
 
 
 def add_args(parser: argparse.ArgumentParser) -> None:

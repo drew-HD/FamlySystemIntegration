@@ -56,6 +56,17 @@ class RulesTests(unittest.TestCase):
                        end=D("2026-12-01"))
         self.check((True, TODAY, False, []), plans=[(D("2026-01-01"), D("2026-12-16"))], tagged=False)
 
+    def test_a_current_or_future_plan_loses_the_tag(self):
+        for plan in ((D("2026-01-01"), None), (D("2027-02-01"), D("2028-01-01"))):
+            for approved in ([], [TODAY]):
+                got = rules.decide(facts(plans=[plan], approved=approved), TODAY)
+                self.assertEqual((got.untag, got.tag, got.set_end, got.clear_end), (True, False, None, False))
+        self.assertFalse(rules.decide(facts(plans=[(D("2026-01-01"), D("2026-12-16"))]), TODAY).untag)   # ended
+        self.assertFalse(rules.decide(facts(approved=[]), TODAY).changes)      # tagged, no plan, no sessions: kept
+
+    def test_a_nursery_without_the_tag_still_gets_its_dates(self):
+        self.check((False, None, True, [rules.NO_TAG]), tagged=None, end=D("2026-12-01"))
+
     def test_sessions_only_during_an_old_plan_do_nothing(self):
         self.check((False, None, False, []), plans=[(D("2026-02-01"), D("2026-09-11"))], approved=[D("2026-09-10")],
                    tagged=False)
@@ -76,6 +87,7 @@ def purchase(child, *days, approved="x", rejected=None):
 class Gql:
     def __init__(self, purchases, dates, names, write_error=None, ignore_writes=False, test_ids=()):
         self.rows, self.dates, self.names = purchases, dates, names
+        self.carrying = []
         self.pages, self.late = None, []
         self.sent, self.write_error, self.ignore, self.test_ids = [], write_error, ignore_writes, test_ids
 
@@ -90,7 +102,8 @@ class Gql:
             return {"data": {"finance": {"purchases": {"filter": {"purchases": rows, "cursor": cursor}}}}}
         if operation_name == "AdhocDatesChildrenList":
             return {"data": {"childrenList": {"next": None, "children": [
-                {"id": c, "name": {"fullName": n}, "isTestChild": c in self.test_ids} for c, n in self.names.items()]}}}
+                {"id": c, "name": {"fullName": n}, "isTestChild": c in self.test_ids} for c, n in self.names.items()
+                if "tagIds" not in variables["filter"] or c in self.carrying]}}}
         if operation_name == "AdhocDatesActiveDates":
             return {"data": {"attendance": {"childActiveDates": {
                 "readChildActiveDates": self.dates[variables["childId"]]}}}}
@@ -120,7 +133,7 @@ class Rest:
 
     def post(self, path, params=None, json_body=None):
         self.posts.append((path, json_body))
-        self.tagged.add(json_body["childId"])
+        (self.tagged.discard if path.endswith("/unassign") else self.tagged.add)(json_body["childId"])
 
 
 class RunnerTests(unittest.TestCase):
@@ -187,6 +200,14 @@ class RunnerTests(unittest.TestCase):
         seen = dict(gql.dates["a"])
         gql.dates["a"] = {"startDate": "2026-11-05", "endInfo": None}
         self.assertEqual((famly.write_end("a", seen, None), gql.sent), (runner.CHILD_CHANGED, []))
+
+    def test_a_tagged_child_with_a_plan_and_no_sessions_loses_only_the_tag(self):
+        gql, rest = self.two()
+        gql.rows, gql.carrying = [], ["a"]
+        rest.plan_rows["a"] = [{"id": "q", "from": "2027-01-01", "to": None}]
+        out = self.go(gql, rest)
+        self.assertEqual((rest.posts, gql.sent, out["changed"]), ([("/v2/tags/t1/unassign", {"childId": "a"})], [], 1))
+        self.assertIn("tag removed", self.posts[0])
 
     def test_over_the_limit_writes_nothing(self):
         gql, rest = self.two()

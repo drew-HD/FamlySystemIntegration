@@ -7,7 +7,7 @@ again (purchases too) and nothing is sent unless it leads to the same decision: 
 Writes, only with confirm AND ADHOC_LEAVE_DATES=live, each sent ONCE and settled by a read, never retried:
   dates  EditChildActiveDates: the start exactly as read; endInfo with the reason and note already there (else "Other",
          "Ad hoc only."), or no endInfo to remove the leave date.
-  tag    actions/adhoc/writes.FamlyWriter.tag.
+  tag    actions/adhoc/writes.FamlyWriter.tag; removed by actions/onboard/join_writes.JoinWriter.untag.
 More than MAX_CHANGES children to change = nothing is written (something is wrong, or --max-changes is needed).
 Names: terminal and Slack only. Logs carry child ids and codes. State (var/adhoc_dates_issues.json): ids and codes of
 issues already posted, so Slack hears about each once.
@@ -24,7 +24,7 @@ from zoneinfo import ZoneInfo
 
 from actions.adhoc import writes
 from actions.adhoc_requests import reads
-from actions.onboard.join_writes import DATES_OP, DATES_QUERY, REASON_OTHER_ID
+from actions.onboard.join_writes import DATES_OP, DATES_QUERY, REASON_OTHER_ID, TAG_ABSENT, TAG_REMOVED, JoinWriter
 from core.worker_loop import file_lock
 
 from . import rules
@@ -41,12 +41,14 @@ MAX_CHANGES = 30
 NOTE = "Ad hoc only."
 CHILD_URL = "https://app.famly.co/#/account/childProfile/{}/activity"
 
-TAGGED, END_SET, END_CLEARED = "tag_added", "leave_date_set", "leave_date_cleared"
+TAGGED, UNTAGGED, END_SET, END_CLEARED = "tag_added", "tag_removed", "leave_date_set", "leave_date_cleared"
+UNTAG_FAILED = "tag_not_removed"
 TAG_FAILED, DATES_FAILED, CHILD_CHANGED, READ_FAILED = ("tag_failed", "leave_date_failed", "changed_since_read",
                                                         "read_failed")
 NOT_LISTED, TWO_NURSERIES = "not_in_a_nursery_list", "in_two_nursery_lists"
 TEXT = {
     TAG_FAILED: "the Ad Hoc Only tag could not be added",
+    UNTAG_FAILED: "the Ad Hoc Only tag could not be removed",
     DATES_FAILED: "the leave date could not be confirmed in Famly",
     CHILD_CHANGED: "the child changed while this ran, so nothing more was sent; tried again the next night",
     NOT_LISTED: "has ad hoc sessions but is in no nursery's child list",
@@ -55,6 +57,7 @@ TEXT = {
     rules.PLAN_AND_LATER_SESSION: "has a plan, and an ad hoc session after their leave date",
     rules.AWAITING_PLAN: "has a nursery deal but no plan in Famly yet, so not treated as ad hoc only",
     rules.NOT_IN_REGISTRY: "is not in the children registry yet, so may have a nursery deal",
+    rules.NO_TAG: "could not be tagged: the nursery has no Ad Hoc Only tag in Famly, or more than one",
     rules.NO_START: "has no start date in Famly",
     rules.BEFORE_START: "has an ad hoc session before their start date",
 }
@@ -75,6 +78,7 @@ class Famly:
         self.gql, self.rest = gql, rest
         self.operations_deal = operations_deal
         self.writer = writes.FamlyWriter(gql, rest)
+        self.untag = JoinWriter(gql, rest).untag
         self._tag_ids: dict = {}
 
     def sessions(self, child_id: str | None = None) -> tuple[dict, dict]:
@@ -112,21 +116,33 @@ class Famly:
         """{child id: (site id, site label, name, test child)} for every nursery. Site id None = in two nurseries."""
         out = {}
         for label, site_id in reads.sites():
-            cursor = None
-            for _ in range(MAX_PAGES):
-                body = self.gql.execute(query_path=LIST_QUERY, operation_name="AdhocDatesChildrenList", variables={
-                    "siteId": site_id, "filter": {"enrollmentStatuses": STATUSES}, "limit": 100, "cursor": cursor})
-                page = body["data"]["childrenList"]
-                for c in page["children"]:
-                    twice = c["id"] in out and out[c["id"]][0] != site_id
-                    out[c["id"]] = (None if twice else site_id, label, (c.get("name") or {}).get("fullName") or "",
-                                    c["isTestChild"])
-                cursor = page.get("next")
-                if not cursor:
-                    break
-            else:
-                raise reads.IncompleteRead("too many pages of children")
+            for c in self._list(site_id):
+                twice = c["id"] in out and out[c["id"]][0] != site_id
+                out[c["id"]] = (None if twice else site_id, label, (c.get("name") or {}).get("fullName") or "",
+                                c["isTestChild"])
         return out
+
+    def carrying_tag(self) -> set:
+        """Ids of every child carrying their nursery's "Ad Hoc Only" tag."""
+        return {c["id"] for _, site_id in reads.sites() if (tag_id := self.tag_id(site_id))
+                for c in self._list(site_id, tagIds=[tag_id])}
+
+    def _list(self, site_id: str, **extra) -> list:
+        out, cursor = [], None
+        for _ in range(MAX_PAGES):
+            body = self.gql.execute(query_path=LIST_QUERY, operation_name="AdhocDatesChildrenList", variables={
+                "siteId": site_id, "filter": {"enrollmentStatuses": STATUSES, **extra}, "limit": 100, "cursor": cursor})
+            page = body["data"]["childrenList"]
+            out.extend(page["children"])
+            cursor = page["next"]
+            if not cursor:
+                return out
+        raise reads.IncompleteRead("too many pages of children")
+
+    def tag_id(self, site_id: str) -> str | None:
+        if site_id not in self._tag_ids:
+            self._tag_ids[site_id] = self.writer.tag_id_for(site_id)
+        return self._tag_ids[site_id]
 
     def plans(self, child_id: str) -> list:
         from actions.read_child_plans import runner as plans_runner
@@ -143,12 +159,10 @@ class Famly:
                                 variables={"childId": child_id})
         return body["data"]["attendance"]["childActiveDates"]["readChildActiveDates"]
 
-    def tagged(self, child_id: str, site_id: str) -> bool:
-        if site_id not in self._tag_ids:
-            self._tag_ids[site_id] = self.writer.tag_id_for(site_id)
-        tag_id = self._tag_ids[site_id]
+    def tagged(self, child_id: str, site_id: str) -> bool | None:
+        tag_id = self.tag_id(site_id)
         if tag_id is None:
-            raise ValueError("no single Ad Hoc Only tag for the nursery")
+            return None
         summary = self.writer.summary(child_id)
         if not isinstance(summary.get("tags"), list):
             raise ValueError("tags not readable")
@@ -198,7 +212,7 @@ def build(famly: Famly, today: date) -> list[dict]:
     approved, pending = famly.sessions()
     children = famly.children()
     rows = []
-    for child_id in sorted(approved):
+    for child_id in sorted(set(approved) | famly.carrying_tag()):
         site_id, label, name, test = children.get(child_id) or (None, "?", "", False)
         if test:
             continue
@@ -209,7 +223,7 @@ def build(famly: Famly, today: date) -> list[dict]:
                 issues=[TWO_NURSERIES if child_id in children else NOT_LISTED])})
             continue
         try:
-            facts, seen = famly.facts(child_id, site_id, approved[child_id], pending.get(child_id, []))
+            facts, seen = famly.facts(child_id, site_id, approved.get(child_id, []), pending.get(child_id, []))
         except Exception as exc:  # noqa: BLE001 - error text can carry a body
             logger.warning("ADHOC DATES child=%s read failed: %s", child_id, type(exc).__name__)
             rows.append({**row, "decision": rules.Decision(issues=[READ_FAILED])})
@@ -243,6 +257,9 @@ def apply(famly: Famly, rows: list[dict], today: date) -> None:
         if decision.tag:
             code = famly.writer.tag(child_id, row["siteId"])
             row["results"].append(TAGGED if code in (writes.TAG_ADDED, writes.TAG_PRESENT) else TAG_FAILED)
+        if decision.untag:
+            code = famly.untag(child_id, [row["siteId"]])
+            row["results"].append(UNTAGGED if code in (TAG_REMOVED, TAG_ABSENT) else UNTAG_FAILED)
         if decision.set_end or decision.clear_end:
             row["results"].append(famly.write_end(child_id, row["seen"], decision.set_end))
         if row["results"]:
@@ -257,6 +274,8 @@ def _planned(row: dict) -> list[str]:
     d = row["decision"]
     was = f" (was {_day(row['leave'])})" if row["leave"] else " (was blank)"
     out = ["add the Ad Hoc Only tag"] if d.tag else []
+    if d.untag:
+        out.append("remove the Ad Hoc Only tag (has a plan)")
     if d.set_end:
         out.append(f"set the leave date to {_day(d.set_end)}{was}")
     if d.clear_end:
@@ -267,7 +286,7 @@ def _planned(row: dict) -> list[str]:
 def _done(row: dict) -> list[str]:
     d = row["decision"]
     was = f" (was {_day(row['leave'])})" if row["leave"] else ""
-    words = {TAGGED: "Ad Hoc Only tag added", END_CLEARED: f"leave date removed{was}",
+    words = {TAGGED: "Ad Hoc Only tag added", UNTAGGED: "Ad Hoc Only tag removed (has a plan)", END_CLEARED: f"leave date removed{was}",
              END_SET: f"leave date set to {_day(d.set_end)}{was}" if d.set_end else ""}
     return [words.get(code) or f":warning: {TEXT[code]}" for code in row["results"]]
 
@@ -325,7 +344,7 @@ def run(famly: Famly, *, confirm: bool = False, today: date | None = None, post=
         return {**result, "stopped": "too_many_changes"}
     apply(famly, changing, today)
     codes = [c for r in rows for c in r["results"]]
-    result["changed"] = sum(c in (TAGGED, END_SET, END_CLEARED) for c in codes)
+    result["changed"] = sum(c in (TAGGED, UNTAGGED, END_SET, END_CLEARED) for c in codes)
     result["failed"] = len(codes) - result["changed"]
     issues = {f"{r['childId']}:{i}" for r in rows for i in r["decision"].issues}
     text = slack_text(rows, issues - _known())
