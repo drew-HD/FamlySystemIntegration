@@ -462,7 +462,23 @@ class AdvancedTests(Base):
         self.assertEqual([c[0] for c in famly.writes()], ["DELETE", "DELETE", "POST"])
         # Famly can only preview up to the plan still there: no total is given rather than a wrong one.
         self.assertIsNone(extend.months_total(p.months))
-        self.assertEqual(extend.months_total(extend.saved_advance(p.update_id, famly.reader).months), 3840.6)
+        saved = extend.saved_advance(p.update_id, famly.reader)
+        self.assertEqual(extend.months_total(saved.months), 3840.6)
+        self.assertIn("No total yet", messages.extend_gate_text("Ann", DEAL, self.REQ(), p))
+        self.assertIn("not known when the extension was approved", messages.advance_invoice_text("Ann", DEAL, saved))
+
+    def test_an_approval_from_before_the_new_plan_rule_is_refused(self):
+        famly = FakeFamly(advanced_pair())
+        p = self.propose(famly, self.REQ())
+        row = update_store.get(p.update_id)
+        for key in ("advanceFrom", "advanceTo", "months", "rate", "oldRate"):
+            del row.body["decision"][key]
+        row.body["creates"] = []
+        with mock.patch.object(update_store, "get", side_effect=lambda _id: row):
+            row.status = update_store.APPROVED
+            with self.assertRaises(plan_update.PlanUpdateRefused):
+                self.commit(famly, p.update_id)
+        self.assertEqual(famly.writes(), [])
 
     def test_invoiced_and_to_the_actual_end(self):
         self.invoices = [fees("2027-01-01", "2027-01-31")]
@@ -774,7 +790,7 @@ class WorkerTests(Base):
         self.assertNotIn("⚠️", asked)
 
     def test_no_or_bad_tag_still_posts(self):
-        for tag in ("", "!channel", "Joceale"):
+        for tag in ("", "!channel", "not-an-id"):
             self.advanced_run(tag=tag)
             self.assertTrue(self.notifier.notices[-1].startswith("🧾"))
 

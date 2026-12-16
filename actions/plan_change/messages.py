@@ -124,7 +124,8 @@ COMMIT_TEXT = {
                          "changed. Check the plans.",
     "later_plan_unreadable": "A later plan's new days were sent, but the plans could not be read back. Check Famly.",
     "end_unreadable": "The change was sent (at least in part), but the plans could not be read back. Check Famly.",
-    "end_move_failed": "The next plan's start could not be moved. Check the plans.",
+    "end_move_failed": "The next plan's start could not be moved. Check the plans: if it did move after all, the plan "
+                       "before it now runs to the new end date (an advanced fee plan at its OLD discount).",
     "end_deletes_changed": "The plans to delete changed at the last moment. Nothing was written.",
     "end_delete_failed": "A later plan could not be deleted (backups in var/plan-backups), and nothing after that "
                          "was written. The child may be left with days not covered by a plan: check Famly now.",
@@ -254,13 +255,19 @@ def _covers(start: date, to: date) -> str:
     return f"{start.strftime('%B %Y')} to {(to - timedelta(days=1)).strftime('%B %Y')}"
 
 
-def month_lines(months: list) -> list[str]:
+NO_ESTIMATE = ("no single estimate in Famly",
+               "⚠️ No total: Famly gives no single estimate for at least one month. Work it out from the plan.")
+NOT_YET = ("known once the plans are in Famly",
+           "No total yet: Famly cannot preview past a plan that is to be deleted. The invoice request will show it.")
+
+
+def month_lines(months: list, missing: tuple[str, str] = NO_ESTIMATE) -> list[str]:
     """One line per month, then the total; no total when a month has no estimate."""
     total = extend.months_total(months)
-    lines = [f"- {_month(month)}: {money(amount) if amount is not None else 'no single estimate in Famly'}"
+    lines = [f"- {_month(month)}: {money(amount) if amount is not None else missing[0]}"
              for month, amount in months]
     return lines + [f"*Total: {money(total)}*" if total is not None else
-                    "⚠️ No total: Famly gives no single estimate for at least one month. Work it out from the plan."]
+                    missing[1]]
 
 
 def advance_invoice_text(name: str, deal_id: str, advance, tag: str = "") -> str:
@@ -275,6 +282,8 @@ def advance_invoice_text(name: str, deal_id: str, advance, tag: str = "") -> str
     lines.append("The discount is already taken off these amounts: do not take it off again.")
     if not advance.read:
         lines.append("⚠️ These are the approved figures: the saved plan could not be read back. Check them in Famly.")
+    elif extend.months_total(advance.approved) is None and extend.months_total(advance.months) is not None:
+        lines.append("Note: this total was not known when the extension was approved. Check it before invoicing.")
     elif advance.months != advance.approved and extend.months_total(advance.approved) is not None:
         lines.append(f"⚠️ The approval showed a total of {money(extend.months_total(advance.approved))}. Check the plan in "
                      "Famly before invoicing.")
@@ -332,7 +341,8 @@ def extend_gate_text(name: str, deal_id: str, request, proposal) -> str:
     if request.kind == "advanced_fee_extension":
         lines += [f"Paid in advance: {_covers(date.fromisoformat(d['advanceFrom']), date.fromisoformat(d['advanceTo']))} "
                   f"({d['months']} months), discount {percent(d['oldRate'])} now, {percent(d['rate'])} for these months"]
-        lines += month_lines(proposal.months)
+        cut = d["deleteIds"] and d["nextTo"] and d["nextTo"] < d["advanceTo"]
+        lines += month_lines(proposal.months, NOT_YET if cut else NO_ESTIMATE)
         lines += ["The request to create the invoice is posted once the plans are in Famly. The deal's discount and start "
                   "date are NOT changed.", ""]
     lines += ["On the deal, once it is in Famly (the request fields are cleared):"] + deal_dates(request.kind, request)
@@ -341,7 +351,8 @@ def extend_gate_text(name: str, deal_id: str, request, proposal) -> str:
 
 
 def applied_text(name: str, deal_id: str, kind: str = "change_of_hours") -> str:
-    return f"✅ *{KIND_TITLE.get(kind, kind)}* for {_name(name, deal_id)} was written to Famly and read back."
+    text = f"✅ *{KIND_TITLE.get(kind, kind)}* for {_name(name, deal_id)} was written to Famly and read back."
+    return f"{text}\nThe request to create the invoice follows." if kind == "advanced_fee_extension" else text
 
 
 def commit_hold_text(name: str, deal_id: str, code: str, kind: str = "change_of_hours") -> str:
