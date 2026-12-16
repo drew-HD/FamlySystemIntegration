@@ -14,8 +14,9 @@ Change of hours becomes a `plan_update.UpdateRequest`: the plan in force on the 
 (read-only), the ONE session-catalogue node (institution + funded branch/variant) holding all of its sessions is
 found, and each new day's slot is mapped through that same node. Every plan that starts after the change date gets
 the new days too, mapped through ITS OWN node (Drew 2026-12-07). Nothing is guessed: any doubt is a hard error.
-The two end-date groups are checked and summarised only (plan_update cannot extend a plan yet). A new end date may
-be earlier than the current one (Drew 2026-12-03): shown as shortened; the same date = nothing to change.
+The two end-date groups become an `extend.ExtendRequest` (Drew 2026-12-16; Famly's side is checked by
+extend.propose). Their approval value is "Approved", not "Yes" (`is_approved`). A new end date may be earlier than
+the current one (Drew 2026-12-03): shown as shortened; the same date = nothing to change.
 
 Nothing here writes to Famly or HubSpot, and nothing calls a preview. Output carries ids, codes and dates only
 (never names).
@@ -56,7 +57,7 @@ class ChangeSet:
     errors: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
     data: dict = field(default_factory=dict)
-    request: Any = None           # plan_update.UpdateRequest, or leave.LeaveRequest for a leave date
+    request: Any = None           # plan_update.UpdateRequest, leave.LeaveRequest or extend.ExtendRequest
 
     def fail(self, code: str) -> "ChangeSet":
         self.errors.append(code)
@@ -82,6 +83,12 @@ class ChangeSet:
 
 def _s(value: Any) -> str:
     return "" if value is None else str(value).strip()
+
+
+def is_approved(change: "ChangeSet") -> bool:
+    """The deal's approval value for this kind: Yes/No, or Pending/Approved/Rejected for the two end dates."""
+    want = "approved" if change.kind in ("funding_reconfirmation", "advanced_fee_extension") else "yes"
+    return _s(change.approval).lower() == want
 
 
 def _yes(value: Any) -> bool:
@@ -217,7 +224,9 @@ def _map_days(plan, slots: dict, catalogue: dict) -> tuple[str, list, dict]:
 
 
 def end_date_change(kind: str, deal: dict, flag: str, new_prop: str, current_prop: str, approval_prop: str,
-                    extra_dates: tuple[str, ...] = ()) -> ChangeSet:
+                    extra_dates: tuple[str, ...] = (), child_id: str | None = None) -> ChangeSet:
+    from . import extend
+
     change = ChangeSet(kind, approval=_s(deal.get(approval_prop)) or None)
     if not _yes(deal.get(flag)):
         return change
@@ -240,6 +249,9 @@ def end_date_change(kind: str, deal: dict, flag: str, new_prop: str, current_pro
         change.status = "no_change"
     else:
         change.notes.append("extended" if new > current else "shortened")
+        if not child_id:
+            return change.fail("no_famly_childid")
+        change.request = extend.ExtendRequest(child_id, kind, current, new)
     return change
 
 
@@ -289,10 +301,11 @@ def check(deal: dict, stages: dict, *, plans_reader: Callable | None = None,
         change_of_hours(deal, child_id, today, plans_reader, catalogue),
         end_date_change("funding_reconfirmation", deal, "funding_reconfirmation_received",
                         "funding_reconfirmation_new_grace_period_end", "grace_period_end_date",
-                        "funding_reconfirmation_approval", extra_dates=("funding_reconfirmation_new_end_date",)),
+                        "funding_reconfirmation_approval", extra_dates=("funding_reconfirmation_new_end_date",),
+                        child_id=child_id),
         end_date_change("advanced_fee_extension", deal, "advanced_fee_extension_requested",
                         "advanced_fee_extension_new_end_date", "advanced_fee_discount_end_date",
-                        "advanced_fee_extension_approval"),
+                        "advanced_fee_extension_approval", child_id=child_id),
         leave_date(deal, child_id, today),
     ]
 

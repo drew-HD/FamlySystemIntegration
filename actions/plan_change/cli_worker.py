@@ -7,9 +7,9 @@ from . import reader, store
 
 class Worker:
     NAME = "plan-change-worker"
-    HELP = ("One pass of the plan change pipeline: preview approved changes of hours and post the Slack approval; "
+    HELP = ("One pass of the plan change pipeline: preview approved plan changes and post the Slack approval; "
             "write Slack-approved ones to Famly (only with PLAN_UPDATE_MODE=live and COMMIT_ENABLED=true) and set "
-            "the deal's famly_change_of_hours_status. --loop runs it for ever (the famly-plan-change-worker "
+            "the kind's status on the deal. --loop runs it for ever (the famly-plan-change-worker "
             "service). Needs PLAN_UPDATE_MODE dry or live")
 
     @staticmethod

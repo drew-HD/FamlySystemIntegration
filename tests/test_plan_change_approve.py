@@ -38,16 +38,17 @@ def deal(**over):
 class FakeHub:
     def __init__(self, d=None, error=None, write_error=None):
         self.deal, self.error, self.write_error = d or deal(), error, write_error
-        self.statuses = []
+        self.statuses, self.kinds = [], []
 
     def get_deal(self, deal_id, extra_properties=()):
         if self.error:
             raise self.error
         return dict(self.deal)
 
-    def write_change_of_hours_status(self, deal_id, value, note=""):
+    def write_plan_change_status(self, deal_id, kind, value, note=""):
         if self.write_error:
             raise self.write_error
+        self.kinds.append(kind)
         self.statuses.append((deal_id, value, note))
 
     def stage_names(self):
@@ -180,9 +181,9 @@ class WorkerTests(Base):
             ("not_requested", "change_of_hours", deal(change_of_hours="No")),
             ("start_date_past", "change_of_hours", deal(change_of_hours_start_date="2026-12-01")),
             ("adhoc_deal", "change_of_hours", deal(dealstage="s_adhoc")),
-            ("not_supported_yet", "funding_reconfirmation",
+            ("not_approved", "funding_reconfirmation",
              deal(funding_reconfirmation_received="Yes", funding_reconfirmation_new_grace_period_end="2027-08-31",
-                  grace_period_end_date="2027-03-31")),
+                  grace_period_end_date="2027-03-31", funding_reconfirmation_approval="Pending")),
         ]
         for number, (code, kind, d) in enumerate(cases, start=1):
             with self.subTest(code):

@@ -523,13 +523,17 @@ DEPOSIT_STATUS_VALUES = (DEPOSIT_STATUS_ADDED, DEPOSIT_STATUS_NEEDS_ATTENTION, D
 PLAN_NOTE_PATTERN = re.compile(r"^[a-z0-9_:.,+-]{0,100}$")
 
 # The plan change pipeline's status on the deal (actions/plan_change/worker.py; dropdown + note created by Drew).
-# NOT in WRITABLE_DEAL_PROPERTIES: only `write_change_of_hours_status` writes them, one PATCH, never retried.
+# NOT in WRITABLE_DEAL_PROPERTIES: only `write_plan_change_status` writes them, one PATCH, never retried.
 # The note is a code (PLAN_NOTE_PATTERN), never a name or free text.
 CHANGE_OF_HOURS_STATUS_PROPERTY = "famly_change_of_hours_status"
 PLAN_CHANGE_NOTE_PROPERTY = "famly_plan_change_note"
 CHANGE_OF_HOURS_PENDING, CHANGE_OF_HOURS_APPLIED = "pending", "applied"
 CHANGE_OF_HOURS_NEEDS_ATTENTION = "needs_attention"
 CHANGE_OF_HOURS_STATUS_VALUES = (CHANGE_OF_HOURS_PENDING, CHANGE_OF_HOURS_APPLIED, CHANGE_OF_HOURS_NEEDS_ATTENTION)
+# Plan change kind -> its status property (same three values; Drew 2026-12-16). A leave date has none.
+PLAN_CHANGE_STATUS_PROPERTIES = {"change_of_hours": CHANGE_OF_HOURS_STATUS_PROPERTY,
+                                 "funding_reconfirmation": "famly_funding_reconfirmation_status",
+                                 "advanced_fee_extension": "famly_advanced_fee_extension_status"}
 
 # The Famly -> HubSpot child sync (actions/famly_webhook/child_sync.py, Drew 2026-12-02: Famly owns the child's
 # personal data). NOT in WRITABLE_DEAL_PROPERTIES: only `HubSpotDealWriter.write_child_details` sends them, one
@@ -777,20 +781,22 @@ class HubSpotDealWriter(HubSpotClient):
         self._call("PATCH", f"/crm/v3/objects/deals/{deal_id}",
                    json_body={"properties": {PLAN_STATUS_PROPERTY: value}}, attempts=1)
 
-    def write_change_of_hours_status(self, deal_id: str, value: str, note: str = "") -> None:
-        """PATCH `famly_change_of_hours_status` (pending | applied | needs_attention) and `famly_plan_change_note`
-        (a code, or empty to clear it): ONE request, never retried here.
+    def write_plan_change_status(self, deal_id: str, kind: str, value: str, note: str = "") -> None:
+        """PATCH the kind's status property (PLAN_CHANGE_STATUS_PROPERTIES; pending | applied | needs_attention) and
+        `famly_plan_change_note` (a code, or empty to clear it): ONE request, never retried here.
 
         Raises:
-            ValueError: any other status, or a note that is not a code (nothing sent).
+            ValueError: another kind or status, or a note that is not a code (nothing sent).
             HubSpotError: the request failed.
         """
+        if kind not in PLAN_CHANGE_STATUS_PROPERTIES:
+            raise ValueError("this plan change kind has no status property")
         if value not in CHANGE_OF_HOURS_STATUS_VALUES:
-            raise ValueError("famly_change_of_hours_status must be pending, applied or needs_attention")
+            raise ValueError("the plan change status must be pending, applied or needs_attention")
         if not isinstance(note, str) or not PLAN_NOTE_PATTERN.fullmatch(note):
             raise ValueError("famly_plan_change_note must be a code")
         self._call("PATCH", f"/crm/v3/objects/deals/{deal_id}",
-                   json_body={"properties": {CHANGE_OF_HOURS_STATUS_PROPERTY: value,
+                   json_body={"properties": {PLAN_CHANGE_STATUS_PROPERTIES[kind]: value,
                                              PLAN_CHANGE_NOTE_PROPERTY: note}}, attempts=1)
 
     def write_deposit_status(self, deal_id: str, value: str) -> None:

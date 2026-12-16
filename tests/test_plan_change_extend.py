@@ -1,0 +1,679 @@
+"""Funding reconfirmation and advanced fee extension (Drew 2026-12-16): extend.decide / propose / commit, the invoice
+read, and the worker's routing. Fakes and made-up ids only."""
+
+import copy
+import os
+import tempfile
+import unittest
+from datetime import date
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+from actions.plan_change import approval, extend, messages, reader, store
+from actions.plan_change.worker import Worker
+from actions.plan_update import editor as ed
+from actions.plan_update import runner as plan_update
+from actions.plan_update import store as update_store
+from actions.read_child_plans.runner import parse_plan
+from core.hubspot import HubSpotDealWriter
+from tests.test_plan_change_approve import DEAL, STAGES, FakeHub, FakeNotifier, deal
+from tests.test_plan_estimate import CHILD, list_call_plan
+
+TODAY = date(2026, 12, 16)
+LIVE = plan_update.Settings(mode="live", commit_enabled=True)
+DRY = plan_update.Settings(mode="dry")
+CATALOGUE = {"institutions": {"HDCITY": {"non_funded": {"full_day": "nf-day", "morning": "nf-am"},
+                                         "funded": {"both": {"full_day": "f-day", "morning": "f-am"}}}}}
+FUNDED = {"method": "ASSISTED", "hours": 15, "minutes": None, "fundingTypeIds": ["t1"], "maxFundedMinutes": 660}
+ADV = {"title": "Advanced Fee Discount", "amount": 0.05, "ordering": 9, "isPercent": True, "period": "WEEKLY"}
+SIBLING = {"title": "Sibling", "amount": 0.1, "ordering": 0, "isPercent": True, "period": "WEEKLY"}
+BOOKED = {"title": "Five days", "amount": 0.02, "ordering": 8, "isPercent": True, "period": "WEEKLY"}
+DEL = [{"id": "CanSavePlan"}, {"id": "CanDeletePlan"}]
+
+
+def plan(pid, start, end, *, funded=False, adv=False, days=("MONDAY", "TUESDAY"), session=None, discounts=(),
+         behaviors=DEL, adjustments=(), **part):
+    node = list_call_plan(id=pid, **{"from": start}, to=end, behaviors=behaviors,
+                          publicFundingSettings=dict(FUNDED) if funded else None,
+                          monthlyEstimate=500.0 if funded else 1000.0)
+    sid = session or ("f-day" if funded else "nf-day")
+    node["planParts"][0].update({
+        "sessionBookings": [{"sessionId": sid, "day": d, "fundable": funded, "start": None, "end": None}
+                            for d in days],
+        "discounts": [dict(d) for d in discounts] + ([dict(ADV)] if adv else []),
+        "totalAdjustments": list(adjustments), **part})
+    return parse_plan(node)
+
+
+def invoice(*lines, status=1):
+    return {"id": "i", "status": status, "lines": [{"type": t, "childId": c, "from": a, "to": b, "amount": 1}
+                                                   for t, c, a, b in lines]}
+
+
+def fees(start, end, **kw):
+    return invoice(("PLAN", CHILD, start, end), **kw)
+
+
+def funding_pair(end=None):
+    """Funded to 31 Dec 2026, then not funded."""
+    return [plan("plan-fund-01", "2026-09-01", "2027-01-01", funded=True),
+            plan("plan-base-01", "2027-01-01", end, discounts=[BOOKED])]
+
+
+def request(new="2027-08-31", current="2026-12-31", kind=extend.FUNDING):
+    return extend.ExtendRequest(CHILD, kind, date.fromisoformat(current), date.fromisoformat(new))
+
+
+class FakeFamly:
+    """Plans kept as live Famly keeps them: a plan's start move or a new plan trims the plan before it, a plan's end
+    stops at the next plan's start, and a saved plan gets a new id."""
+
+    def __init__(self, plans, child_end=None, fail=(), join=True):
+        self.nodes = [copy.deepcopy(p.raw) for p in plans]
+        self.child_end, self.fail, self.join = child_end, set(fail), join
+        self.calls, self.serial = [], 0
+
+    def get(self, path, params=None):
+        return {"child": {"localStartDate": "2026-09-01", "localEndDate": self.child_end}}
+
+    def _new_id(self):
+        self.serial += 1
+        return f"plan-made-{self.serial:03d}"
+
+    def _trim(self, node):
+        for other in self.nodes:
+            if other is not node and other["from"] < node["from"] and (not other["to"] or other["to"] > node["from"]):
+                other["to"] = node["from"]
+
+    def request(self, method, path, params=None, json_body=None):
+        preview = (params or {}).get("preview") == "true"
+        pid = path.rsplit("/", 1)[1]
+        self.calls.append((method + (" preview" if preview else ""), pid))
+        if not preview and method in self.fail:
+            raise RuntimeError("boom")
+        if method == "DELETE":
+            self.nodes = [n for n in self.nodes if n["id"] != pid]
+            return []
+        body = copy.deepcopy(json_body["plan"])
+        later = sorted(n["from"] for n in self.nodes if n["id"] != pid and n["from"] > body["from"])
+        if later and (not body["to"] or body["to"] > later[0]):
+            body["to"] = later[0]
+        if preview:
+            return {"plan": body}
+        node = next(n for n in self.nodes if n["id"] == pid)
+        old_from = node["from"]
+        node.update({"id": self._new_id(), "from": body["from"], "to": body["to"]})
+        if self.join:
+            for other in self.nodes:
+                if other is not node and other["to"] == old_from:
+                    other["to"] = body["from"]
+        return {"plan": node}
+
+    def post(self, path, params=None, json_body=None):
+        preview = params["preview"] == "true"
+        creates = len([c for c in self.calls if c[0] == "POST"])
+        self.calls.append(("POST preview" if preview else "POST", json_body["plan"]["from"]))
+        if not preview and ("POST" in self.fail or (creates == 1 and "POST2" in self.fail)):
+            raise RuntimeError("boom")
+        body = copy.deepcopy(json_body["plan"])
+        later = sorted(n["from"] for n in self.nodes if n["from"] > body["from"])
+        if later and (not body["to"] or body["to"] > later[0]):
+            body["to"] = later[0]
+        node = {**body, "monthlyEstimate": 640.0, "behaviors": DEL}
+        if not preview:
+            node["id"] = self._new_id()
+            self.nodes.append(node)
+            self._trim(node)
+        return {"plan": node}
+
+    def reader(self, _child_id):
+        return SimpleNamespace(plans=[parse_plan(copy.deepcopy(n)) for n in self.nodes])
+
+    def writes(self):
+        return [c for c in self.calls if "preview" not in c[0]]
+
+    def layout(self):
+        """[(from, to, funded, advanced)] earliest first."""
+        return [(n["from"], n["to"], extend.funding_of(n) is not None,
+                 any(d["title"] == ADV["title"] for d in n["planParts"][0]["discounts"]))
+                for n in sorted(self.nodes, key=lambda n: n["from"])]
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        env = mock.patch.dict(os.environ, {"PLAN_CHANGE_STORE_PATH": os.path.join(self.tmp.name, "pc.sqlite3"),
+                                           "PLAN_UPDATE_STORE_PATH": os.path.join(self.tmp.name, "pu.sqlite3"),
+                                           "PLAN_UPDATE_MODE": "dry"})
+        env.start()
+        self.addCleanup(env.stop)
+        self.addCleanup(self.tmp.cleanup)
+        self.backups = Path(self.tmp.name) / "backups"
+        self.invoices = []
+
+    def kw(self, famly, today=TODAY):
+        return {"rest": famly, "reader": famly.reader, "invoices": lambda *_: self.invoices,
+                "catalogue": lambda: CATALOGUE, "today": today}
+
+    def propose(self, famly, req=None, today=TODAY):
+        return extend.propose(req or request(), settings=DRY, **self.kw(famly, today))
+
+    def commit(self, famly, update_id, settings=LIVE, today=TODAY, confirm=True):
+        return extend.commit(update_id, confirm=confirm, settings=settings, backup_dir=self.backups,
+                             **self.kw(famly, today))
+
+    def apply(self, famly, req=None, today=TODAY):
+        p = self.propose(famly, req, today)
+        self.assertEqual(famly.writes(), [])
+        self.assertTrue(plan_update.approve(p.update_id, "U1"))
+        return p, self.commit(famly, p.update_id, today=today)
+
+    def assertApplied(self, outcome):
+        self.assertEqual((outcome.status, outcome.detail), (update_store.COMMITTED, None))
+
+    def assertHeld(self, code, plans, req=None, child_end=None, today=TODAY):
+        famly = FakeFamly(plans, child_end)
+        with self.assertRaises(extend.ExtendError) as caught:
+            self.propose(famly, req, today)
+        self.assertEqual(caught.exception.code, code)
+        self.assertEqual(famly.writes(), [])
+        self.assertIn(code, messages.HOLD_TEXT)
+
+
+class NothingInvoicedTests(Base):
+    def test_extend_moves_the_next_plans_start(self):
+        famly = FakeFamly(funding_pair())
+        p, out = self.apply(famly)
+        self.assertApplied(out)
+        self.assertEqual(p.decision["path"], extend.MOVE)
+        self.assertEqual([c[0] for c in famly.writes()], ["PUT"])
+        self.assertEqual(famly.layout(), [("2026-09-01", "2027-09-01", True, False),
+                                          ("2027-09-01", None, False, False)])
+
+    def test_the_next_plan_has_started_and_is_not_invoiced(self):
+        famly = FakeFamly(funding_pair())
+        _, out = self.apply(famly, today=date(2027, 1, 20))
+        self.assertApplied(out)
+        self.assertEqual(famly.layout()[0][1], "2027-09-01")
+
+    def test_shorter_end_moves_the_start_earlier(self):
+        plans = [plan("plan-fund-01", "2026-09-01", "2027-09-01", funded=True), plan("plan-base-01", "2027-09-01", None)]
+        famly = FakeFamly(plans)
+        _, out = self.apply(famly, request("2027-03-31", "2027-08-31"))
+        self.assertApplied(out)
+        self.assertEqual([s[:2] for s in famly.layout()], [("2026-09-01", "2027-04-01"), ("2027-04-01", None)])
+
+    def test_to_the_actual_end_deletes_every_later_plan(self):
+        plans = funding_pair("2027-05-01") + [plan("plan-base-02", "2027-05-01", "2027-09-01")]
+        for new in ("2027-08-31", "2027-10-31"):                 # at the actual end, and past it (clipped)
+            for today in (TODAY, date(2027, 1, 20)):             # the ending plan may already have ended
+                with self.subTest(new=new, today=today):
+                    famly = FakeFamly(plans, child_end="2027-08-31")
+                    p, out = self.apply(famly, request(new), today)
+                    self.assertApplied(out)
+                    self.assertEqual(p.decision["deleteIds"], ["plan-base-01", "plan-base-02"])
+                    self.assertEqual([c[0] for c in famly.writes()], ["DELETE", "DELETE", "PUT"])
+                    self.assertEqual(famly.layout(), [("2026-09-01", "2027-09-01", True, False)])
+                    self.assertTrue((self.backups / CHILD / "plan-base-01.json").exists())
+                    self.assertEqual(any("actual end" in n for n in p.notes), new == "2027-10-31")
+
+    def test_child_end_with_open_plans(self):
+        famly = FakeFamly(funding_pair(), child_end="2027-08-31")
+        _, out = self.apply(famly)
+        self.assertApplied(out)
+        self.assertEqual(famly.layout(), [("2026-09-01", "2027-09-01", True, False)])
+
+
+class InvoicedTests(Base):
+    def setUp(self):
+        super().setUp()
+        self.invoices = [fees("2027-01-01", "2027-01-31"), fees("2027-02-01", "2027-02-28")]
+
+    def test_drews_example_the_copy_starts_on_the_first_month_not_invoiced(self):
+        famly = FakeFamly(funding_pair())
+        p, out = self.apply(famly, today=date(2027, 2, 10))
+        self.assertApplied(out)
+        self.assertEqual(p.decision["copyFrom"], "2027-03-01")
+        self.assertEqual(famly.layout(), [("2026-09-01", "2027-01-01", True, False),
+                                          ("2027-01-01", "2027-03-01", False, False),
+                                          ("2027-03-01", "2027-09-01", True, False),
+                                          ("2027-09-01", None, False, False)])
+        made = [n for n in famly.nodes if n["from"] == "2027-03-01"][0]
+        self.assertEqual(made["publicFundingSettings"], FUNDED)
+        self.assertEqual({b["sessionId"] for b in made["planParts"][0]["sessionBookings"]}, {"f-day"})
+
+    def test_invoices_decide_even_before_the_old_end_date(self):
+        self.invoices = [fees("2027-01-01", "2027-01-31")]
+        p = self.propose(FakeFamly(funding_pair()))              # 16 December: January is already invoiced
+        self.assertEqual((p.decision["path"], p.decision["copyFrom"]), (extend.COPY, "2027-02-01"))
+
+    def test_to_the_actual_end_keeps_the_invoiced_plan(self):
+        plans = funding_pair("2027-05-01") + [plan("plan-base-02", "2027-05-01", "2027-09-01")]
+        famly = FakeFamly(plans, child_end="2027-08-31")
+        p, out = self.apply(famly)
+        self.assertApplied(out)
+        self.assertEqual(p.decision["deleteIds"], ["plan-base-02"])
+        self.assertEqual([c[0] for c in famly.writes()], ["DELETE", "POST"])
+        self.assertEqual([s[:3] for s in famly.layout()], [("2026-09-01", "2027-01-01", True),
+                                                           ("2027-01-01", "2027-03-01", False),
+                                                           ("2027-03-01", "2027-09-01", True)])
+
+    def test_later_plans_past_the_next_one_are_left_alone(self):
+        later = plan("plan-base-02", "2028-01-01", None, days=("FRIDAY",))
+        famly = FakeFamly(funding_pair("2028-01-01") + [later])
+        _, out = self.apply(famly)
+        self.assertApplied(out)
+        self.assertEqual([s[:2] for s in famly.layout()][-2:], [("2027-09-01", "2028-01-01"), ("2028-01-01", None)])
+
+    def test_december_line_rolls_into_the_next_year(self):
+        self.assertEqual(extend._next_month(date(2027, 12, 31)), date(2028, 1, 1))
+
+    def test_holds(self):
+        self.assertHeld("extension_all_invoiced", funding_pair(), request("2027-02-28"))
+        self.assertHeld("extension_all_invoiced", funding_pair("2027-03-01"), request("2027-02-28"))
+        plans = [plan("plan-fund-01", "2026-09-01", "2027-09-01", funded=True), plan("plan-base-01", "2027-09-01", None)]
+        self.assertHeld("shorter_end_invoiced", plans, request("2027-01-31", "2027-08-31"))
+
+    def test_adjustments_are_dropped_and_said(self):
+        plans = funding_pair()
+        plans[0] = plan("plan-fund-01", "2026-09-01", "2027-01-01", funded=True,
+                        adjustments=[{"pricingGroupId": "pg", "adjustment": 0.02}])
+        p = self.propose(FakeFamly(plans))
+        self.assertIn("Rounding", p.notes[0])
+        body = update_store.get(p.update_id).body["creates"][0]["plan"]
+        self.assertEqual(body["planParts"][0]["totalAdjustments"], [])
+
+
+class InvoiceReadTests(unittest.TestCase):
+    SINCE = date(2027, 1, 1)
+
+    def through(self, *invoices):
+        return extend.invoiced_through(list(invoices), CHILD, self.SINCE)
+
+    def test_only_open_plan_lines_of_this_child_count(self):
+        self.assertIsNone(self.through(
+            fees("2026-12-01", "2026-12-31"), fees("2027-01-01", "2027-01-31", status=2),
+            fees("2027-01-01", "2027-01-31", status=3), invoice(("PLAN", "other-child", "2027-01-01", "2027-01-31")),
+            invoice(("PURCHASE", CHILD, "2027-01-05", "2027-01-05"), ("CUSTOM", None, None, None))))
+        self.assertEqual(self.through(fees("2027-02-01", "2027-02-28"), fees("2027-01-01", "2027-01-31")),
+                         date(2027, 2, 28))
+
+    def test_anything_unclear_raises(self):
+        for bad in (fees("2027-01-01", "2027-01-31", status=9), fees(None, "2027-01-31"), fees("2027-01-31", "2027-01-01"),
+                    invoice(("PLAN", None, "2027-01-01", "2027-01-31")), {"status": 1}):
+            with self.subTest(bad), self.assertRaises(extend.ExtendError):
+                self.through(bad)
+
+    def test_every_site_and_payer_is_read_or_it_raises(self):
+        class Rest:
+            def get(self, path, params=None):
+                return {"invoices": [{"id": params["billPayerIds"], "status": 1, "lines": []}]}
+
+        payer = lambda pid, *kids: SimpleNamespace(id=pid, children={k: 0 for k in kids})  # noqa: E731
+        sites = {"s1": [payer("bp1", CHILD), payer("bp2", "x")], "s2": [payer("bp3", CHILD)]}
+        reads = SimpleNamespace(site_ids=lambda: list(sites), bill_payers=lambda s: sites[s])
+        self.assertEqual({i["id"] for i in extend.read_child_invoices(CHILD, Rest(), reads)}, {"bp1", "bp3"})
+        for change, code in (({"s2": None}, "invoices_unreadable"), ({"s1": [], "s2": []}, "bill_payer_missing")):
+            with self.subTest(code), mock.patch.dict(sites, change), self.assertRaises(extend.ExtendError) as caught:
+                extend.read_child_invoices(CHILD, Rest(), reads)
+            self.assertEqual(caught.exception.code, code)
+
+
+class HoldTests(Base):
+    def test_dates_and_shape(self):
+        fund, base = funding_pair()
+        self.assertHeld("end_date_unchanged", [fund, base], request("2026-12-31"))
+        self.assertHeld("new_end_past", [fund, base], today=date(2027, 9, 1))
+        self.assertHeld("end_date_differs", [fund, base], request(current="2026-11-30"))
+        self.assertHeld("end_date_differs", [fund, plan("plan-base-01", "2027-02-01", None)])
+        self.assertHeld("no_next_plan", [fund])
+        self.assertHeld("plans_not_joined", funding_pair("2027-05-01") + [plan("plan-base-02", "2027-06-01", None)])
+        self.assertHeld("passes_another_plan", funding_pair("2027-05-01") + [plan("plan-base-02", "2027-05-01", None)])
+        self.assertHeld("passes_another_plan", funding_pair("2027-09-01") + [plan("plan-base-02", "2027-09-01", None)])
+        self.assertHeld("actual_end_unclear", funding_pair("2027-07-01"), child_end="2027-08-31")
+        plans = [plan("plan-fund-01", "2026-09-01", "2027-09-01", funded=True), plan("plan-base-01", "2027-09-01", None)]
+        self.assertHeld("child_ends_before", plans, request("2027-01-10", "2027-08-31"), child_end="2027-01-05")
+        plans[0] = plan("plan-fund-01", "2027-02-01", "2027-09-01", funded=True)      # would swallow the funded plan
+        self.assertHeld("shorter_end_refused", plans, request("2027-01-15", "2027-08-31"))
+
+    def test_plans_must_differ_only_in_the_funding(self):
+        fund, base = funding_pair()
+        cases = {
+            "plans_differ": [
+                (fund, plan("plan-base-01", "2027-01-01", None, days=("MONDAY",))),
+                (fund, plan("plan-base-01", "2027-01-01", None, session="nf-am")),
+                (fund, plan("plan-base-01", "2027-01-01", None, discounts=[SIBLING])),
+                (fund, plan("plan-base-01", "2027-01-01", None, adv=True)),
+                (fund, plan("plan-base-01", "2027-01-01", None, termTimeOnly=True)),
+            ],
+            "not_the_funded_end": [(fund, plan("plan-base-01", "2027-01-01", None, funded=True)),
+                                   (plan("plan-fund-01", "2026-09-01", "2027-01-01"), base)],
+            "sessions_not_in_catalogue": [(fund, plan("plan-base-01", "2027-01-01", None, session="unknown"))],
+        }
+        for code, pairs in cases.items():
+            for pair in pairs:
+                with self.subTest(code):
+                    self.assertHeld(code, list(pair))
+
+    def test_rules_billing_and_times_must_match_too(self):
+        fund, base = funding_pair()
+        node = copy.deepcopy(base.raw)
+        node["ruleGroupId"] = "rule-2"
+        times = copy.deepcopy(base.raw)
+        times["planParts"][0]["sessionBookings"][0]["start"] = "09:00"
+        for other in (parse_plan(node), parse_plan(times),
+                      plan("plan-base-01", "2027-01-01", None, billing={"id": "ANNUALIZED_V2", "weeksOfCare": 38,
+                                                                        "invoices": 12})):
+            with self.subTest(other.raw["ruleGroupId"]):
+                self.assertHeld("plans_differ", [fund, other])
+
+    def test_an_extension_never_shortens_the_ending_plan(self):
+        self.invoices = [fees("2026-12-01", "2026-12-31")]
+        for end in ("2026-12-20", "2026-12-31"):
+            self.assertHeld("child_ends_before", funding_pair(), child_end=end)
+
+    def test_a_gap_between_invoiced_months_holds(self):
+        self.invoices = [fees("2027-01-01", "2027-01-31"), fees("2027-02-01", "2027-02-28", status=2),
+                         fees("2027-03-01", "2027-03-31")]
+        self.assertHeld("invoices_gap", funding_pair())
+        self.invoices = self.invoices[2:]                        # the first month missing
+        self.assertHeld("invoices_gap", funding_pair())
+        self.invoices = [fees("2027-01-01", "2027-03-31")]       # one line over three months is no gap
+        self.assertEqual(self.propose(FakeFamly(funding_pair())).decision["copyFrom"], "2027-04-01")
+
+    def test_started_plan_without_an_invoice_is_warned_about(self):
+        self.assertIn("no Famly invoice", self.propose(FakeFamly(funding_pair()), today=date(2027, 1, 20)).warnings[0])
+        self.assertEqual(self.propose(FakeFamly(funding_pair())).warnings, [])
+
+    def test_months_billed_in_xero_before_famly_are_never_assumed_uninvoiced(self):
+        plans = [plan("plan-fund-01", "2026-06-01", "2026-12-01", funded=True), plan("plan-base-01", "2026-12-01", None)]
+        self.assertHeld("invoices_before_famly", plans, request(current="2026-11-30"))
+        self.invoices = [fees("2027-01-01", "2027-01-31")]       # Famly has billed on: the copy starts after that
+        p = self.propose(FakeFamly(plans), request(current="2026-11-30"))
+        self.assertEqual(p.decision["copyFrom"], "2027-02-01")
+
+    def test_unreadable_reads_hold(self):
+        famly = FakeFamly(funding_pair())
+        def boom(*_):
+            raise RuntimeError("x")
+        with self.assertRaises(extend.ExtendError) as caught:
+            extend.propose(request(), settings=DRY, **{**self.kw(famly), "invoices": boom})
+        self.assertEqual(caught.exception.code, "invoices_unreadable")
+
+
+class AdvancedTests(Base):
+    REQ = staticmethod(lambda new="2027-08-31": request(new, kind=extend.ADVANCED))
+
+    def test_only_the_discount_moves(self):
+        plans = [plan("plan-adv-001", "2026-09-01", "2027-01-01", funded=True, adv=True, discounts=[SIBLING]),
+                 plan("plan-next-01", "2027-01-01", None, funded=True, discounts=[SIBLING])]
+        famly = FakeFamly(plans)
+        _, out = self.apply(famly, self.REQ())
+        self.assertApplied(out)
+        self.assertEqual(famly.layout(), [("2026-09-01", "2027-09-01", True, True),
+                                          ("2027-09-01", None, True, False)])
+
+    def test_invoiced_copy_keeps_the_discount(self):
+        self.invoices = [fees("2027-01-01", "2027-01-31")]
+        famly = FakeFamly([plan("plan-adv-001", "2026-09-01", "2027-01-01", adv=True),
+                           plan("plan-next-01", "2027-01-01", None)])
+        _, out = self.apply(famly, self.REQ())
+        self.assertApplied(out)
+        self.assertEqual([s[3] for s in famly.layout()], [True, False, True, False])
+
+    def test_reaching_the_end_never_extends_the_funding_too(self):
+        plans = [plan("plan-adv-001", "2026-09-01", "2027-01-01", funded=True, adv=True),
+                 plan("plan-next-01", "2027-01-01", "2027-05-01", funded=True),
+                 plan("plan-last-01", "2027-05-01", "2027-09-01", session="f-day")]
+        self.assertHeld("plans_differ", plans, self.REQ(), child_end="2027-08-31")
+
+    def test_wrong_boundary(self):
+        self.assertHeld("not_the_advanced_end", funding_pair(), self.REQ())
+
+
+class CommitGuardTests(Base):
+    def approved(self, famly):
+        p = self.propose(famly)
+        plan_update.approve(p.update_id, "U1")
+        return p.update_id
+
+    def test_nothing_is_sent_unless_every_gate_is_open(self):
+        famly = FakeFamly(funding_pair())
+        update_id = self.propose(famly).update_id
+        with self.assertRaises(plan_update.PlanUpdateRefused):   # not approved
+            self.commit(famly, update_id)
+        plan_update.approve(update_id, "U1")
+        for kw in ({"settings": DRY}, {"settings": plan_update.Settings(mode="live")}, {"confirm": False},
+                   {"today": date(2027, 9, 1)}):
+            with self.subTest(kw), self.assertRaises(plan_update.PlanUpdateRefused):
+                self.commit(famly, update_id, **kw)
+        with self.assertRaises(plan_update.PlanUpdateRefused):   # the change of hours commit never takes this row
+            plan_update.commit(update_id, confirm=True, settings=LIVE, reader=famly.reader, today=TODAY)
+        self.assertEqual(famly.writes(), [])
+        self.assertEqual(update_store.get(update_id).status, update_store.APPROVED)
+
+    def test_a_month_invoiced_after_the_preview_refuses(self):
+        famly = FakeFamly(funding_pair())
+        update_id = self.approved(famly)
+        self.invoices = [fees("2027-01-01", "2027-01-31")]
+        with self.assertRaises(plan_update.PlanUpdateRefused):
+            self.commit(famly, update_id)
+        self.assertEqual(famly.writes(), [])
+
+    def test_changed_plans_child_end_or_delete_right_refuse(self):
+        def change_plan(f):
+            f.nodes[1]["version"] = 99
+
+        def change_end(f):
+            f.child_end = "2027-06-30"
+
+        for change in (change_plan, change_end):
+            with self.subTest(change.__name__):
+                famly = FakeFamly(funding_pair())
+                update_id = self.approved(famly)
+                change(famly)
+                with self.assertRaises(plan_update.PlanUpdateRefused):
+                    self.commit(famly, update_id)
+                self.assertEqual(famly.writes(), [])
+        famly = FakeFamly(funding_pair("2027-09-01"))
+        update_id = self.approved(famly)
+        famly.nodes[1]["behaviors"] = []
+        with self.assertRaises(plan_update.PlanUpdateRefused):
+            self.commit(famly, update_id)
+        self.assertEqual(famly.writes(), [])
+
+    def test_a_second_commit_writes_nothing(self):
+        famly = FakeFamly(funding_pair())
+        update_id = self.approved(famly)
+        self.assertApplied(self.commit(famly, update_id))
+        done = list(famly.writes())
+        with self.assertRaises(plan_update.PlanUpdateRefused):
+            self.commit(famly, update_id)
+        self.assertEqual(famly.writes(), done)
+
+    def test_each_failed_step_stops_the_rest_with_its_code(self):
+        jan = [fees("2027-01-01", "2027-01-31")]
+        cases = [("end_move_failed", funding_pair(), [], {"fail": ["PUT"]}, 1),
+                 ("end_not_set", funding_pair(), [], {"join": False}, 1),
+                 ("end_delete_failed", funding_pair("2027-09-01"), [], {"fail": ["DELETE"]}, 1),
+                 ("end_set_failed", funding_pair("2027-09-01"), [], {"fail": ["PUT"]}, 2),
+                 ("end_create_failed", funding_pair(), jan, {"fail": ["POST"]}, 1),
+                 ("end_second_create_failed", funding_pair(), jan, {"fail": ["POST2"]}, 2)]
+        for code, plans, self.invoices, how, writes in cases:
+            with self.subTest(code):
+                famly = FakeFamly(plans, **how)
+                _, out = self.apply(famly)
+                self.assertEqual((out.status, out.detail), (update_store.NEEDS_ATTENTION, code))
+                self.assertEqual(len(famly.writes()), writes)
+                self.assertIn(code, messages.COMMIT_TEXT)
+
+    def test_a_create_that_reads_back_differently_stops(self):
+        self.invoices = [fees("2027-01-01", "2027-01-31")]
+        famly = FakeFamly(funding_pair())
+        update_id = self.approved(famly)
+        post = famly.post
+
+        def unfunded(path, params=None, json_body=None):
+            out = post(path, params, json_body)
+            if params["preview"] == "false":
+                famly.nodes[-1]["publicFundingSettings"] = None
+            return out
+        famly.post = unfunded
+        out = self.commit(famly, update_id)
+        self.assertEqual(out.detail, "end_create_not_set")
+        self.assertEqual(len(famly.writes()), 1)
+
+    def test_a_copy_saved_without_its_discount_is_not_applied(self):
+        self.invoices = [fees("2027-01-01", "2027-01-31")]
+        famly = FakeFamly([plan("plan-adv-001", "2026-09-01", "2027-01-01", adv=True),
+                           plan("plan-next-01", "2027-01-01", None)])
+        p = self.propose(famly, request(kind=extend.ADVANCED))
+        plan_update.approve(p.update_id, "U1")
+        post = famly.post
+
+        def no_discount(path, params=None, json_body=None):
+            out = post(path, params, json_body)
+            if params["preview"] == "false":
+                famly.nodes[-1]["planParts"][0]["discounts"] = []
+            return out
+        famly.post = no_discount
+        self.assertEqual(self.commit(famly, p.update_id).detail, "end_create_not_set")
+
+    def test_a_move_that_changes_a_plans_content_is_flagged(self):
+        famly = FakeFamly(funding_pair())
+        update_id = self.approved(famly)
+        send = famly.request
+
+        def drops_funding(method, path, params=None, json_body=None):
+            out = send(method, path, params, json_body)
+            if method == "PUT" and "preview" not in params:
+                famly.nodes[0]["publicFundingSettings"] = None
+            return out
+        famly.request = drops_funding
+        out = self.commit(famly, update_id)
+        self.assertEqual((out.status, out.detail), (update_store.NEEDS_ATTENTION, "end_content_changed"))
+
+    def test_every_stop_code_has_a_message(self):
+        import re
+        source = Path(extend.__file__).read_text()
+        for code in set(re.findall(r'"(end_[a-z_]+)"', source)) - {"end_date_unchanged", "end_date_differs"}:
+            self.assertIn(code, messages.COMMIT_TEXT)
+        for code in set(re.findall(r'ExtendError\("([a-z_]+)"', source)):
+            self.assertIn(code, messages.HOLD_TEXT)
+
+
+class ProbeTests(Base):
+    def probe(self, famly, step, **kw):
+        from actions.plan_update import probe
+        lines = []
+        with mock.patch.object(probe, "load_test_children"), \
+                mock.patch.object(probe, "verify_test_children", return_value={"HDCITY": CHILD}):
+            result = probe.run("HDCITY", step, rest=famly, reader=famly.reader, today=date(2027, 1, 20), confirm=True,
+                               out=lines.append, reports_dir=Path(self.tmp.name), **kw)
+        return result, lines
+
+    def test_a_started_plan_moves_only_with_started_and_content_is_compared(self):
+        famly = FakeFamly(funding_pair())
+        with self.assertRaises(ed.EditRefused):
+            self.probe(famly, "move-start", plan_id="plan-base-01", new_from=date(2027, 9, 1))
+        self.assertEqual(famly.writes(), [])
+        result, _ = self.probe(famly, "move-start", plan_id="plan-base-01", new_from=date(2027, 9, 1), started=True)
+        self.assertEqual(result["contentChanged"], {"moved plan": [], "previous plan": []})
+
+    def test_copy_reads_back(self):
+        famly = FakeFamly(funding_pair())
+        result, _ = self.probe(famly, "copy", plan_id="plan-fund-01", new_from=date(2027, 3, 1))
+        self.assertTrue(result["created"])
+        self.assertEqual(result["contentChanged"], {"copy": []})
+
+
+class EditorFlagTests(unittest.TestCase):
+    def test_a_started_plan_needs_the_flag(self):
+        plans, later = funding_pair(), date(2027, 1, 20)
+        with self.assertRaises(ed.EditRefused):
+            ed.check_move(plans[1], date(2027, 9, 1), later, plans)
+        ed.check_move(plans[1], date(2027, 9, 1), later, plans, started_ok=True)
+        with self.assertRaises(ed.EditRefused):
+            ed.check_delete(plans, date(2026, 12, 31), later)
+        self.assertEqual(len(ed.check_delete(plans, date(2026, 12, 31), later, started_ok=True)), 1)
+        with self.assertRaises(ed.EditRefused):
+            ed.check_end(plans[0], date(2027, 9, 1), later, plans[:1])
+        ed.check_end(plans[0], date(2027, 9, 1), later, plans[:1], ended_ok=True)
+
+
+class WorkerTests(Base):
+    def deal(self, **over):
+        return deal(**{"change_of_hours": "No", "famly_childid": CHILD, "funding_reconfirmation_received": "Yes",
+                       "grace_period_end_date": "2026-12-31", "funding_reconfirmation_new_grace_period_end": "2027-08-31",
+                       "funding_reconfirmation_approval": "Approved", **over})
+
+    def run_pass(self, famly, hub, settings=DRY):
+        self.notifier = FakeNotifier()
+        extra = {k: v for k, v in self.kw(famly).items() if k in ("rest", "invoices")}
+        Worker(hub, self.notifier, settings=settings, plans_reader=famly.reader, catalogue=lambda: CATALOGUE,
+               today=TODAY, extend_propose=lambda r, **kw: extend.propose(r, settings=DRY, **extra, **kw),
+               extend_commit=lambda u, **kw: extend.commit(u, backup_dir=self.backups, **extra, **kw)).run_once()
+
+    def test_approved_deal_to_slack_to_famly_and_hubspot(self):
+        self.invoices = [fees("2027-01-01", "2027-01-31")]
+        famly, hub = FakeFamly(funding_pair()), FakeHub(self.deal())
+        _, job = store.enqueue(DEAL, extend.FUNDING)
+        self.run_pass(famly, hub)
+        text, job_id, nonce = self.notifier.gates[0]
+        for part in ("Funding reconfirmation", "31/12/2026 now, 31/08/2027", "From 01/02/2027 to 31/08/2027: Funded",
+                     "From 01/01/2027 to 31/01/2027 is already invoiced"):
+            self.assertIn(part, text)
+        self.run_pass(famly, hub, LIVE)                          # no click yet: nothing written
+        self.assertEqual(famly.writes(), [])
+        approval.handle_click(approval.slack.ACTION_PLAN_CHANGE_APPROVE, f"{job_id}:{nonce}", "U1")
+        self.run_pass(famly, hub, LIVE)
+        self.assertEqual(store.get(job.id).status, store.DONE)
+        self.assertEqual(hub.statuses, [(DEAL, "pending", ""), (DEAL, "applied", "")])
+        self.assertEqual(set(hub.kinds), {extend.FUNDING})
+        self.assertEqual(len(famly.writes()), 2)
+
+    def test_approval_values_and_missing_dates_hold(self):
+        cases = [("not_approved", {"funding_reconfirmation_approval": "Pending"}),
+                 ("not_approved", {"funding_reconfirmation_approval": "Yes"}),
+                 ("end_date_unchanged", {"funding_reconfirmation_new_grace_period_end": "2026-12-31"}),
+                 ("current_end_date_missing", {"grace_period_end_date": ""}),
+                 ("no_famly_childid", {"famly_childid": ""})]
+        for number, (code, over) in enumerate(cases, 1):
+            with self.subTest(code=code, over=over):
+                _, job = store.enqueue(str(number), extend.FUNDING)
+                hub = FakeHub(self.deal(**over))
+                self.run_pass(FakeFamly(funding_pair()), hub)
+                self.assertEqual(store.get(job.id).hold_code, code)
+                self.assertEqual((hub.statuses, self.notifier.gates), ([], []))
+
+    def test_reject_sets_the_kinds_own_status(self):
+        famly, hub, click = FakeFamly(funding_pair()), FakeHub(self.deal()), FakeHub()
+        store.enqueue(DEAL, extend.FUNDING)
+        self.run_pass(famly, hub)
+        _, job_id, nonce = self.notifier.gates[0]
+        with mock.patch.object(approval, "_writer", return_value=click):
+            approval.handle_click(approval.slack.ACTION_PLAN_CHANGE_REJECT, f"{job_id}:{nonce}", "U1")
+        self.assertEqual((click.statuses, click.kinds), ([(DEAL, "needs_attention", "rejected")], [extend.FUNDING]))
+
+    def test_reader_builds_the_advanced_fee_request(self):
+        d = deal(change_of_hours="No", advanced_fee_extension_requested="Yes", advanced_fee_extension_approval="Approved",
+                 advanced_fee_extension_new_end_date="2027-08-31", advanced_fee_discount_end_date="2026-12-31")
+        _, changes = reader.check(d, STAGES, today=TODAY)
+        change = next(c for c in changes if c.kind == extend.ADVANCED)
+        self.assertTrue(reader.is_approved(change))
+        self.assertEqual(change.request.new_end, date(2027, 8, 31))
+
+    def test_hubspot_status_property_per_kind(self):
+        writer = HubSpotDealWriter.__new__(HubSpotDealWriter)
+        with mock.patch.object(writer, "_call") as call:
+            writer.write_plan_change_status("1", extend.ADVANCED, "applied", "")
+            self.assertEqual(call.call_args.kwargs["json_body"], {"properties": {
+                "famly_advanced_fee_extension_status": "applied", "famly_plan_change_note": ""}})
+            with self.assertRaises(ValueError):
+                writer.write_plan_change_status("1", "leave_date", "applied")
+            self.assertEqual(call.call_count, 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
