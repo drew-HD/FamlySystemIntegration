@@ -57,7 +57,9 @@ def handle(args: argparse.Namespace):
         return {"mode": "list", "action": action, "children": len(ids), "note": "add --confirm to do it"}
     configure_logging()
     log = logging.getLogger(__name__)
-    rows = 0
+    rows = lines = 0
+    if not args.allow_again:          # before the removal: a re-run could no longer tell which deals were theirs
+        lines = scrub_reports(set(ids), {d for c in found.values() if c for d, _ in c.deals})
     for i in ids:
         if args.allow_again:
             store.allow_child(i)
@@ -66,5 +68,5 @@ def handle(args: argparse.Namespace):
         log.info("registry-remove: %s child=%s reason=%s", action, i, args.reason)
     result = {"mode": "confirm", "action": action, "children": len(ids), "rowsDeleted": rows}
     if not args.allow_again:
-        result["reportLinesDeleted"] = scrub_reports(set(ids), {d for c in found.values() if c for d, _ in c.deals})
+        result["reportLinesDeleted"] = lines
     return result

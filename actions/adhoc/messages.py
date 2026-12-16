@@ -195,6 +195,9 @@ def gate_text(plan: dict, digest: str, mode: str, changed: bool = False, child_n
             lines.append(f"Sibling of {who}: saved as siblings in the children registry after the child is created")
         lines += _new_child_lines(plan)
     lines.append("Ad hoc only child" if plan["adHocOnly"] else "Standard child booking ad hoc")
+    if "child_not_kept_in_registry" in plan["flags"]:
+        lines.append("This child is not kept in the children registry, so we cannot tell if they have an operations "
+                     "deal: no Ad Hoc Only tag will be added and the end date is kept.")
     lines += operations_lines(plan, child_name, booked=False)
     for number, b in enumerate(plan["bookings"], 1):
         lines.append(f"{number}. {long_date(b['date'])} {b['session']} {_money(b['price'])}")
