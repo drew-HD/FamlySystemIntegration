@@ -5,7 +5,7 @@ import copy
 import os
 import tempfile
 import unittest
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -73,6 +73,15 @@ class FakeFamly:
         self.nodes = [copy.deepcopy(p.raw) for p in plans]
         self.child_end, self.fail, self.join = child_end, set(fail), join
         self.calls, self.serial = [], 0
+        self.price_changes = []          # [(first day, estimate)]: the plan's later pricing periods
+
+    def states(self, body):
+        """Famly's pricing periods of a plan (`to` inclusive)."""
+        starts = [(body["from"], 640.1)] + [c for c in self.price_changes
+                                            if c[0] > body["from"] and (not body["to"] or c[0] < body["to"])]
+        ends = [a for a, _ in starts[1:]] + [body["to"]]
+        return [{"from": a, "to": str(date.fromisoformat(b) - timedelta(days=1)) if b else None, "monthlyEstimate": m}
+                for (a, m), b in zip(starts, ends)]
 
     def get(self, path, params=None):
         return {"child": {"localStartDate": "2026-09-01", "localEndDate": self.child_end}}
@@ -120,7 +129,7 @@ class FakeFamly:
         later = sorted(n["from"] for n in self.nodes if n["from"] > body["from"])
         if later and (not body["to"] or body["to"] > later[0]):
             body["to"] = later[0]
-        node = {**body, "monthlyEstimate": 640.0, "behaviors": DEL}
+        node = {**body, "monthlyEstimate": 640.0, "behaviors": DEL, "planStates": self.states(body)}
         if not preview:
             node["id"] = self._new_id()
             self.nodes.append(node)
@@ -402,34 +411,108 @@ class HoldTests(Base):
         self.assertEqual(caught.exception.code, "invoices_unreadable")
 
 
+def advanced_pair(end=None, rate=0.1, **kw):
+    """10% advanced fee to 31 Dec 2026, then without it."""
+    first = plan("plan-adv-001", "2026-09-01", "2027-01-01", adv=True, **kw)
+    first.raw["planParts"][0]["discounts"][-1]["amount"] = rate
+    return [parse_plan(first.raw), plan("plan-next-01", "2027-01-01", end, **kw)]
+
+
 class AdvancedTests(Base):
-    REQ = staticmethod(lambda new="2027-08-31": request(new, kind=extend.ADVANCED))
+    REQ = staticmethod(lambda new="2027-06-30", current="2026-12-31": request(new, current, kind=extend.ADVANCED))
 
-    def test_only_the_discount_moves(self):
-        plans = [plan("plan-adv-001", "2026-09-01", "2027-01-01", funded=True, adv=True, discounts=[SIBLING]),
-                 plan("plan-next-01", "2027-01-01", None, funded=True, discounts=[SIBLING])]
-        famly = FakeFamly(plans)
-        _, out = self.apply(famly, self.REQ())
-        self.assertApplied(out)
-        self.assertEqual(famly.layout(), [("2026-09-01", "2027-09-01", True, True),
-                                          ("2027-09-01", None, True, False)])
+    def rates(self, famly):
+        """[(from, to, advanced fee rate or None)] earliest first."""
+        return [(n["from"], n["to"], next((d["amount"] for d in n["planParts"][0]["discounts"]
+                                           if d["title"] == ADV["title"]), None))
+                for n in sorted(famly.nodes, key=lambda n: n["from"])]
 
-    def test_invoiced_copy_keeps_the_discount(self):
+    def test_a_new_plan_at_the_new_rate_and_the_old_plan_keeps_its_own(self):
+        for new, months, rate in (("2027-03-31", 3, 0.025), ("2027-06-30", 6, 0.05), ("2027-09-30", 9, 0.075),
+                                  ("2027-12-31", 12, 0.1)):
+            with self.subTest(months):
+                famly = FakeFamly(advanced_pair(funded=True, discounts=[SIBLING]))
+                p, out = self.apply(famly, self.REQ(new))
+                self.assertApplied(out)
+                stop = str(date.fromisoformat(new) + timedelta(days=1))
+                self.assertEqual(self.rates(famly), [("2026-09-01", "2027-01-01", 0.1), ("2027-01-01", stop, rate),
+                                                     (stop, None, None)])
+                self.assertEqual([c[0] for c in famly.writes()], ["PUT", "POST"])
+                made = next(n for n in famly.nodes if n["from"] == "2027-01-01")
+                self.assertIn(SIBLING["amount"], [d["amount"] for d in made["planParts"][0]["discounts"]])
+                self.assertTrue(extend.funding_of(made))
+                self.assertEqual((p.decision["months"], len(p.months)), (months, months))
+                self.assertEqual(extend.months_total(p.months), round(640.1 * months, 2))
+
+    def test_invoiced_months_do_not_count_towards_the_rate(self):
         self.invoices = [fees("2027-01-01", "2027-01-31")]
-        famly = FakeFamly([plan("plan-adv-001", "2026-09-01", "2027-01-01", adv=True),
-                           plan("plan-next-01", "2027-01-01", None)])
-        _, out = self.apply(famly, self.REQ())
+        famly = FakeFamly(advanced_pair())
+        p, out = self.apply(famly, self.REQ("2027-07-31"))
         self.assertApplied(out)
-        self.assertEqual([s[3] for s in famly.layout()], [True, False, True, False])
+        self.assertEqual(self.rates(famly), [("2026-09-01", "2027-01-01", 0.1), ("2027-01-01", "2027-02-01", None),
+                                             ("2027-02-01", "2027-08-01", 0.05), ("2027-08-01", None, None)])
+        self.assertEqual([m for m, _ in p.months], [f"2027-{n:02d}" for n in range(2, 8)])
+        self.assertHeld("advance_months_no_rate", advanced_pair(), self.REQ())      # 6 asked for, 5 left to pay
+
+    def test_to_the_actual_end_the_new_plan_replaces_the_later_ones(self):
+        famly = FakeFamly(advanced_pair("2027-04-01") + [plan("plan-last-01", "2027-04-01", "2027-07-01")], "2027-06-30")
+        p, out = self.apply(famly, self.REQ("2027-06-30"))
+        self.assertApplied(out)
+        self.assertEqual(self.rates(famly), [("2026-09-01", "2027-01-01", 0.1), ("2027-01-01", "2027-07-01", 0.05)])
+        self.assertEqual([c[0] for c in famly.writes()], ["DELETE", "DELETE", "POST"])
+        # Famly can only preview up to the plan still there: no total is given rather than a wrong one.
+        self.assertIsNone(extend.months_total(p.months))
+        self.assertEqual(extend.months_total(extend.saved_advance(p.update_id, famly.reader).months), 3840.6)
+
+    def test_invoiced_and_to_the_actual_end(self):
+        self.invoices = [fees("2027-01-01", "2027-01-31")]
+        famly = FakeFamly(advanced_pair("2027-05-01"), "2027-04-30")
+        _, out = self.apply(famly, self.REQ("2027-04-30"))
+        self.assertApplied(out)
+        self.assertEqual(self.rates(famly), [("2026-09-01", "2027-01-01", 0.1), ("2027-01-01", "2027-02-01", None),
+                                             ("2027-02-01", "2027-05-01", 0.025)])
+
+    def test_holds(self):
+        self.assertHeld("advance_months_no_rate", advanced_pair(), self.REQ("2027-08-31"))
+        self.assertHeld("advance_not_whole_months", advanced_pair(), self.REQ("2027-06-29"))
+        self.assertHeld("advance_not_whole_months", advanced_pair("2027-05-20"), self.REQ(), child_end="2027-05-19")
+        self.assertHeld("advance_shorter", advanced_pair(), self.REQ("2026-12-30"))
+        self.assertHeld("not_the_advanced_end", funding_pair(), self.REQ())
+        for rate in (0, 5, "0.1", None, True):
+            self.assertHeld("advance_discount_unclear", advanced_pair(rate=rate), self.REQ())
+        fixed = advanced_pair()
+        fixed[0].raw["planParts"][0]["discounts"][-1]["isPercent"] = False
+        self.assertHeld("advance_discount_unclear", fixed, self.REQ())
+        mid = [plan("plan-adv-001", "2026-09-01", "2027-01-11", adv=True), plan("plan-next-01", "2027-01-11", None)]
+        self.assertHeld("advance_not_whole_months", mid, self.REQ("2027-07-10", "2027-01-10"))
 
     def test_reaching_the_end_never_extends_the_funding_too(self):
-        plans = [plan("plan-adv-001", "2026-09-01", "2027-01-01", funded=True, adv=True),
-                 plan("plan-next-01", "2027-01-01", "2027-05-01", funded=True),
-                 plan("plan-last-01", "2027-05-01", "2027-09-01", session="f-day")]
-        self.assertHeld("plans_differ", plans, self.REQ(), child_end="2027-08-31")
+        plans = advanced_pair("2027-05-01", funded=True) + [plan("plan-last-01", "2027-05-01", "2027-07-01",
+                                                                  session="f-day")]
+        self.assertHeld("plans_differ", plans, self.REQ(), child_end="2027-06-30")
 
-    def test_wrong_boundary(self):
-        self.assertHeld("not_the_advanced_end", funding_pair(), self.REQ())
+    def test_a_failure_after_the_first_write_stops_with_its_own_code(self):
+        for pair, writes in ((advanced_pair(), ["PUT", "POST"]), (advanced_pair("2027-07-01"), ["DELETE", "POST"])):
+            famly = FakeFamly(pair, fail=["POST"])
+            _, out = self.apply(famly, self.REQ())
+            self.assertEqual((out.status, out.detail), (update_store.NEEDS_ATTENTION, "end_advance_failed"))
+            self.assertEqual([c[0] for c in famly.writes()], writes)
+        famly = FakeFamly(advanced_pair(), fail=["PUT"])
+        self.assertEqual(self.apply(famly, self.REQ())[1].detail, "end_move_failed")
+        self.assertEqual(len(famly.writes()), 1)
+
+    def test_months_follow_a_price_change_and_are_never_guessed(self):
+        famly = FakeFamly(advanced_pair())
+        famly.price_changes = [("2027-03-01", 500.0)]
+        p = self.propose(famly, self.REQ())
+        self.assertEqual([a for _, a in p.months], [640.1, 640.1, 500.0, 500.0, 500.0, 500.0])
+        self.assertEqual(extend.months_total(p.months), 3280.2)
+        famly.price_changes = [("2027-03-15", 500.0)]         # inside a month: no single estimate for March
+        p = self.propose(famly, self.REQ())
+        self.assertEqual(p.months[2], ["2027-03", None])
+        self.assertIsNone(extend.months_total(p.months))
+        self.assertIn("No total", "\n".join(messages.month_lines(p.months)))
+        self.assertIsNone(extend.months_total([]))
 
 
 class CommitGuardTests(Base):
@@ -526,9 +609,8 @@ class CommitGuardTests(Base):
 
     def test_a_copy_saved_without_its_discount_is_not_applied(self):
         self.invoices = [fees("2027-01-01", "2027-01-31")]
-        famly = FakeFamly([plan("plan-adv-001", "2026-09-01", "2027-01-01", adv=True),
-                           plan("plan-next-01", "2027-01-01", None)])
-        p = self.propose(famly, request(kind=extend.ADVANCED))
+        famly = FakeFamly(advanced_pair())
+        p = self.propose(famly, request("2027-07-31", kind=extend.ADVANCED))
         plan_update.approve(p.update_id, "U1")
         post = famly.post
 
@@ -611,7 +693,7 @@ class WorkerTests(Base):
 
     ADVANCED_DEAL = {"funding_reconfirmation_received": "No", "advanced_fee_extension_requested": "Yes",
                      "advanced_fee_extension_approval": "Approved", "advanced_fee_discount_end_date": "2026-12-31",
-                     "advanced_fee_extension_new_end_date": "2027-08-31"}
+                     "advanced_fee_extension_new_end_date": "2027-06-30"}
 
     def run_pass(self, famly, hub, settings=DRY):
         self.notifier = FakeNotifier()
@@ -667,15 +749,57 @@ class WorkerTests(Base):
         self.run_pass(famly, hub, LIVE)
         return text, store.get(job_id)
 
-    def test_advanced_fee_dates_and_the_invoice_reminder(self):
-        famly = FakeFamly([plan("plan-adv-001", "2026-09-01", "2027-01-01", adv=True),
-                           plan("plan-next-01", "2027-01-01", None)])
-        hub = FakeHub(self.deal(**self.ADVANCED_DEAL))
-        text, job = self.approve_and_commit(famly, hub, extend.ADVANCED)
-        self.assertEqual((job.status, hub.applied), (store.DONE, [(DEAL, extend.ADVANCED, "2027-08-31", "None")]))
-        self.assertIn("- Advanced Fee Discount End Date: 31/08/2027", text)
-        for message in (text, self.notifier.notices[0]):
-            self.assertIn("invoice by hand", message)
+    def advanced_run(self, between=None, tag="U0TEST1", prices=()):
+        famly = FakeFamly(advanced_pair())
+        famly.price_changes = list(prices)
+        hub = FakeHub(self.deal(**self.ADVANCED_DEAL, child_first_name="Ann", child_last_name="Test"))
+        with mock.patch.dict(os.environ, {"ADVANCED_FEE_INVOICE_SLACK": tag}):
+            text, job = self.approve_and_commit(famly, hub, extend.ADVANCED, between and (lambda: between(famly)))
+        return text, job, hub
+
+    def test_advanced_fee_approval_and_the_invoice_request(self):
+        text, job, hub = self.advanced_run()
+        self.assertEqual((job.status, hub.applied), (store.DONE, [(DEAL, extend.ADVANCED, "2027-06-30", "None")]))
+        for part in ("- Advanced Fee Discount End Date: 30/06/2027", "discount 10% now, 5% for these months",
+                     "With the Advanced Fee Discount (10%)", "With the Advanced Fee Discount (5%)", "*Total: £3,840.60*"):
+            self.assertIn(part, text)
+        self.assertNotIn("<@", text)
+        self.assertEqual(len(self.notifier.notices), 2)
+        asked = self.notifier.notices[-1]
+        self.assertTrue(asked.startswith("<@U0TEST1> "))
+        for part in ("Ann Test", f"HubSpot deal ID: {DEAL}", "Covers: January 2027 to June 2027 (6 months)",
+                     "Advanced Fee Discount: 5%", "- January 2027: £640.10", "- June 2027: £640.10",
+                     "*Total: £3,840.60*", "do not take it off again"):
+            self.assertIn(part, asked)
+        self.assertNotIn("⚠️", asked)
+
+    def test_no_or_bad_tag_still_posts(self):
+        for tag in ("", "!channel", "Joceale"):
+            self.advanced_run(tag=tag)
+            self.assertTrue(self.notifier.notices[-1].startswith("🧾"))
+
+    def test_the_request_uses_the_saved_figures_and_says_when_they_differ(self):
+        self.advanced_run(between=lambda famly: famly.price_changes.append(("2027-02-01", 600.0)))
+        asked = self.notifier.notices[-1]
+        self.assertIn("*Total: £3,640.10*", asked)
+        self.assertIn("The approval showed a total of £3,840.60", asked)
+
+    def test_unreadable_figures_never_block_the_famly_side(self):
+        with mock.patch.object(extend, "saved_advance", side_effect=RuntimeError("x")):
+            _, job, hub = self.advanced_run()
+        self.assertEqual((job.status, len(hub.applied)), (store.DONE, 1))
+        self.assertIn("could not be read", self.notifier.notices[-1])
+        with mock.patch.object(extend, "month_estimates", side_effect=[[["2027-01", 1.0]], RuntimeError("x")]):
+            self.advanced_run()
+        self.assertIn("These are the approved figures", self.notifier.notices[-1])
+
+    def test_no_invoice_request_for_funding_or_a_failed_write(self):
+        self.approve_and_commit(FakeFamly(funding_pair()), FakeHub(self.deal()))
+        self.assertFalse([n for n in self.notifier.notices if "invoice to create" in n])
+        self.approve_and_commit(FakeFamly(advanced_pair(), fail=["POST"]), FakeHub(self.deal(**self.ADVANCED_DEAL)),
+                                extend.ADVANCED)
+        self.assertEqual(len(self.notifier.notices), 1)
+        self.assertIn("OLD discount", self.notifier.notices[0])
 
     def test_a_request_changed_after_the_preview_is_never_copied_or_cleared(self):
         for change in ({"funding_reconfirmation_new_end_date": "2027-06-30"}, {"grace_period_end_date": "2027-01-31"},

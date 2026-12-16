@@ -6,6 +6,8 @@ from datetime import date, timedelta
 from actions.adhoc.messages import deal_link
 from integrations.slack import fmt_date
 
+from . import extend
+
 KIND_TITLE = {"change_of_hours": "Change of hours", "funding_reconfirmation": "Funding reconfirmation",
               "advanced_fee_extension": "Advanced fee extension", "leave_date": "Leave date"}
 DAY_SHORT = {"MONDAY": "Mon", "TUESDAY": "Tue", "WEDNESDAY": "Wed", "THURSDAY": "Thu", "FRIDAY": "Fri"}
@@ -82,6 +84,13 @@ HOLD_TEXT = {
                             "hand.",
     "shorter_end_refused": "The new, earlier end date is today, or on or before the plan's own start, or after the "
                            "child's end.",
+    "advance_shorter": "The new end date is earlier than the current one. Fewer months earn another discount, so change it "
+                       "by hand and decide on a refund.",
+    "advance_not_whole_months": "The new advanced fee period does not start on the 1st and end on the last day of a "
+                                "month (or the child's actual end cuts it short).",
+    "advance_months_no_rate": "The months paid for in advance are not 3, 6, 9 or 12 (counted from the first month not "
+                              "already invoiced), so there is no set discount.",
+    "advance_discount_unclear": "The current plan's Advanced Fee Discount is not one clear percentage.",
     "preview_empty": "Famly's preview returned no plan.",
     "preview_dates_differ": "Famly's preview moved the plan dates.",
     "no_change": "Famly already has this leave date, the plan already ends there and no later plan exists.",
@@ -125,6 +134,10 @@ COMMIT_TEXT = {
     "end_create_failed": "The new plan could not be created (any later plans were already deleted, backups in "
                          "var/plan-backups). Check the plans.",
     "end_create_not_set": "The new plan was sent but does not read back as expected. Check the plans.",
+    "end_advance_failed": "The plan after it was moved or deleted (backups in var/plan-backups), but the new advanced fee "
+                          "plan could not be created. The old plan may now run on at the OLD discount, or the days may "
+                          "not be covered. Fix it in Famly now.",
+    "end_advance_not_set": "The new advanced fee plan was sent but does not read back as expected. Check the plans.",
     "end_second_create_failed": "The funding or discount was extended, but the plan after the new end date could not "
                                 "be created, so it now runs TOO LONG. Fix it in Famly.",
     "end_second_create_not_set": "The funding or discount was extended, but the plan after the new end date does not "
@@ -228,7 +241,44 @@ _WITH = {"funding_reconfirmation": ("Funded", "Not funded"),
          "advanced_fee_extension": ("With the Advanced Fee Discount", "Without the Advanced Fee Discount")}
 
 
-INVOICE_REMINDER = "Make the new advanced fee invoice by hand: the server does not do it yet."
+def percent(rate) -> str:
+    return f"{float(rate) * 100:g}%"
+
+
+def _month(text: str) -> str:
+    return date.fromisoformat(f"{text}-01").strftime("%B %Y")
+
+
+def _covers(start: date, to: date) -> str:
+    """'January 2027 to June 2027' (`to` exclusive)."""
+    return f"{start.strftime('%B %Y')} to {(to - timedelta(days=1)).strftime('%B %Y')}"
+
+
+def month_lines(months: list) -> list[str]:
+    """One line per month, then the total; no total when a month has no estimate."""
+    total = extend.months_total(months)
+    lines = [f"- {_month(month)}: {money(amount) if amount is not None else 'no single estimate in Famly'}"
+             for month, amount in months]
+    return lines + [f"*Total: {money(total)}*" if total is not None else
+                    "⚠️ No total: Famly gives no single estimate for at least one month. Work it out from the plan."]
+
+
+def advance_invoice_text(name: str, deal_id: str, advance, tag: str = "") -> str:
+    """Asks for the advanced fee invoice, once the new plan is in Famly. `advance`: extend.Advance or None."""
+    lines = [f"{tag} 🧾 *Advanced fee invoice to create* for {_name(name, deal_id)}".strip(), f"HubSpot deal ID: {deal_id}"]
+    if advance is None:
+        return "\n".join(lines + ["⚠️ The figures could not be read. Take the months and amounts from the new plan in "
+                                  "Famly."])
+    lines += [f"Covers: {_covers(advance.start, advance.to)} ({len(advance.months)} months)",
+              f"Advanced Fee Discount: {percent(advance.rate)}", "Plan estimate for each month:"]
+    lines += month_lines(advance.months)
+    lines.append("The discount is already taken off these amounts: do not take it off again.")
+    if not advance.read:
+        lines.append("⚠️ These are the approved figures: the saved plan could not be read back. Check them in Famly.")
+    elif advance.months != advance.approved and extend.months_total(advance.approved) is not None:
+        lines.append(f"⚠️ The approval showed a total of {money(extend.months_total(advance.approved))}. Check the plan in "
+                     "Famly before invoicing.")
+    return "\n".join(lines)
 
 
 def deal_dates(kind: str, request) -> list[str]:
@@ -267,7 +317,9 @@ def extend_gate_text(name: str, deal_id: str, request, proposal) -> str:
              f"End date: {fmt_date(request.current_end.isoformat())} now, {fmt_date(request.new_end.isoformat())} "
              "after the change", ""]
     for item in proposal.periods:
-        label = _WITH[request.kind][0 if item["what"] == "ending" else 1]
+        label = _WITH[request.kind][1 if item["what"] == "next" else 0]
+        if "rate" in d and item["what"] != "next":
+            label += f" ({percent(d['rate'] if item['what'] == 'new' else d['oldRate'])})"
         lines.append(f"- {_period(item['from'], item['to'])}: {label}, {money(item['estimate'])} a month "
                      f"({item['change']})")
     if d["copyFrom"]:
@@ -278,15 +330,18 @@ def extend_gate_text(name: str, deal_id: str, request, proposal) -> str:
     lines.append("")
     lines += [f"Note: {n}" for n in proposal.notes] + [f"Warning: {w}" for w in proposal.warnings]
     if request.kind == "advanced_fee_extension":
-        lines.append(f"Note: {INVOICE_REMINDER}")
+        lines += [f"Paid in advance: {_covers(date.fromisoformat(d['advanceFrom']), date.fromisoformat(d['advanceTo']))} "
+                  f"({d['months']} months), discount {percent(d['oldRate'])} now, {percent(d['rate'])} for these months"]
+        lines += month_lines(proposal.months)
+        lines += ["The request to create the invoice is posted once the plans are in Famly. The deal's discount and start "
+                  "date are NOT changed.", ""]
     lines += ["On the deal, once it is in Famly (the request fields are cleared):"] + deal_dates(request.kind, request)
     lines += ["", "Approve to write this to Famly."]
     return "\n".join(lines)
 
 
 def applied_text(name: str, deal_id: str, kind: str = "change_of_hours") -> str:
-    text = f"✅ *{KIND_TITLE.get(kind, kind)}* for {_name(name, deal_id)} was written to Famly and read back."
-    return f"{text}\n{INVOICE_REMINDER}" if kind == "advanced_fee_extension" else text
+    return f"✅ *{KIND_TITLE.get(kind, kind)}* for {_name(name, deal_id)} was written to Famly and read back."
 
 
 def commit_hold_text(name: str, deal_id: str, code: str, kind: str = "change_of_hours") -> str:
