@@ -1,8 +1,9 @@
 """adhoc-leave-dates: nightly, keep ad hoc children's leave dates and "Ad Hoc Only" tag right (rules.py).
 
 Reads: every purchase (rejected ones dropped) and the children lists per nursery; then per child with an approved ad
-hoc session their plans, active dates, tags and registry deals. Any failed list read stops the run before a write; a
-failed child read skips that child (error).
+hoc session their plans, active dates, tags and registry deals. A failed, partial or odd list read stops the run before
+a write; a failed child read skips that child (an issue). Just before a child's writes everything about them is read
+again (purchases too) and nothing is sent unless it leads to the same decision: the other workers do not share our lock.
 Writes, only with confirm AND ADHOC_LEAVE_DATES=live, each sent ONCE and settled by a read, never retried:
   dates  EditChildActiveDates: the start exactly as read; endInfo with the reason and note already there (else "Other",
          "Ad hoc only."), or no endInfo to remove the leave date.
@@ -31,6 +32,7 @@ from . import rules
 logger = logging.getLogger(__name__)
 HERE = Path(__file__).parent
 LIST_QUERY, ACTIVE_DATES_QUERY = HERE / "children_list.graphql", HERE / "read_active_dates.graphql"
+PURCHASES_QUERY = HERE / "purchases.graphql"
 VAR = HERE.parents[1] / "var"
 LOCK_PATH, STATE_PATH = VAR / "adhoc_dates.lock", VAR / "adhoc_dates_issues.json"
 STATUSES = ["CURRENT", "WITH_AN_END_DATE", "UPCOMING", "WITHDRAWN"]
@@ -40,15 +42,19 @@ NOTE = "Ad hoc only."
 CHILD_URL = "https://app.famly.co/#/account/childProfile/{}/activity"
 
 TAGGED, END_SET, END_CLEARED = "tag_added", "leave_date_set", "leave_date_cleared"
-TAG_FAILED, DATES_FAILED, CHILD_CHANGED, READ_FAILED = ("tag_failed", "leave_date_failed", "dates_changed_since_read",
+TAG_FAILED, DATES_FAILED, CHILD_CHANGED, READ_FAILED = ("tag_failed", "leave_date_failed", "changed_since_read",
                                                         "read_failed")
+NOT_LISTED, TWO_NURSERIES = "not_in_a_nursery_list", "in_two_nursery_lists"
 TEXT = {
     TAG_FAILED: "the Ad Hoc Only tag could not be added",
     DATES_FAILED: "the leave date could not be confirmed in Famly",
-    CHILD_CHANGED: "the dates changed while this ran, so nothing was sent",
+    CHILD_CHANGED: "the child changed while this ran, so nothing more was sent; tried again the next night",
+    NOT_LISTED: "has ad hoc sessions but is in no nursery's child list",
+    TWO_NURSERIES: "is in two nurseries' child lists",
     READ_FAILED: "the child's details could not be read",
     rules.PLAN_AND_LATER_SESSION: "has a plan, and an ad hoc session after their leave date",
     rules.AWAITING_PLAN: "has a nursery deal but no plan in Famly yet, so not treated as ad hoc only",
+    rules.NOT_IN_REGISTRY: "is not in the children registry yet, so may have a nursery deal",
     rules.NO_START: "has no start date in Famly",
     rules.BEFORE_START: "has an ad hoc session before their start date",
 }
@@ -65,17 +71,45 @@ def _date(value) -> date | None:
 class Famly:
     """The reads and the dates write. `gql` is the INTERNAL GraphQL client, `rest` the REST client."""
 
-    def __init__(self, gql, rest, operations_deals):
+    def __init__(self, gql, rest, operations_deal):
         self.gql, self.rest = gql, rest
-        self.operations_deals = operations_deals
+        self.operations_deal = operations_deal
         self.writer = writes.FamlyWriter(gql, rest)
         self._tag_ids: dict = {}
 
-    def purchases(self) -> list:
-        return [p for p in reads.fetch(self.gql, max_pages=MAX_PAGES) if not p.rejected_at]
+    def sessions(self, child_id: str | None = None) -> tuple[dict, dict]:
+        """({child id: approved session days}, {child id: pending ones}) for every nursery, or for one child.
+        Strict: raises on anything missing or odd, and reads on until Famly gives no cursor."""
+        scopes = [{"childIds": [child_id]}] if child_id else [{"institutionSetIds": [i]} for _, i in reads.sites()]
+        if not scopes:
+            raise reads.IncompleteRead("no nursery in the catalogue")
+        approved, pending, seen = {}, {}, set()
+        for scope in scopes:
+            cursor = None
+            for _ in range(MAX_PAGES):
+                body = self.gql.execute(query_path=PURCHASES_QUERY, operation_name="AdhocDatesPurchases", variables={
+                    **scope, "count": reads.PAGE_SIZE, "ordering": "ByCreation", "after": cursor})
+                page = body["data"]["finance"]["purchases"]["filter"]
+                if not isinstance(page["purchases"], list):
+                    raise reads.IncompleteRead("a page without purchases")
+                for p in page["purchases"]:
+                    if p["id"] in seen or p["rejectedAt"]:
+                        continue
+                    seen.add(p["id"])
+                    days = [date.fromisoformat(b["purchaseDate"][:10]) for b in p["sessionBookings"]]
+                    if days:
+                        (approved if p["approvedAt"] else pending).setdefault(p["child"]["id"], []).extend(days)
+                last, cursor = cursor, page["cursor"]
+                if not cursor or not page["purchases"]:
+                    break
+                if cursor == last:
+                    raise reads.IncompleteRead("the cursor did not move")
+            else:
+                raise reads.IncompleteRead("too many pages of purchases")
+        return approved, pending
 
     def children(self) -> dict:
-        """{child id: (site id, site label, name)} for every nursery, test children left out."""
+        """{child id: (site id, site label, name, test child)} for every nursery. Site id None = in two nurseries."""
         out = {}
         for label, site_id in reads.sites():
             cursor = None
@@ -84,8 +118,9 @@ class Famly:
                     "siteId": site_id, "filter": {"enrollmentStatuses": STATUSES}, "limit": 100, "cursor": cursor})
                 page = body["data"]["childrenList"]
                 for c in page["children"]:
-                    if not c.get("isTestChild"):
-                        out[c["id"]] = (site_id, label, (c.get("name") or {}).get("fullName") or "")
+                    twice = c["id"] in out and out[c["id"]][0] != site_id
+                    out[c["id"]] = (None if twice else site_id, label, (c.get("name") or {}).get("fullName") or "",
+                                    c["isTestChild"])
                 cursor = page.get("next")
                 if not cursor:
                     break
@@ -119,6 +154,14 @@ class Famly:
             raise ValueError("tags not readable")
         return tag_id in {t.get("tagId") for t in summary["tags"] if isinstance(t, dict)}
 
+    def facts(self, child_id: str, site_id: str, approved: list, pending: list) -> tuple[rules.Facts, dict]:
+        """Everything the rules need about one child, and the active dates as read. Raises if anything is unreadable."""
+        seen = self.active_dates(child_id)
+        return rules.Facts(
+            start=_date(seen["startDate"]), end=_date((seen["endInfo"] or {}).get("endDate")),
+            plans=self.plans(child_id), approved=approved, pending=pending, tagged=self.tagged(child_id, site_id),
+            operations_deal=self.operations_deal(child_id)), seen
+
     def write_end(self, child_id: str, seen: dict, end: date | None) -> str:
         """Set (or, with None, remove) the leave date if the child's dates are still exactly as `seen`."""
         try:
@@ -150,26 +193,24 @@ class Famly:
 
 def build(famly: Famly, today: date) -> list[dict]:
     """One row per child with something to change or look at. Raises if a list read fails."""
-    approved, pending = {}, {}
-    for p in famly.purchases():
-        if p.child_id:
-            (approved if p.approved_at else pending).setdefault(p.child_id, []).extend(map(_date, p.session_days))
+    approved, pending = famly.sessions()
     children = famly.children()
     rows = []
-    for child_id in sorted(c for c, days in approved.items() if days):
-        if child_id not in children:
-            continue                                  # a test child, or no longer in any nursery's list
-        site_id, label, name = children[child_id]
-        row = {"childId": child_id, "siteId": site_id, "site": label, "name": name, "seen": None, "results": []}
+    for child_id in sorted(approved):
+        site_id, label, name, test = children.get(child_id) or (None, "?", "", False)
+        if test:
+            continue
+        row = {"childId": child_id, "siteId": site_id, "site": label, "name": name, "seen": None, "leave": None,
+               "results": []}
+        if site_id is None:
+            rows.append({**row, "decision": rules.Decision(
+                issues=[TWO_NURSERIES if child_id in children else NOT_LISTED])})
+            continue
         try:
-            seen = famly.active_dates(child_id)
-            facts = rules.Facts(
-                start=_date(seen.get("startDate")), end=_date((seen.get("endInfo") or {}).get("endDate")),
-                plans=famly.plans(child_id), approved=approved[child_id], pending=pending.get(child_id, []),
-                tagged=famly.tagged(child_id, site_id), operations_deal=bool(famly.operations_deals(child_id)))
+            facts, seen = famly.facts(child_id, site_id, approved[child_id], pending.get(child_id, []))
         except Exception as exc:  # noqa: BLE001 - error text can carry a body
             logger.warning("ADHOC DATES child=%s read failed: %s", child_id, type(exc).__name__)
-            rows.append({**row, "decision": rules.Decision(issues=[READ_FAILED]), "leave": None})
+            rows.append({**row, "decision": rules.Decision(issues=[READ_FAILED])})
             continue
         decision = rules.decide(facts, today)
         if decision.changes or decision.issues:
@@ -177,9 +218,26 @@ def build(famly: Famly, today: date) -> list[dict]:
     return sorted(rows, key=lambda r: (r["site"], r["name"]))
 
 
-def apply(famly: Famly, rows: list[dict]) -> None:
+def _unchanged(famly: Famly, row: dict, today: date) -> str | None:
+    """None when a fresh read of the child gives the same dates and decision, else the code to record."""
+    child_id = row["childId"]
+    try:
+        approved, pending = famly.sessions(child_id)
+        facts, seen = famly.facts(child_id, row["siteId"], approved.get(child_id, []), pending.get(child_id, []))
+        return None if seen == row["seen"] and rules.decide(facts, today) == row["decision"] else CHILD_CHANGED
+    except Exception as exc:  # noqa: BLE001 - error text can carry a body
+        logger.warning("ADHOC DATES child=%s second read failed: %s", child_id, type(exc).__name__)
+        return READ_FAILED
+
+
+def apply(famly: Famly, rows: list[dict], today: date) -> None:
     for row in rows:
         decision, child_id = row["decision"], row["childId"]
+        stop = _unchanged(famly, row, today)
+        if stop:
+            row["results"].append(stop)
+            logger.info("ADHOC DATES child=%s %s", child_id, stop)
+            continue
         if decision.tag:
             code = famly.writer.tag(child_id, row["siteId"])
             row["results"].append(TAGGED if code in (writes.TAG_ADDED, writes.TAG_PRESENT) else TAG_FAILED)
@@ -239,8 +297,16 @@ def _known() -> set:
 
 def run(famly: Famly, *, confirm: bool = False, today: date | None = None, post=None,
         max_changes: int = MAX_CHANGES) -> dict:
+    if confirm and not live():
+        raise RuntimeError("ADHOC_LEAVE_DATES is not live")
     today = today or datetime.now(ZoneInfo("Europe/London")).date()
-    rows = build(famly, today)
+    try:
+        rows = build(famly, today)
+    except Exception as exc:  # noqa: BLE001 - a partial read must never lead to a write
+        logger.error("ADHOC DATES stopped, a Famly list could not be read: %s", type(exc).__name__)
+        if confirm and post:
+            post(":warning: *Ad hoc leave dates*: Famly could not be read in full, so nothing was changed.")
+        return {"live": confirm, "stopped": "read_failed", "changed": 0, "failed": 0, "lines": []}
     changing = [r for r in rows if r["decision"].changes]
     result = {"live": confirm, "toChange": len(changing), "toCheck": sum(bool(r["decision"].issues) for r in rows),
               "changed": 0, "failed": 0, "lines": []}
@@ -254,13 +320,14 @@ def run(famly: Famly, *, confirm: bool = False, today: date | None = None, post=
             post(f":warning: *Ad hoc leave dates*: {len(changing)} children to change is over the limit of "
                  f"{max_changes}, so nothing was changed. Run adhoc-leave-dates by hand and check the list.")
         return {**result, "stopped": "too_many_changes"}
-    apply(famly, changing)
+    apply(famly, changing, today)
     codes = [c for r in rows for c in r["results"]]
     result["changed"] = sum(c in (TAGGED, END_SET, END_CLEARED) for c in codes)
     result["failed"] = len(codes) - result["changed"]
     issues = {f"{r['childId']}:{i}" for r in rows for i in r["decision"].issues}
     text = slack_text(rows, issues - _known())
-    if post and (text is None or post(text)):
+    result["postFailed"] = bool(post and text and not post(text))
+    if not result["postFailed"]:
         STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
         STATE_PATH.write_text(json.dumps(sorted(issues)), encoding="utf-8")
     return result

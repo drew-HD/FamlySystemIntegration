@@ -19,6 +19,7 @@ IDLE_DAYS = 60
 # issues (a person looks; nothing is written for that part)
 PLAN_AND_LATER_SESSION = "session_after_leave_date_with_plan"
 AWAITING_PLAN = "nursery_deal_without_plan"
+NOT_IN_REGISTRY = "not_in_registry"
 NO_START = "no_start_date"
 BEFORE_START = "session_before_start_date"
 
@@ -31,7 +32,7 @@ class Facts:
     approved: list                   # approved ad hoc session days
     pending: list = field(default_factory=list)
     tagged: bool = False
-    operations_deal: bool = False    # the children registry links an operations deal
+    operations_deal: bool | None = False   # the registry links an operations deal; None = child not in the registry
 
 
 @dataclass
@@ -59,8 +60,9 @@ def decide(facts: Facts, today: date) -> Decision:
     sessions = [d for d in facts.approved if plan_end is None or d > plan_end]
     if not sessions:
         return out
-    if plan_end is None and facts.operations_deal:
-        out.issues.append(AWAITING_PLAN)         # a nursery child whose plan is not in Famly yet: never tagged
+    if plan_end is None and facts.operations_deal is not False:
+        # a nursery child whose plan is not in Famly yet, or one we cannot tell: never tagged
+        out.issues.append(AWAITING_PLAN if facts.operations_deal else NOT_IN_REGISTRY)
         return out
     out.tag = not facts.tagged
     last = max(sessions)

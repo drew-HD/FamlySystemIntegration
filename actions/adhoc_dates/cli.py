@@ -20,7 +20,7 @@ def add_args(parser: argparse.ArgumentParser) -> None:
 
 
 def handle(args: argparse.Namespace):
-    from actions.registry import lookup
+    from actions.registry import lookup, store
     from core.client import GraphQLClient
     from core.logging_setup import configure_logging
     from core.rest_client import RestClient
@@ -32,15 +32,20 @@ def handle(args: argparse.Namespace):
         print("ADHOC_LEAVE_DATES is not live; nothing done", file=sys.stderr)
         raise SystemExit(1)
     configure_logging()
-    famly = runner.Famly(GraphQLClient(), RestClient(), lookup.operations_deals)
+
+    def operations_deal(child_id: str) -> bool | None:
+        return bool(lookup.operations_deals(child_id)) if store.by_child_id(child_id) else None
+
+    famly = runner.Famly(GraphQLClient(), RestClient(), operations_deal)
     result = runner.locked(lambda: runner.run(famly, confirm=args.confirm, post=slack.post_notice,
                                               max_changes=args.max_changes))
     if result is None:
         print("adhoc-leave-dates: another run holds the lock; nothing done", file=sys.stderr)
         raise SystemExit(1)
-    for line in result.pop("lines"):
-        print(line, file=sys.stderr)                  # names: terminal only
-    if result.get("stopped") or result["failed"]:
+    lines = result.pop("lines")
+    for line in [] if args.confirm else lines:        # names: the terminal list only, never a cron log
+        print(line, file=sys.stderr)
+    if result.get("stopped") or result["failed"] or result.get("postFailed"):
         print(result, file=sys.stderr)
         raise SystemExit(1)
     return result

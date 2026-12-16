@@ -1,0 +1,17 @@
+# READ-ONLY, INTERNAL API. Ad hoc purchases of nurseries, or of one child: approval state and session days only.
+query AdhocDatesPurchases($institutionSetIds: [InstitutionSetId!], $childIds: [ChildId!], $count: Int, $after: PurchaseCursor, $ordering: PurchaseOrdering) {
+  finance {
+    purchases {
+      filter(institutionSetIds: $institutionSetIds, childIds: $childIds, count: $count, after: $after, ordering: $ordering) {
+        purchases {
+          id
+          approvedAt
+          rejectedAt
+          child { id }
+          sessionBookings { purchaseDate }
+        }
+        cursor
+      }
+    }
+  }
+}

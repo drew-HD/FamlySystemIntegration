@@ -1,3 +1,4 @@
+import logging
 import os
 import tempfile
 import unittest
@@ -69,17 +70,24 @@ class RulesTests(unittest.TestCase):
 
 def purchase(child, *days, approved="x", rejected=None):
     return {"id": f"{child}{days}", "approvedAt": approved, "rejectedAt": rejected, "child": {"id": child},
-            "sessionBookings": [{"purchaseDate": d} for d in days], "productBookings": [{"purchaseDate": "2030-01-01"}]}
+            "sessionBookings": [{"purchaseDate": d} for d in days]}
 
 
 class Gql:
     def __init__(self, purchases, dates, names, write_error=None, ignore_writes=False, test_ids=()):
         self.rows, self.dates, self.names = purchases, dates, names
+        self.pages, self.late = None, []
         self.sent, self.write_error, self.ignore, self.test_ids = [], write_error, ignore_writes, test_ids
 
     def execute(self, query_path, variables, operation_name):
-        if operation_name == "PurchasesOverviewList":
-            return {"data": {"finance": {"purchases": {"filter": {"purchases": self.rows, "cursor": None}}}}}
+        if operation_name == "AdhocDatesPurchases":
+            if "childIds" in variables:
+                rows, cursor = [p for p in self.rows if p["child"]["id"] in variables["childIds"]] + self.late, None
+            else:
+                pages = self.pages or [self.rows]
+                at = variables["after"] or 0
+                rows, cursor = pages[at], at + 1 if at + 1 < len(pages) else None
+            return {"data": {"finance": {"purchases": {"filter": {"purchases": rows, "cursor": cursor}}}}}
         if operation_name == "AdhocDatesChildrenList":
             return {"data": {"childrenList": {"next": None, "children": [
                 {"id": c, "name": {"fullName": n}, "isTestChild": c in self.test_ids} for c, n in self.names.items()]}}}
@@ -117,6 +125,8 @@ class Rest:
 
 class RunnerTests(unittest.TestCase):
     def setUp(self):
+        self.addCleanup(logging.disable, logging.root.manager.disable)
+        logging.disable(logging.NOTSET)               # other test modules switch logging off
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         for target, value in ((("STATE_PATH"), Path(tmp.name) / "state.json"),):
@@ -126,9 +136,12 @@ class RunnerTests(unittest.TestCase):
         patcher = mock.patch.object(reads, "sites", lambda: [("Westminster", "inst")])
         patcher.start()
         self.addCleanup(patcher.stop)
+        patcher = mock.patch.dict(os.environ, {"ADHOC_LEAVE_DATES": "live"})
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.posts = []
 
-    def go(self, gql, rest, confirm=True, deals=lambda c: [], **kw):
+    def go(self, gql, rest, confirm=True, deals=lambda c: False, **kw):
         return runner.run(runner.Famly(gql, rest, deals), confirm=confirm, today=TODAY,
                           post=lambda t: self.posts.append(t) or True, **kw)
 
@@ -169,7 +182,7 @@ class RunnerTests(unittest.TestCase):
 
     def test_dates_changed_since_the_read_are_not_overwritten(self):
         gql, rest = self.two()
-        famly = runner.Famly(gql, rest, lambda c: [])
+        famly = runner.Famly(gql, rest, lambda c: False)
         seen = dict(gql.dates["a"])
         gql.dates["a"] = {"startDate": "2026-11-05", "endInfo": None}
         self.assertEqual((famly.write_end("a", seen, None), gql.sent), (runner.CHILD_CHANGED, []))
@@ -198,15 +211,65 @@ class RunnerTests(unittest.TestCase):
     def test_issues_are_posted_once_and_names_never_logged(self):
         gql, rest = self.two()
         with self.assertLogs("actions.adhoc_dates.runner", "INFO") as logs:
-            self.go(gql, rest, deals=lambda c: ["d"] if c == "a" else [])
+            self.go(gql, rest, deals=lambda c: c == "a")
         self.assertFalse(any("Ann" in line or "Bo" in line for line in logs.output))
         self.assertIn("nursery deal", self.posts[0])
-        self.go(gql, rest, deals=lambda c: ["d"] if c == "a" else [])
+        self.go(gql, rest, deals=lambda c: c == "a")
         self.assertEqual(len(self.posts), 1)
+
+    def test_a_partial_or_odd_purchases_read_stops_before_any_write(self):
+        def odd(**kw):
+            return {**purchase("a", "2026-06-01"), **kw}
+        for bad in ([odd(sessionBookings=[{"purchaseDate": None}])], [odd(sessionBookings=None)], None,
+                    [odd(child=None)], [{"id": "x"}]):
+            gql, rest = self.two()
+            gql.pages = [gql.rows, bad]
+            self.assertEqual(self.go(gql, rest)["stopped"], "read_failed", bad)
+            self.assertEqual((gql.sent, rest.posts), ([], []))
+
+    def test_a_short_page_with_a_cursor_is_followed(self):
+        gql, rest = self.two()
+        gql.pages = [[purchase("a", "2026-06-01")], [purchase("a", "2027-03-02")]]
+        gql.rows = gql.pages[0] + gql.pages[1]
+        gql.dates["a"]["endInfo"] = None
+        self.assertEqual(self.go(gql, rest)["toChange"], 0)
+
+    def test_a_booking_or_plan_made_while_it_runs_stops_both_writes(self):
+        gql, rest = self.two()
+        gql.late = [purchase("b", "2027-01-20")]
+        gql.late[0]["id"] = "late"
+        out = self.go(gql, rest)
+        self.assertEqual((len(gql.sent), rest.posts, out["failed"]), (1, [], 1))      # a is unaffected
+        gql, rest = self.two()
+        build = runner.build
+
+        def then_a_plan(famly, today):
+            rows = build(famly, today)
+            rest.plan_rows["b"].append({"id": "q", "from": "2027-01-01", "to": None})
+            return rows
+        with mock.patch.object(runner, "build", then_a_plan):
+            self.go(gql, rest)
+        self.assertEqual((len(gql.sent), rest.posts), (1, []))
+
+    def test_unknown_and_unlisted_children_are_issues(self):
+        gql, rest = self.two()
+        del gql.names["b"]
+        out = self.go(gql, rest, deals=lambda c: None)
+        self.assertEqual((out["toChange"], out["toCheck"]), (0, 2))
+        self.assertIn("registry", self.posts[0])
+        self.assertIn("no nursery's child list", self.posts[0])
+
+    def test_a_failed_post_is_reported_and_its_issues_kept_for_the_next_night(self):
+        gql, rest = self.two()
+        famly = runner.Famly(gql, rest, lambda c: None if c == "a" else False)
+        self.assertTrue(runner.run(famly, confirm=True, today=TODAY, post=lambda t: False)["postFailed"])
+        self.assertFalse(runner.STATE_PATH.exists())
 
     def test_confirm_needs_the_live_switch(self):
         with mock.patch.dict(os.environ, {"ADHOC_LEAVE_DATES": "dry"}), self.assertRaises(SystemExit):
             cli.handle(SimpleNamespace(confirm=True, max_changes=30))
+        with mock.patch.dict(os.environ, {"ADHOC_LEAVE_DATES": ""}), self.assertRaises(RuntimeError):
+            self.go(*self.two())
 
 
 if __name__ == "__main__":
