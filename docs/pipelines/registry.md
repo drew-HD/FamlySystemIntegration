@@ -11,7 +11,7 @@ Read this before changing this pipeline. Rules moved word for word from CLAUDE.m
 - Dashboard (Drew 2026-12-16): `registry-send [--confirm]`, REGISTRY_SEND_MODE=off|live, REGISTRY_SEND_URL (https), REGISTRY_SEND_SECRET (32+ characters, the same on the dashboard). Ids and codes only: Famly child id, nursery, deal ids and types. The whole list each night; refused when empty or when the last refresh is over 36 hours old; children gone from Famly are left out. Receiver contract: docs/plans/registry-dashboard-receiver.md. Cron, after the 02:30 refresh: `0 4 * * * cd /home/drew/famly && flock -n /tmp/registry_send.lock /home/drew/famly/venv/bin/python main.py registry-send --confirm >> logs/registry_send.log 2>&1`
 
 ## Status
-- Removals, test children and dashboard send (branch registry-dashboard-send, fakes only, NOT run live).
+- Removals, test children and dashboard send: LIVE 2026-12-16 (removals, refresh and first send run by hand; cron 04:00 London, first automatic send 2026-12-17).
 - Children registry (branch children-registry, stage 1): var/children_registry.sqlite3 (CHILDREN_REGISTRY_PATH), `registry-backfill` (read-only, dry run unless --confirm), `registry-lookup`, `registry-stats`. Fakes only, not run live. Design: docs/registry_design.md.
 - Registry nightly refresh (branch registry-refresh, fakes only): `registry-refresh [--dry-run]`, cron 02:30 London (line in docs/registry_design.md); nightly Slack list of every open issue (child name, deal link, how to fix, new ones marked; closed deals left out), branch registry-refresh-issues.
 
