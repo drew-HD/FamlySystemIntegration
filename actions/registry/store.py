@@ -169,6 +169,9 @@ def upsert_child(famly_child_id: str, full_name: str, dob: str, site_code: str |
 
 
 def _is_excluded(connection, child_id: str) -> bool:
+    """For the adds: takes the write lock first, so a removal cannot land between this check and the add."""
+    if not connection.in_transaction:
+        connection.execute("BEGIN IMMEDIATE")
     return bool(connection.execute("SELECT 1 FROM excluded_children WHERE famly_child_id = ?",
                                    (str(child_id).strip(),)).fetchone())
 
@@ -237,13 +240,16 @@ def add_email(famly_child_id: str, email: str) -> str:
 
 
 def set_decision(deal_id: str, famly_child_id: str, decision: str) -> None:
-    """Record a person's answer to the same-child question. A later answer replaces an earlier one."""
+    """Record a person's answer to the same-child question. A later answer replaces an earlier one.
+    Nothing is kept for an excluded child."""
     if decision not in (SAME, DIFFERENT):
         raise ValueError("decision must be same or different")
     deal, child = str(deal_id or "").strip(), str(famly_child_id or "").strip()
     if not deal or not child:
         raise ValueError("deal_id and famly_child_id are required")
     with _open() as connection:
+        if _is_excluded(connection, child):
+            return
         connection.execute(
             "INSERT INTO same_child_decisions (deal_id, famly_child_id, decision, created_at) VALUES (?, ?, ?, ?) "
             "ON CONFLICT (deal_id, famly_child_id) DO UPDATE SET decision = excluded.decision, "
@@ -363,6 +369,10 @@ def child_ids_by_site() -> dict[str, str | None]:
     with _open() as connection:
         return {r["famly_child_id"]: r["site_code"] for r in connection.execute(
             "SELECT famly_child_id, site_code FROM children")}
+
+
+def is_excluded(famly_child_id: str) -> bool:
+    return str(famly_child_id or "").strip() in excluded_ids()
 
 
 def excluded_ids() -> set[str]:

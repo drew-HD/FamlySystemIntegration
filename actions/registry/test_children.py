@@ -14,11 +14,12 @@ def read(gql, sites=None) -> set[str]:
         raise reads.IncompleteRead("no nursery in the catalogue")
     found = set()
     for _, site_id in sites:
-        cursor = None
+        cursor, seen = None, 0
         for _ in range(MAX_PAGES):
             body = gql.execute(query_path=LIST_QUERY, operation_name="AdhocDatesChildrenList", variables={
                 "siteId": site_id, "filter": {"enrollmentStatuses": STATUSES}, "limit": 100, "cursor": cursor})
             page = body["data"]["childrenList"]
+            seen += len(page["children"])
             for child in page["children"]:
                 if not isinstance(child["isTestChild"], bool):
                     raise reads.IncompleteRead("a child without a test flag")
@@ -26,6 +27,8 @@ def read(gql, sites=None) -> set[str]:
                     found.add(child["id"])
             last, cursor = cursor, page["next"]
             if not cursor:
+                if not seen:
+                    raise reads.IncompleteRead("a nursery with no children")
                 break
             if cursor == last:
                 raise reads.IncompleteRead("the cursor did not move")

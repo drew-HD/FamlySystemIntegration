@@ -39,7 +39,8 @@ class PlannerTests(TempRegistry):
     def plan(self, children, contacts=(), plans=False, registry_fn=lookup.candidates, deals_fn=lookup.operations_deals,
              **over):
         deps = planner.Deps(has_plan=lambda cid: plans, read_sessions=lambda c, d: LOOKUP, preview=lambda c, p, d: {},
-                            price_child_for_site=lambda s: "t", registry=registry_fn, registry_deals=deals_fn)
+                            price_child_for_site=lambda s: "t", registry=registry_fn, registry_deals=deals_fn,
+                            registry_excluded=registry.is_excluded)
         confirmed = over.pop("confirmed", None)
         force_new = over.pop("force_new", False)
         return planner.build_plan(deal(**over), "Approved", list(contacts), Index({c.id: c for c in children}), deps,
@@ -51,6 +52,14 @@ class PlannerTests(TempRegistry):
         p = self.plan([kid("r1", emails=()), sibling], contacts=[Contact("mum@x.org")])
         self.assertEqual((p["match"]["via"], p["match"]["childIds"], p["holds"]), ("registry_exact", ["r1"], []))
         self.assertIn("registry_add_adhoc_deal", p["steps"])
+
+    def test_a_child_removed_from_the_registry_is_never_made_ad_hoc_only(self):
+        child = kid("r1", emails=())
+        self.assertTrue(self.plan([child], confirmed="r1")["adHocOnly"])
+        registry.remove_child("r1", registry.REQUESTED)
+        p = self.plan([child], confirmed="r1")
+        self.assertEqual((p["match"]["childIds"], p["adHocOnly"]), (["r1"], False))
+        self.assertIn("child_not_kept_in_registry", p["flags"])
 
     def test_a_middle_name_on_the_deal_is_still_exact(self):
         self.add("r1")

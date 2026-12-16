@@ -4,6 +4,7 @@ import argparse
 import contextlib
 import io
 import json
+import logging
 import os
 import sqlite3
 from datetime import datetime, timedelta, timezone
@@ -48,6 +49,7 @@ class RemoveTests(Base):
         self.assertFalse(store.upsert_child("c1", "x", "2024-01-02", "HDCW", "t"))
         self.assertEqual(store.add_email("c1", "a@example.com"), store.EXCLUDED)
         self.assertEqual(store.add_sibling("c3", "c1", "9"), store.EXCLUDED)
+        store.set_decision("101", "c1", store.SAME)
         self.assertEqual(lookup.record_new_child("c1", "x", "2024-01-02", "HDCW", "HD0009CW", "101"), store.EXCLUDED)
         self.assertEqual(lookup.record_existing_child("c1", {"name": "x"}, "HDCW", "101"), store.EXCLUDED)
         self.assertEqual(self.rows("c1"), [0] * 5)
@@ -65,20 +67,29 @@ class RemoveTests(Base):
 
     def cli(self, *ids, confirm=False, allow=False):
         args = argparse.Namespace(child_id=list(ids), reason="requested", allow_again=allow, confirm=confirm)
-        with contextlib.redirect_stderr(io.StringIO()), mock.patch.object(cli_remove, "configure_logging"):
+        with contextlib.redirect_stderr(io.StringIO()), mock.patch.object(cli_remove, "configure_logging"), \
+                mock.patch.object(refresh, "REPORTS_DIR", self.tmp.name):
             return cli_remove.handle(args)
 
     def test_the_command_lists_first_and_a_mistyped_id_stops_everything(self):
         fill("c1", "101", "HD0001CW")
+        report = Path(self.tmp.name) / "registry_refresh_2026-12-15.csv"
+        report.write_text("code,famly_child_id,deal_id,child_name,issue\nx,c1,,Name One,\nx,,101,Name One,\nx,c2,,Two,\n")
         self.assertEqual(self.cli("c1")["mode"], "list")
+        self.assertIn("Name One", report.read_text())
         self.assertEqual(self.rows("c1"), [1] * 5)
         with self.assertRaises(SystemExit):
             self.cli("c1", "typo", confirm=True)
         self.assertEqual(self.rows("c1"), [1] * 5)
+        self.addCleanup(logging.disable, logging.root.manager.disable)
+        logging.disable(logging.NOTSET)                     # another test module may have switched logging off
+        logging.getLogger("actions.registry.cli_remove").disabled = False
         with self.assertLogs("actions.registry.cli_remove", "INFO") as logs:
             self.cli("c1", confirm=True)
         self.assertNotIn("Testchild", str(logs.output))
         self.assertEqual(self.rows("c1"), [0] * 5)
+        self.assertNotIn("Name One", report.read_text())
+        self.assertIn("Two", report.read_text())
         self.cli("c1", confirm=True, allow=True)
         self.assertEqual(store.excluded_ids(), set())
 
@@ -123,6 +134,22 @@ class RefreshTests(Base):
         result = self.run_refresh([child("c1")], [{"id": "101", "dealstage": "ops", "famly_childid": "old"}])
         self.assertEqual(result["openIssues"], 0)
 
+    def test_a_deal_on_an_unheld_and_a_held_child_is_reported_and_not_linked(self):
+        store.remove_child("old", store.DELETED)
+        kids = [child("kept", urn="HD0001CW"), child("t1", urn="HD0002CW")]
+        self.run_refresh(kids, [
+            {"id": "101", "dealstage": "ops", "famly_childid": "old", "child_urn": "HD0001CW"},
+            {"id": "102", "dealstage": "ops", "famly_childid": "t1", "child_urn": "HD0001CW"}], ["t1"])
+        self.assertEqual(store.by_child_id("kept").deals, [])
+        self.assertIn("deal 101", self.posts[0])
+        self.assertIn("deal 102", self.posts[0])
+
+    def test_a_test_childs_urn_and_deal_move_to_the_real_child_the_same_night(self):
+        fill("t1", "101", "HD0001CW")
+        result = self.run_refresh([child("real", urn="HD0001CW"), child("t1")],
+                                  [{"id": "101", "dealstage": "ops", "child_urn": "HD0001CW"}], ["t1"])
+        self.assertEqual((store.by_deal("101").famly_child_id, result["openIssues"]), ("real", 0))
+
     def test_a_failed_flag_read_or_too_many_flags_stops_before_any_change(self):
         store.upsert_child("t1", "x", "2024-01-02", "HDCW", "t")
 
@@ -142,7 +169,7 @@ class RefreshTests(Base):
                 {"data": {"childrenList": {"children": kids, "next": nxt}}} for kids, nxt in pages]))
         good = gql(([{"id": "a", "isTestChild": True}], "n"), ([{"id": "b", "isTestChild": False}], None))
         self.assertEqual(test_children.read(good, [("CW", "i")]), {"a"})
-        for bad in (gql(([{"id": "a", "isTestChild": None}], None)), gql(([], "n"), ([], "n"))):
+        for bad in (gql(([{"id": "a", "isTestChild": None}], None)), gql(([], "n"), ([], "n")), gql(([], None))):
             with self.assertRaises(IncompleteRead):
                 test_children.read(bad, [("CW", "i")])
 

@@ -20,11 +20,14 @@ def handle(args: argparse.Namespace):
     from actions.onboard_audit import runner as audit
     from actions.urn_lookup import runner as urn_runner
 
-    from . import backfill
+    from core.client import GraphQLClient
+
+    from . import backfill, test_children
 
     hubspot = audit.ReadOnlyHubSpot()
     gql = audit.ReadOnlyGraphQL(urn_runner._public_client())
-    summary, report = backfill.run(hubspot, gql, confirm=args.confirm)
+    summary, report = backfill.run(hubspot, gql, confirm=args.confirm,
+                                   skip=test_children.read(audit.ReadOnlyGraphQL(GraphQLClient())))
     no_child = summary.pop("_no_child_deals")
     summary.pop("_closed_deals")
     summary.pop("_child_deals")

@@ -4,7 +4,7 @@ refreshes names, dates of birth and sites: a URN or deal already tied to another
 overwritten.
 
 Children not held: one a person excluded (registry-remove), and every child Famly flags as a TEST child, read each
-night (test_children.py). The refresh deletes their registry rows after its own write, and leaves them and their
+night (test_children.py). The refresh deletes their registry rows after every read, before its own write, and leaves them and their
 deals out of the issues and the roster counts. A test child is not excluded for good: without the flag it comes back.
 
 Guards (nothing is written, and one failure line goes to Slack):
@@ -67,6 +67,10 @@ ISSUES = {
         "The deal or URN now points at a different child than before",
         "Check the deal's Famly child id in HubSpot and the child's URN in Famly. If both are right now, ask an "
         "admin to update the children registry."),
+    backfill.DEAL_UNHELD_CHILD: (
+        "The deal points at this child and also at a test child or a child we no longer keep",
+        "Check the deal's Famly child id and child URN in HubSpot, and correct them so both are this child (or clear "
+        "them if the deal is not for this child)."),
     CHILD_GONE: (
         "The child is no longer in Famly (deleted or merged)",
         "If the child was deleted by mistake, restore them in Famly. If two children were merged on purpose, make "
@@ -281,17 +285,15 @@ def run(hubspot, gql, *, dry_run: bool = False, post=None, today: date | None = 
     gone = set(before) - set(children) - unheld
     try:
         summary, report = backfill.run(hubspot, gql, confirm=not dry_run, children=children,
-                                       site_codes=site_codes, skip=test_ids)
+                                       site_codes=site_codes, skip=test_ids, remove=to_remove)
     except sqlite3.Error as exc:            # the registry write (every read comes before it)
         raise fail(f"write_failed_{type(exc).__name__}", partial=True) from None
     except Exception as exc:  # noqa: BLE001
         raise fail(f"read_failed_{type(exc).__name__}") from None
     if not dry_run:
         try:
-            for child_id in to_remove:
-                store.remove_child(child_id)
             save_last(gone)
-        except (sqlite3.Error, OSError) as exc:
+        except OSError as exc:
             raise fail(f"write_failed_{type(exc).__name__}", partial=True) from None
     no_child = summary.pop("_no_child_deals")
     lookup = Lookup(children, summary.pop("_deal_names"), summary.pop("_closed_deals"), summary.pop("_child_deals"))
