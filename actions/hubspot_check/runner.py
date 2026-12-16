@@ -31,7 +31,7 @@ import csv
 import json
 import logging
 import os
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from actions.onboard_dry_run import derive
@@ -52,7 +52,7 @@ PLAN_CREATED = "plan_created"
 FUNDING_DATES = ("funding_start_date", "funding_end_date")
 ENTITLEMENT = "n15_or_30_hour_funding"
 HISTORY_PROPERTIES = ("famly_plan_status", "funding_start_date", "funding_end_date", "actual_start_date_1",
-                      ENTITLEMENT)
+                      ENTITLEMENT, "famly_funding_reconfirmation_status")
 PROPERTIES = ("dealstage", "child_first_name", "child_last_name", "actual_start_date_1", "end_date",
               "funding_start_date", "funding_end_date",
               "n15_or_30_hour_funding", "famly_plan_status")
@@ -187,9 +187,15 @@ def history_codes(deal: dict, history: dict) -> list[str]:
     except ValueError:
         start = None
     codes = []
+    # An applied funding reconfirmation changed the Famly plans AND put the new funding end on the deal in one PATCH
+    # (a minute allowed for its timestamps): only a change after that is news. `applied` without a funding end
+    # written with it (the server did not copy the dates) excuses nothing.
+    applied = [s for s, v in history.get("famly_funding_reconfirmation_status", []) if v == "applied"]
+    copied = [s for s, _ in history.get("funding_end_date", []) if any(abs(s - a) <= timedelta(minutes=1) for a in applied)]
+    end_at = max([plan_at] + copied)
     # every deal with a plan, funded today or not: funding removed after the plan still leaves a funded Famly plan
     if _funding_start_changed_since(history, plan_at, start) \
-            or _changed_since(history, "funding_end_date", plan_at) \
+            or _changed_since(history, "funding_end_date", end_at) \
             or _text_changed_since(history, ENTITLEMENT, plan_at):
         codes.append(DATES_CHANGED)
     if _changed_since(history, "actual_start_date_1", plan_at):

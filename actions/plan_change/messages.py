@@ -48,6 +48,9 @@ HOLD_TEXT = {
                          "cannot be deleted, or Famly's preview moved other dates). Change it by hand.",
     "end_date_unchanged": "The new end date is the same as the current one.",
     "current_end_date_missing": "The deal has no current end date to change from.",
+    "new_funding_end_missing": "The deal has no new funding end date. It is needed as the next reconfirmation due date.",
+    "current_funding_end_unreadable": "The deal's current Funding End Date is not a date.",
+    "funding_end_after_grace": "The new funding end date is after the new grace period end.",
     "new_end_past": "The new end date has passed.",
     "end_date_differs": "No Famly plan ends on the deal's current end date with the next one starting the day after. "
                         "Check the dates in HubSpot and Famly.",
@@ -225,6 +228,38 @@ _WITH = {"funding_reconfirmation": ("Funded", "Not funded"),
          "advanced_fee_extension": ("With the Advanced Fee Discount", "Without the Advanced Fee Discount")}
 
 
+INVOICE_REMINDER = "Make the new advanced fee invoice by hand: the server does not do it yet."
+
+
+def deal_dates(kind: str, request) -> list[str]:
+    """The deal's dates once the change is applied, one line each."""
+    end = fmt_date(request.new_end.isoformat())
+    if kind == "advanced_fee_extension":
+        return [f"- Advanced Fee Discount End Date: {end}"]
+    funding_end = fmt_date(request.new_funding_end.isoformat()) if request.new_funding_end else "unknown"
+    return [f"- Funding End Date: {funding_end}", f"- Grace Period End date: {end}",
+            f"- Funding Reconfirmation Due Date: {funding_end}"]
+
+
+def _by_hand(name: str, deal_id: str, kind: str, request, why: str) -> str:
+    lines = [f"⚠️ *{KIND_TITLE[kind]}* for {_name(name, deal_id)} is in Famly, but {why}."]
+    if request is not None:
+        lines += ["Approved dates:"] + deal_dates(kind, request)
+    lines.append("Check these dates on the deal, then clear the request fields and their approval, unless they now hold a NEW "
+                 "request.")
+    return "\n".join(lines)
+
+
+def dates_not_copied_text(name: str, deal_id: str, kind: str, request) -> str:
+    return _by_hand(name, deal_id, kind, request, "the deal's dates could not be checked or were changed after the "
+                    "preview, so the server did not copy them")
+
+
+def dates_failed_text(name: str, deal_id: str, kind: str, request) -> str:
+    return _by_hand(name, deal_id, kind, request, "the deal could not be updated. Set its Famly status to `applied` "
+                    "too")
+
+
 def extend_gate_text(name: str, deal_id: str, request, proposal) -> str:
     """The new end date, then one block per plan period after the change with Famly's monthly estimate."""
     d = proposal.decision
@@ -242,12 +277,16 @@ def extend_gate_text(name: str, deal_id: str, request, proposal) -> str:
         lines += ["", f"Plans DELETED (backed up first): {', '.join(f'`{i}`' for i in d['deleteIds'])}"]
     lines.append("")
     lines += [f"Note: {n}" for n in proposal.notes] + [f"Warning: {w}" for w in proposal.warnings]
-    lines.append("Approve to write this to Famly.")
+    if request.kind == "advanced_fee_extension":
+        lines.append(f"Note: {INVOICE_REMINDER}")
+    lines += ["On the deal, once it is in Famly (the request fields are cleared):"] + deal_dates(request.kind, request)
+    lines += ["", "Approve to write this to Famly."]
     return "\n".join(lines)
 
 
 def applied_text(name: str, deal_id: str, kind: str = "change_of_hours") -> str:
-    return f"✅ *{KIND_TITLE.get(kind, kind)}* for {_name(name, deal_id)} was written to Famly and read back."
+    text = f"✅ *{KIND_TITLE.get(kind, kind)}* for {_name(name, deal_id)} was written to Famly and read back."
+    return f"{text}\n{INVOICE_REMINDER}" if kind == "advanced_fee_extension" else text
 
 
 def commit_hold_text(name: str, deal_id: str, code: str, kind: str = "change_of_hours") -> str:

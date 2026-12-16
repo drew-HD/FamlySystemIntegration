@@ -5,7 +5,8 @@
             then the Slack approval is posted (Approve / Reject) and the deal's famly_change_of_hours_status is set to
             pending. Anything else holds the job with a Slack notice (deal status untouched). A funding reconfirmation
             or advanced fee extension (Drew 2026-12-16) is previewed through extend.propose, gated the same way, and
-            sets its own status property. A leave date (Drew
+            sets its own status property; once applied the deal's current dates take the new ones and its request
+            properties are cleared (same PATCH as `applied`). A leave date (Drew
             2026-12-07) approved on the deal is previewed through leave.propose and gated the same way; it has no
             HubSpot status property, so only Slack reports it.
   approved  (Approve was clicked) written to Famly through plan_update.runner.commit, which runs every guard itself
@@ -135,6 +136,9 @@ class Worker:
             elif job.kind in extend.KINDS:
                 proposal = self.extend_propose(change.request, reader=self.plans_reader, catalogue=self.catalogue,
                                                today=self.today)
+                if "funding_end_not_later" in change.notes:
+                    proposal.warnings.append("The new funding end date is not later than the deal's current Funding End "
+                                             "Date. Check it is right before approving.")
                 text = messages.extend_gate_text(_name(deal), job.deal_id, change.request, proposal)
             else:
                 proposal = self.propose(change.request, reader=self.plans_reader, today=self.today)
@@ -176,7 +180,36 @@ class Worker:
         logger.info("PLAN CHANGE APPLIED job=%s deal=%s update_id=%s new_plan_id=%s", job.id, job.deal_id,
                     job.update_id, new_plan_id)
         self.notifier.notice(messages.applied_text(_name(deal), job.deal_id, job.kind), deal_id=job.deal_id)
+        if job.kind in extend.KINDS:
+            return self.copy_end_dates(job, deal)
         self.set_status(job, CHANGE_OF_HOURS_APPLIED, "", deal)
+
+    def copy_end_dates(self, job: store.Job, deal: dict | None) -> None:
+        """Applied in Famly: one PATCH puts the APPROVED dates on the deal and clears the request (Drew 2026-12-16).
+        If the deal's request or current dates are no longer the approved ones (or cannot be read), only the status
+        is written and a person is asked to check the dates. Never raises, never retried, never undoes Famly."""
+        approved, same = None, False
+        try:
+            approved = extend.stored_request(job.update_id)
+            child_id = str((deal or {}).get("famly_childid") or "").strip() or None
+            same = approved is not None and deal is not None \
+                and reader.extension(job.kind, deal, child_id).request == approved
+        except Exception as exc:  # noqa: BLE001 - not comparable = not copied; a person is asked
+            logger.error("PLAN CHANGE DATES job=%s compare failed: %s", job.id, type(exc).__name__)
+        if not same:
+            self.set_status(job, CHANGE_OF_HOURS_APPLIED, "", deal)
+            self.notifier.notice(messages.dates_not_copied_text(_name(deal), job.deal_id, job.kind, approved),
+                                 deal_id=job.deal_id)
+            return
+        try:
+            self.hub.write_plan_change_applied(job.deal_id, job.kind, approved.new_end, approved.new_funding_end)
+        except Exception as exc:  # noqa: BLE001 - never undoes or blocks the Famly side
+            logger.error("PLAN CHANGE DATES job=%s deal=%s kind=%s failed: %s", job.id, job.deal_id, job.kind,
+                         type(exc).__name__)
+            self.notifier.notice(messages.dates_failed_text(_name(deal), job.deal_id, job.kind, approved),
+                                 deal_id=job.deal_id)
+            return
+        logger.info("PLAN CHANGE DATES job=%s deal=%s kind=%s copied, request cleared", job.id, job.deal_id, job.kind)
 
     def settle_from_row(self, job: store.Job, deal: dict | None, *, default: str) -> None:
         """Finish an approved job from its plan_update row: committed = applied; otherwise held with the code."""
