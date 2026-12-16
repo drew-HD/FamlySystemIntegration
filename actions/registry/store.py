@@ -9,6 +9,9 @@ WAL, busy timeout, created on first use).
 A URN or deal id belongs to ONE child. Tying it to a second child is refused and returned as a conflict;
 the first link is never overwritten (a person sorts it out). Famly is the source of truth for the name and
 date of birth, so a later upsert replaces them.
+
+A child a person removed for good (`remove_child(..., reason=...)`, registry-remove) is kept in `excluded_children`
+as an id and a reason code only, and every later add for that id is skipped.
 """
 
 import os
@@ -26,6 +29,10 @@ DEAL_KINDS = (OPERATIONS, ADHOC, WEEKEND_SCHOOL)
 
 # Results of add_urn / add_deal / add_email.
 ADDED, ALREADY, CONFLICT = "added", "already", "conflict"
+EXCLUDED = "excluded"          # the child must never be held here: nothing was written
+
+REQUESTED, TEST_CHILD, DELETED = "requested", "test_child", "deleted_in_famly"
+REASONS = (REQUESTED, TEST_CHILD, DELETED)
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS children (
@@ -73,6 +80,12 @@ CREATE TABLE IF NOT EXISTS sibling_links (
     deal_id        TEXT NOT NULL,
     created_at     TEXT NOT NULL,
     PRIMARY KEY (child_a, child_b)
+);
+-- Children that must never be held here (registry-remove). Ids and codes only, never a name.
+CREATE TABLE IF NOT EXISTS excluded_children (
+    famly_child_id TEXT PRIMARY KEY,
+    reason         TEXT NOT NULL,
+    created_at     TEXT NOT NULL
 );
 """
 
@@ -133,12 +146,14 @@ def _open():
 # --------------------------------------------------------------------------- #
 def upsert_child(famly_child_id: str, full_name: str, dob: str, site_code: str | None, source: str) -> bool:
     """Add the child, or refresh its name, date of birth and site from Famly. True if it was new.
-    `source` is kept from the first write."""
+    `source` is kept from the first write. An excluded child is skipped (False)."""
     child_id = str(famly_child_id).strip()
     if not child_id:
         raise ValueError("famly_child_id is required")
     now = _now()
     with _open() as connection:
+        if _is_excluded(connection, child_id):
+            return False
         found = connection.execute("SELECT 1 FROM children WHERE famly_child_id = ?", (child_id,)).fetchone()
         if found:
             connection.execute(
@@ -153,9 +168,16 @@ def upsert_child(famly_child_id: str, full_name: str, dob: str, site_code: str |
         return True
 
 
+def _is_excluded(connection, child_id: str) -> bool:
+    return bool(connection.execute("SELECT 1 FROM excluded_children WHERE famly_child_id = ?",
+                                   (str(child_id).strip(),)).fetchone())
+
+
 def _link(table: str, key_column: str, key: str, child_id: str, extra: dict | None = None) -> str:
     extra = extra or {}
     with _open() as connection:
+        if _is_excluded(connection, child_id):
+            return EXCLUDED
         row = connection.execute(f"SELECT famly_child_id FROM {table} WHERE {key_column} = ?", (key,)).fetchone()
         if row:
             return ALREADY if row["famly_child_id"] == child_id else CONFLICT
@@ -206,6 +228,8 @@ def add_email(famly_child_id: str, email: str) -> str:
     if not key:
         raise ValueError("email is required")
     with _open() as connection:
+        if _is_excluded(connection, famly_child_id):
+            return EXCLUDED
         cursor = connection.execute(
             "INSERT OR IGNORE INTO child_emails (email, famly_child_id, created_at) VALUES (?, ?, ?)",
             (key, str(famly_child_id), _now()))
@@ -232,10 +256,40 @@ def add_sibling(famly_child_id: str, other_child_id: str, deal_id: str) -> str:
     if not a or not b or a == b:
         raise ValueError("two different child ids are required")
     with _open() as connection:
+        if _is_excluded(connection, a) or _is_excluded(connection, b):
+            return EXCLUDED
         cursor = connection.execute(
             "INSERT OR IGNORE INTO sibling_links (child_a, child_b, deal_id, created_at) VALUES (?, ?, ?, ?)",
             (a, b, str(deal_id), _now()))
         return ADDED if cursor.rowcount else ALREADY
+
+
+def remove_child(famly_child_id: str, reason: str | None = None) -> dict[str, int]:
+    """Delete ONE child's rows from every table, in one transaction, and return the counts. With a `reason` the id
+    is also excluded for good; without one (a test child the refresh found) a later add may bring it back. The
+    deleted data is overwritten in the file (secure_delete) and no copy is kept."""
+    child_id = str(famly_child_id or "").strip()
+    if not child_id:
+        raise ValueError("famly_child_id is required")
+    if reason is not None and reason not in REASONS:
+        raise ValueError(f"reason must be one of {REASONS}")
+    with _open() as connection:
+        connection.execute("PRAGMA secure_delete=ON")
+        counts = {table: connection.execute(f"DELETE FROM {table} WHERE famly_child_id = ?", (child_id,)).rowcount
+                  for table in ("children", "child_urns", "child_deals", "child_emails", "same_child_decisions")}
+        counts["sibling_links"] = connection.execute(
+            "DELETE FROM sibling_links WHERE child_a = ? OR child_b = ?", (child_id, child_id)).rowcount
+        if reason is not None:
+            connection.execute("INSERT OR IGNORE INTO excluded_children (famly_child_id, reason, created_at) "
+                               "VALUES (?, ?, ?)", (child_id, reason, _now()))
+    return counts
+
+
+def allow_child(famly_child_id: str) -> bool:
+    """Undo an exclusion (the next refresh adds the child again if Famly has it). False if it was not excluded."""
+    with _open() as connection:
+        return bool(connection.execute("DELETE FROM excluded_children WHERE famly_child_id = ?",
+                                       (str(famly_child_id or "").strip(),)).rowcount)
 
 
 def siblings(famly_child_id: str) -> list[str]:
@@ -311,6 +365,25 @@ def child_ids_by_site() -> dict[str, str | None]:
             "SELECT famly_child_id, site_code FROM children")}
 
 
+def excluded_ids() -> set[str]:
+    with _open() as connection:
+        return {r["famly_child_id"] for r in connection.execute("SELECT famly_child_id FROM excluded_children")}
+
+
+def id_rows() -> list[dict]:
+    """Every child with its deals, IDS AND CODES ONLY (what registry-send may send): {famlyChildId, site,
+    deals: [{dealId, kind}]}, in id order, read in one go."""
+    with _open() as connection:
+        connection.execute("BEGIN")          # one snapshot: a worker may write between the two reads
+        children = connection.execute(
+            "SELECT famly_child_id, site_code FROM children ORDER BY famly_child_id").fetchall()
+        deals: dict[str, list] = {}
+        for r in connection.execute("SELECT famly_child_id, deal_id, kind FROM child_deals ORDER BY deal_id"):
+            deals.setdefault(r["famly_child_id"], []).append({"dealId": r["deal_id"], "kind": r["kind"]})
+    return [{"famlyChildId": r["famly_child_id"], "site": r["site_code"],
+             "deals": deals.get(r["famly_child_id"], [])} for r in children]
+
+
 def stats() -> dict:
     """Counts only (no names)."""
     with _open() as connection:
@@ -318,6 +391,7 @@ def stats() -> dict:
             return connection.execute(sql).fetchone()[0]
         return {
             "children": one("SELECT COUNT(*) FROM children"),
+            "excluded": one("SELECT COUNT(*) FROM excluded_children"),
             "without_dob": one("SELECT COUNT(*) FROM children WHERE dob = '' OR dob IS NULL"),
             "without_urn": one("SELECT COUNT(*) FROM children c WHERE NOT EXISTS "
                                "(SELECT 1 FROM child_urns u WHERE u.famly_child_id = c.famly_child_id)"),
@@ -333,5 +407,6 @@ def stats() -> dict:
 
 def _reset_for_tests() -> None:
     with _open() as connection:
-        for table in ("children", "child_urns", "child_deals", "child_emails", "same_child_decisions"):
+        for table in ("children", "child_urns", "child_deals", "child_emails", "same_child_decisions",
+                      "excluded_children"):
             connection.execute(f"DELETE FROM {table}")

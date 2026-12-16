@@ -1,13 +1,18 @@
 """registry-refresh: the NIGHTLY refresh of the children registry (cron). READ-ONLY on Famly and HubSpot; it writes
 only to the registry (var/, gitignored), through the backfill (backfill.py), which only ever ADDS links and
 refreshes names, dates of birth and sites: a URN or deal already tied to another child is reported, never
-overwritten, and nothing is ever deleted.
+overwritten.
+
+Children not held: one a person excluded (registry-remove), and every child Famly flags as a TEST child, read each
+night (test_children.py). The refresh deletes their registry rows after its own write, and leaves them and their
+deals out of the issues and the roster counts. A test child is not excluded for good: without the flag it comes back.
 
 Guards (nothing is written, and one failure line goes to Slack):
   * a Famly or HubSpot read fails (the backfill raises);
   * Famly returns too few children: fewer than MIN_SHARE of the registry's children in total, or, for a site with
     at least SITE_MIN registry children, fewer than SITE_SHARE of them (a partial roster must never be taken as
-    the truth).
+    the truth);
+  * more than MAX_TEST_CHILDREN children carry the test flag (their rows would be deleted).
 
 Drift: a registry child that Famly no longer has (merged or deleted in the UI) is flagged `registry_child_gone`;
 its row stays (a person decides).
@@ -24,7 +29,7 @@ import csv
 import json
 import logging
 import sqlite3
-from datetime import date
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 from . import backfill, store
@@ -38,6 +43,8 @@ CHILD_GONE = "registry_child_gone"
 REPORTS_DIR = "reports"
 KEEP_REPORTS = 14
 STATE_FILE_NAME = "registry_refresh_state.json"
+LAST_FILE_NAME = "registry_refresh_last.json"     # when it last wrote, and the ids Famly no longer has (registry-send)
+MAX_TEST_CHILDREN = 20
 MAX_MESSAGE_CHARS = 3500          # one Slack message; a longer list is split at line breaks
 NEW_MARK = " 🆕"
 RECHECK = "Fixed ones drop off this list after the next nightly check."
@@ -77,6 +84,19 @@ class RefreshAborted(Exception):
 
 def state_path() -> Path:
     return store.store_path().parent / STATE_FILE_NAME
+
+
+def last_path() -> Path:
+    return store.store_path().parent / LAST_FILE_NAME
+
+
+def save_last(gone: set) -> None:
+    """Ids only. Written aside then renamed, so registry-send never reads half a file."""
+    target = last_path()
+    temp = target.with_suffix(".tmp")
+    temp.write_text(json.dumps({"refreshedAt": datetime.now(timezone.utc).isoformat(), "gone": sorted(gone)}),
+                    encoding="utf-8")
+    temp.replace(target)
 
 
 def load_state(path: Path) -> set | None:
@@ -217,10 +237,11 @@ def write_report(rows, reports_dir: Path, today: date, tag: str = "", lookup: Lo
 
 def run(hubspot, gql, *, dry_run: bool = False, post=None, today: date | None = None,
         state_file: Path | None = None, reports_dir: Path | str | None = None, site_ids=None,
-        children=None, site_codes=None) -> dict:
+        children=None, site_codes=None, read_test_ids=None) -> dict:
     """The nightly refresh. Returns counts (plus, on a dry run, `messages`: the Slack text, for the terminal only).
     Raises RefreshAborted (after one Slack line) when it stopped before writing; a read failure is reported the
-    same way and re-raised. `dry_run`: no registry write, no state, no Slack."""
+    same way and re-raised. `dry_run`: no registry write, no state, no Slack. `read_test_ids`: returns the ids of
+    Famly's test children (the CLI always gives it)."""
     from actions.onboard import notifier
     from actions.onboard_audit import runner as audit
 
@@ -232,7 +253,7 @@ def run(hubspot, gql, *, dry_run: bool = False, post=None, today: date | None = 
 
     def fail(code: str, partial: bool = False):
         if not dry_run:
-            what = ("Some registry rows may already have been added (adds only; nothing was changed or removed)"
+            what = ("Some registry rows may already have been added or removed"
                     if partial else "Nothing was written")
             _post(post, f"⚠️ Children registry refresh stopped ({code}). {what}; it runs again tomorrow. Ask an "
                         "admin if this repeats.")
@@ -246,22 +267,36 @@ def run(hubspot, gql, *, dry_run: bool = False, post=None, today: date | None = 
                 from actions.urn_lookup import runner as urn_runner
                 site_ids = urn_runner._all_institution_ids()
             children = audit.fetch_children(gql, site_ids)
+        test_ids = set(read_test_ids()) if read_test_ids else set()
+        unheld = store.excluded_ids() | test_ids
     except Exception as exc:  # noqa: BLE001 - its type only
         raise fail(f"read_failed_{type(exc).__name__}") from None
-    code = check_counts(before, children, site_codes)
+    code = check_counts({c: s for c, s in before.items() if c not in unheld},
+                        {c: child for c, child in children.items() if c not in unheld}, site_codes)
+    if not code and len(test_ids) > MAX_TEST_CHILDREN:
+        code = "too_many_test_children"
     if code:
         raise fail(code)
+    to_remove = sorted(set(before) & unheld)
+    gone = set(before) - set(children) - unheld
     try:
         summary, report = backfill.run(hubspot, gql, confirm=not dry_run, children=children,
-                                       site_codes=site_codes)
+                                       site_codes=site_codes, skip=test_ids)
     except sqlite3.Error as exc:            # the registry write (every read comes before it)
         raise fail(f"write_failed_{type(exc).__name__}", partial=True) from None
     except Exception as exc:  # noqa: BLE001
         raise fail(f"read_failed_{type(exc).__name__}") from None
+    if not dry_run:
+        try:
+            for child_id in to_remove:
+                store.remove_child(child_id)
+            save_last(gone)
+        except (sqlite3.Error, OSError) as exc:
+            raise fail(f"write_failed_{type(exc).__name__}", partial=True) from None
     no_child = summary.pop("_no_child_deals")
     lookup = Lookup(children, summary.pop("_deal_names"), summary.pop("_closed_deals"), summary.pop("_child_deals"))
 
-    for child_id in sorted(set(before) - set(children)):
+    for child_id in sorted(gone):
         report.add(CHILD_GONE, child_id)
     issues = {row for row in report.rows if row[0] in ISSUES and not lookup.is_closed(row[1], row[2])}
     skipped_closed = sum(1 for row in set(report.rows) if row[0] in ISSUES) - len(issues)
@@ -271,6 +306,7 @@ def run(hubspot, gql, *, dry_run: bool = False, post=None, today: date | None = 
 
     result = {"mode": "dry_run" if dry_run else "refresh", "famlyChildren": len(children),
               "registryBefore": len(before), "childrenGone": report.counts[CHILD_GONE],
+              "testChildren": len(test_ids), "removed": len(to_remove),
               "openIssues": len(issues), "issuesOnClosedDeals": skipped_closed,
               "codes": dict(sorted(report.counts.items())), "written": summary.get("written"),
               "liveDealsWithoutChild": len(no_child), "report": str(target)}

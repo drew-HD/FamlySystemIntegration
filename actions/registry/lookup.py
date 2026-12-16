@@ -2,7 +2,7 @@
 
 Reads: the registry children a deal's name + date of birth match (match.py rules), and a child's operations deals.
 Writes (live mode only, after a confirmed Famly write): a new child's row, and an ad hoc deal on a child. A write
-never raises: it returns a code (added | already | conflict | failed), because a registry problem is a flag, never a
+never raises: it returns a code (added | already | conflict | excluded | failed), because a registry problem is a flag, never a
 stop. Names and dates of birth pass through memory only; nothing here logs them.
 """
 
@@ -74,7 +74,7 @@ def record_siblings(child_id: str, other_child_ids, deal_id: str) -> str:
     except Exception as exc:  # noqa: BLE001
         logger.error("registry: sibling write hit %s", type(exc).__name__)
         return FAILED
-    return store.ADDED if store.ADDED in codes else store.ALREADY
+    return next((c for c in (store.ADDED, store.EXCLUDED) if c in codes), store.ALREADY)
 
 
 def record_operations_deal(child_id: str, deal_id: str) -> str:
@@ -100,7 +100,7 @@ def record_new_child(child_id: str, name: str, dob: str, site_code: str | None, 
     except Exception as exc:  # noqa: BLE001 - a registry problem never stops the job
         logger.error("registry: new child write hit %s", type(exc).__name__)
         return FAILED
-    return store.CONFLICT if store.CONFLICT in codes else store.ADDED
+    return next((c for c in (store.CONFLICT, store.EXCLUDED) if c in codes), store.ADDED)
 
 
 def record_existing_child(child_id: str, details: dict | None, site_code: str | None, deal_id: str) -> str:

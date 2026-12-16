@@ -149,6 +149,7 @@ def operations_lines(plan: dict, child_name: str | None, booked: bool) -> list[s
 REGISTRY_WORDS = {
     "added": "Children registry: updated.",
     "already": "Children registry: already up to date.",
+    "excluded": "Children registry: this child is not kept in it.",
     "conflict": "⚠️ Needs checking: in the children registry this deal (or the URN) is linked to a different child, "
                 "so it was not changed.",
     "failed": "⚠️ Needs checking: the children registry could not be updated.",

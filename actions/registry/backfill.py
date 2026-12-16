@@ -74,10 +74,13 @@ def weekend_school_deals(hubspot, stages: dict) -> list[dict]:
 
 
 def build(children: dict, operations_deals: list[dict], adhoc_deals: list[dict], site_codes: dict, stages: dict | None = None,
-          weekend_deals: list[dict] | None = None) -> tuple[dict, Report]:
+          weekend_deals: list[dict] | None = None, skip: set | None = None) -> tuple[dict, Report]:
     """Work out what to write, without writing. Returns ({"children": [...], "deals": [(deal, child,
-    kind)]}, report)."""
+    kind)]}, report). `skip`: child ids that must not be held (excluded or test children): no row, no link and no
+    issue for them or for a deal that points only at them."""
     report = Report()
+    skip = skip or set()
+    skipped: set = set()         # deals that point at a skipped child
     from actions.onboard_dry_run import derive
     stage_of = {str(d["id"]): (stages or {}).get(str(d.get("dealstage")), ("", ""))[1]
                 for d in operations_deals + adhoc_deals + (weekend_deals or [])}
@@ -99,6 +102,9 @@ def build(children: dict, operations_deals: list[dict], adhoc_deals: list[dict],
     def offer(deal_id: str, child_id: str) -> None:
         if not deal_id or not child_id:
             return
+        if child_id in skip:
+            skipped.add(deal_id)
+            return
         if child_id not in children:
             if deal_id not in broken:
                 report.add(RECORDED_CHILD_MISSING, "", deal_id)
@@ -108,6 +114,11 @@ def build(children: dict, operations_deals: list[dict], adhoc_deals: list[dict],
 
     rows = []
     for child in children.values():
+        if child.id in skip:
+            for system, foreign in child.references:
+                if system == "HUBSPOT":
+                    offer(foreign, child.id)
+            continue
         if not child.birthday:
             report.add(CHILD_NO_DOB, child.id)
         if child.external_id and len(urn_children(child.external_id)) > 1:
@@ -140,6 +151,8 @@ def build(children: dict, operations_deals: list[dict], adhoc_deals: list[dict],
         elif ids:
             for child_id in ids:
                 report.add(DEAL_SEVERAL_CHILDREN, child_id, deal_id)
+        elif deal_id in skipped:
+            continue
         else:
             report.add(DEAL_NO_CHILD, "", deal_id)
             report.counts[f"{DEAL_NO_CHILD}:{kind}"] += 1
@@ -201,8 +214,9 @@ def write(plan: dict, report: Report) -> Counter:
 
 
 def run(hubspot, gql, *, confirm: bool = False, site_ids: list[str] | None = None, children=None,
-        site_codes: dict | None = None) -> tuple[dict, Report]:
-    """The backfill. `children` and `site_codes` are for tests."""
+        site_codes: dict | None = None, skip: set | None = None) -> tuple[dict, Report]:
+    """The backfill. `children` and `site_codes` are for tests. `skip`: test children the refresh found; the
+    registry's own excluded children are always skipped."""
     from actions.adhoc_audit import runner as adhoc_audit
     from actions.onboard_audit import runner as audit
 
@@ -217,7 +231,8 @@ def run(hubspot, gql, *, confirm: bool = False, site_ids: list[str] | None = Non
     weekend = weekend_school_deals(hubspot, stages)
     site_codes = _site_codes() if site_codes is None else site_codes
 
-    plan, report = build(children, operations, adhoc, site_codes, stages, weekend)
+    plan, report = build(children, operations, adhoc, site_codes, stages, weekend,
+                         skip=store.excluded_ids() | (skip or set()))
     kinds = Counter(kind for _, _, kind in plan["deals"])
     summary = {
         "mode": "confirm" if confirm else "dry_run",
