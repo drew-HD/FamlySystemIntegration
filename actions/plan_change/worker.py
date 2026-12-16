@@ -6,7 +6,8 @@
             pending. Anything else holds the job with a Slack notice (deal status untouched). A funding reconfirmation
             or advanced fee extension (Drew 2026-12-16) is previewed through extend.propose, gated the same way, and
             sets its own status property; once applied the deal's current dates take the new ones and its request
-            properties are cleared (same PATCH as `applied`). A leave date (Drew
+            properties are cleared (same PATCH as `applied`). An applied
+            advanced fee extension also posts the invoice request (ask_for_invoice). A leave date (Drew
             2026-12-07) approved on the deal is previewed through leave.propose and gated the same way; it has no
             HubSpot status property, so only Slack reports it.
   approved  (Approve was clicked) written to Famly through plan_update.runner.commit, which runs every guard itself
@@ -19,6 +20,8 @@ and flagged in Slack and never undoes a Famly write. Logs carry ids and codes on
 """
 
 import logging
+import os
+import re
 import secrets
 from datetime import date
 from typing import Callable
@@ -181,7 +184,10 @@ class Worker:
                     job.update_id, new_plan_id)
         self.notifier.notice(messages.applied_text(_name(deal), job.deal_id, job.kind), deal_id=job.deal_id)
         if job.kind in extend.KINDS:
-            return self.copy_end_dates(job, deal)
+            self.copy_end_dates(job, deal)
+            if job.kind == extend.ADVANCED:
+                self.ask_for_invoice(job, deal)
+            return
         self.set_status(job, CHANGE_OF_HOURS_APPLIED, "", deal)
 
     def copy_end_dates(self, job: store.Job, deal: dict | None) -> None:
@@ -210,6 +216,21 @@ class Worker:
                                  deal_id=job.deal_id)
             return
         logger.info("PLAN CHANGE DATES job=%s deal=%s kind=%s copied, request cleared", job.id, job.deal_id, job.kind)
+
+    def ask_for_invoice(self, job: store.Job, deal: dict | None) -> None:
+        """Slack: the months, estimates and total for the advanced fee invoice, tagging ADVANCED_FEE_INVOICE_SLACK (a
+        Slack user id; unset = no tag). Posted once, after Famly reads back. Never raises, never writes anywhere."""
+        advance = None
+        try:
+            advance = extend.saved_advance(job.update_id, reader=self.plans_reader)
+        except Exception as exc:  # noqa: BLE001 - the message then asks for the figures to be read in Famly
+            logger.error("PLAN CHANGE INVOICE job=%s figures failed: %s", job.id, type(exc).__name__)
+        user = os.environ.get("ADVANCED_FEE_INVOICE_SLACK", "").strip()
+        tag = f"<@{user}>" if re.fullmatch(r"[UW][A-Z0-9]+", user) else ""
+        posted = self.notifier.notice(messages.advance_invoice_text(_name(deal), job.deal_id, advance, tag),
+                                      deal_id=job.deal_id)
+        logger.log(logging.INFO if posted else logging.ERROR, "PLAN CHANGE INVOICE job=%s deal=%s request %s", job.id,
+                   job.deal_id, "posted" if posted else "NOT posted")
 
     def settle_from_row(self, job: store.Job, deal: dict | None, *, default: str) -> None:
         """Finish an approved job from its plan_update row: committed = applied; otherwise held with the code."""

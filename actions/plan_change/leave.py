@@ -36,6 +36,7 @@ from pathlib import Path
 from typing import Callable
 
 from actions.onboard.join_writes import DATES_OP, DATES_QUERY, REASON_OTHER_ID
+from actions.plan_estimate.runner import products_on_funded
 from actions.plan_update import editor as edit
 from actions.plan_update import runner as plan_update
 from actions.plan_update import store
@@ -184,6 +185,8 @@ def propose(request: LeaveRequest, *, settings=None, rest=None, reader: Callable
     notes = []
     if _day(target.to) is not None and new_to > _day(target.to):
         notes.append("extended")
+    if edit_needed and products_on_funded(target.raw or {}):
+        notes.append("products_removed")
     return Proposal(row.update_id, request.child_id, leave.isoformat(), body["currentEnd"], str(target.id),
                     body["oldTo"], body["newTo"], edit_needed, body["deleteIds"], list(request.reasons), notes)
 
