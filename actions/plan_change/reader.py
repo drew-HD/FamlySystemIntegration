@@ -4,7 +4,8 @@
                            change_of_hours_approval (Yes/No)
     funding reconfirmation funding_reconfirmation_received=Yes, _new_grace_period_end, _new_end_date, _approval
                            (the grace period end is the end date that counts, Drew 2026-12-03: the new grace
-                           period end is compared with grace_period_end_date; the new funding end is shown only)
+                           period end is compared with grace_period_end_date; the new funding end goes on the deal
+                           once applied, as the next reconfirmation due date)
     advanced fee extension advanced_fee_extension_requested=Yes, _new_end_date, _approval
                            (compared with advanced_fee_discount_end_date)
     leave date             end_date (the Leave Date, the last day in care), leave_reasons (multi-checkbox; sent in
@@ -42,6 +43,7 @@ PROPS = (
     *CHANGE_OF_HOURS_DAYS, SATURDAY,
     "funding_reconfirmation_received", "funding_reconfirmation_new_end_date",
     "funding_reconfirmation_new_grace_period_end", "funding_reconfirmation_approval", "grace_period_end_date",
+    "funding_end_date",
     "advanced_fee_extension_requested", "advanced_fee_extension_new_end_date",
     "advanced_fee_extension_approval", "advanced_fee_discount_end_date",
     "end_date", "leave_reasons", "leave_date_approved",
@@ -258,6 +260,11 @@ def end_date_change(kind: str, deal: dict, flag: str, new_prop: str, current_pro
                 return change.fail("new_funding_end_missing")
             if funding_end > new:
                 return change.fail("funding_end_after_grace")
+            old_end = _date_or_fail(change, deal, "funding_end_date", "current_funding_end")
+            if change.errors:
+                return change
+            if new > current and old_end is not None and funding_end <= old_end:
+                change.notes.append("funding_end_not_later")     # a stale date? The approver is warned
         change.request = extend.ExtendRequest(child_id, kind, current, new, funding_end)
     return change
 

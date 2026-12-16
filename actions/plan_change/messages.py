@@ -49,6 +49,7 @@ HOLD_TEXT = {
     "end_date_unchanged": "The new end date is the same as the current one.",
     "current_end_date_missing": "The deal has no current end date to change from.",
     "new_funding_end_missing": "The deal has no new funding end date. It is needed as the next reconfirmation due date.",
+    "current_funding_end_unreadable": "The deal's current Funding End Date is not a date.",
     "funding_end_after_grace": "The new funding end date is after the new grace period end.",
     "new_end_past": "The new end date has passed.",
     "end_date_differs": "No Famly plan ends on the deal's current end date with the next one starting the day after. "
@@ -244,7 +245,8 @@ def _by_hand(name: str, deal_id: str, kind: str, request, why: str) -> str:
     lines = [f"⚠️ *{KIND_TITLE[kind]}* for {_name(name, deal_id)} is in Famly, but {why}."]
     if request is not None:
         lines += ["Approved dates:"] + deal_dates(kind, request)
-    lines.append("Check these dates on the deal, then clear the request fields and their approval.")
+    lines.append("Check these dates on the deal, then clear the request fields and their approval, unless they now hold a NEW "
+                 "request.")
     return "\n".join(lines)
 
 

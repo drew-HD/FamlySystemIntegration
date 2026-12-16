@@ -136,6 +136,9 @@ class Worker:
             elif job.kind in extend.KINDS:
                 proposal = self.extend_propose(change.request, reader=self.plans_reader, catalogue=self.catalogue,
                                                today=self.today)
+                if "funding_end_not_later" in change.notes:
+                    proposal.warnings.append("The new funding end date is not later than the deal's current Funding End "
+                                             "Date. Check it is right before approving.")
                 text = messages.extend_gate_text(_name(deal), job.deal_id, change.request, proposal)
             else:
                 proposal = self.propose(change.request, reader=self.plans_reader, today=self.today)
@@ -185,9 +188,15 @@ class Worker:
         """Applied in Famly: one PATCH puts the APPROVED dates on the deal and clears the request (Drew 2026-12-16).
         If the deal's request or current dates are no longer the approved ones (or cannot be read), only the status
         is written and a person is asked to check the dates. Never raises, never retried, never undoes Famly."""
-        approved = extend.stored_request(job.update_id)
-        child_id = str((deal or {}).get("famly_childid") or "").strip() or None
-        if approved is None or deal is None or reader.extension(job.kind, deal, child_id).request != approved:
+        approved, same = None, False
+        try:
+            approved = extend.stored_request(job.update_id)
+            child_id = str((deal or {}).get("famly_childid") or "").strip() or None
+            same = approved is not None and deal is not None \
+                and reader.extension(job.kind, deal, child_id).request == approved
+        except Exception as exc:  # noqa: BLE001 - not comparable = not copied; a person is asked
+            logger.error("PLAN CHANGE DATES job=%s compare failed: %s", job.id, type(exc).__name__)
+        if not same:
             self.set_status(job, CHANGE_OF_HOURS_APPLIED, "", deal)
             self.notifier.notice(messages.dates_not_copied_text(_name(deal), job.deal_id, job.kind, approved),
                                  deal_id=job.deal_id)

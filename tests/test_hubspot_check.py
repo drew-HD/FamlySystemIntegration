@@ -223,6 +223,13 @@ class HubSpotCheckTests(unittest.TestCase):
         issues, _, _ = runner.check(hub, hub.deals)
         self.assertEqual(sorted(issues), [(runner.DATES_CHANGED, "later"), (runner.DATES_CHANGED, "pending")])
 
+    def test_applied_without_copied_dates_hides_nothing(self):
+        hub = FakeHubSpot([funded("1", famly_plan_status="plan_created")], {"1": {
+            "famly_plan_status": h((PLAN_AT, "plan_created")),
+            "famly_funding_reconfirmation_status": h(("2026-12-20T09:00:00Z", "applied")),
+            "funding_end_date": h(("2026-11-20T09:00:00Z", "2027-05-31"), ("2026-09-01T09:00:00Z", "2026-12-31"))}})
+        self.assertEqual(list(runner.check(hub, hub.deals)[0]), [(runner.DATES_CHANGED, "1")])
+
     def test_start_date_changed_after_plan_and_history_failure_is_counted_not_fatal(self):
         status = h((PLAN_AT, "plan_created"))
         history = {"moved": {"famly_plan_status": status,

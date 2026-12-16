@@ -699,6 +699,27 @@ class WorkerTests(Base):
                 self.assertIn("Grace Period End date: 31/08/2027", self.notifier.notices[-1])
                 self.assertEqual(len(famly.writes()), 1)
 
+    def test_a_store_error_after_the_famly_write_still_sets_the_status_and_asks(self):
+        famly, hub = FakeFamly(funding_pair()), FakeHub(self.deal())
+        real, reads = extend.stored_request, []
+
+        def second_read_fails(update_id):          # the commit reads the row first; the copy step reads it again
+            reads.append(update_id)
+            if len(reads) > 1:
+                raise RuntimeError("locked")
+            return real(update_id)
+        with mock.patch.object(extend, "stored_request", side_effect=second_read_fails):
+            _, job = self.approve_and_commit(famly, hub)
+        self.assertEqual((job.status, hub.applied, hub.statuses[-1]), (store.DONE, [], (DEAL, "applied", "")))
+        self.assertIn("did not copy", self.notifier.notices[-1])
+
+    def test_a_funding_end_not_later_than_the_current_one_is_warned_about(self):
+        for current, warned in (("2027-07-31", True), ("2026-11-30", False), ("", False)):
+            with self.subTest(current):
+                _, job = store.enqueue("9" + str(len(current)) + current[:4], extend.FUNDING)
+                self.run_pass(FakeFamly(funding_pair()), FakeHub(self.deal(funding_end_date=current)))
+                self.assertEqual("not later than" in self.notifier.gates[0][0], warned)
+
     def test_a_failed_famly_write_copies_nothing(self):
         famly, hub = FakeFamly(funding_pair(), fail=["PUT"]), FakeHub(self.deal())
         _, job = self.approve_and_commit(famly, hub)
