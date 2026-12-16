@@ -203,6 +203,15 @@ class ProposeTests(Base):
         self.assertEqual((row.status, row.body["kind"], row.body["reasonId"]), ("previewed", "leave_date",
                                                                                  leave.REASON_ID))
 
+    def test_the_approver_is_told_when_booked_products_come_off_a_funded_plan(self):
+        from actions.plan_change import messages
+        doubled = plan("plan-now-0001", "2026-09-01", "2027-09-01")
+        doubled.raw["planParts"][0]["productBookings"] = [{"productId": "meals", "day": "MONDAY", "amount": 1}]
+        p = self.propose(FakeRest([doubled]))
+        self.assertIn("products_removed", p.notes)
+        self.assertIn("charged twice", messages.leave_gate_text("Ann", "1", p))
+        self.assertNotIn("products_removed", self.propose(FakeRest(standard())).notes)
+
     def test_extend_past_the_last_plan_extends_it(self):
         rest = FakeRest([plan("plan-now-0001", "2026-09-01", "2027-02-01")])
         p = self.propose(rest)

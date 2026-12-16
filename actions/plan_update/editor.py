@@ -35,7 +35,7 @@ import re
 from datetime import date
 from typing import Any
 
-from actions.plan_estimate.runner import part_body, is_funded
+from actions.plan_estimate.runner import is_funded, part_body, products_on_funded
 
 logger = logging.getLogger(__name__)
 
@@ -153,6 +153,12 @@ def check_move(plan, new_from: date, today: date, plans: list, *, started_ok: bo
         raise EditRefused("the new start is on or before the previous plan's start (it would swallow that plan)")
 
 
+def _check_products(node: dict) -> None:
+    """Famly's preview of a funded plan must have no booked products (they would be charged twice)."""
+    if products_on_funded(node):
+        raise EditRefused("the preview books products on a funded plan")
+
+
 def move_plan_start(editor: PlanEditRest, plan, new_from: date, *, today: date, confirm: bool,
                     plans: list, started_ok: bool = False) -> dict:
     """Move a future plan's start. `plans`: ALL the child's plans, read just before. Previews, then saves once.
@@ -168,6 +174,7 @@ def move_plan_start(editor: PlanEditRest, plan, new_from: date, *, today: date, 
     want_to = str(body["plan"]["to"] or "")[:10] or None
     if p_from != new_from.isoformat() or p_to != want_to:
         raise EditRefused(f"the preview came back with other dates ({p_from}..{p_to or 'open'})")
+    _check_products(node)
     out = {"previewFrom": p_from, "previewTo": p_to, "saved": False}
     if confirm is not True:
         return out
@@ -217,6 +224,7 @@ def preview_days(editor: PlanEditRest, body: dict) -> dict:
         raise EditRefused(f"the preview came back with other dates ({p_from}..{p_to or 'open'})")
     if booked_days(node) != booked_days(plan):
         raise EditRefused("the preview books other days than asked")
+    _check_products(node)
     return node
 
 
@@ -277,6 +285,7 @@ def set_plan_end(editor: PlanEditRest, plan, new_to: date, *, today: date, confi
     p_to = str((node or {}).get("to") or "")[:10] or None
     if p_from != str(body["plan"]["from"])[:10] or p_to != new_to.isoformat():
         raise EditRefused(f"the preview came back with other dates ({p_from}..{p_to or 'open'})")
+    _check_products(node)
     out = {"previewFrom": p_from, "previewTo": p_to, "saved": False}
     if confirm is not True:
         return out

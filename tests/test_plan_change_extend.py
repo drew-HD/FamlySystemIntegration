@@ -595,15 +595,51 @@ class FundedProductTests(Base):
 
     def test_a_stored_body_with_products_is_refused(self):
         self.invoices = [fees("2027-01-01", "2027-01-31")]
+        # creates: the funded copy, then the copy without funding (which may keep booked ones, never automatic ones)
+        for number, automatic in ((0, False), (0, True), (1, True)):
+            famly = FakeFamly(funding_pair())
+            p = self.propose(famly)
+            plan_update.approve(p.update_id, "U1")
+            row = update_store.get(p.update_id)
+            row.body["creates"][number]["plan"]["planParts"][0]["productBookings"] = [{**MEAL, "isVirtual": automatic}]
+            with mock.patch.object(update_store, "get", side_effect=lambda _id: row):
+                with self.assertRaises(plan_update.PlanUpdateRefused):
+                    self.commit(famly, p.update_id)
+            self.assertEqual(famly.writes(), [])
+
+    def doubled_funding_pair(self, end=None):
+        pair = funding_pair(end)
+        pair[0].raw["planParts"][0]["productBookings"].append(dict(MEAL))
+        return pair
+
+    def test_a_doubled_funded_plan_is_never_stretched(self):
+        self.assertHeld("funded_plan_has_products", self.doubled_funding_pair())
+        self.assertHeld("funded_plan_has_products", self.doubled_funding_pair("2027-09-01"))
+        self.invoices = [fees("2027-01-01", "2027-01-31")]         # a copy is sent without them: put right
+        famly = FakeFamly(self.doubled_funding_pair())
+        p, out = self.apply(famly)
+        self.assertApplied(out)
+        self.assertEqual(sent_products(famly), [])
+        self.assertTrue([w for w in p.warnings if "charged twice" in w])
+
+    def test_products_booked_in_before_the_commit_refuse(self):
         famly = FakeFamly(funding_pair())
         p = self.propose(famly)
         plan_update.approve(p.update_id, "U1")
-        row = update_store.get(p.update_id)
-        row.body["creates"][0]["plan"]["planParts"][0]["productBookings"] = [dict(MEAL)]
-        with mock.patch.object(update_store, "get", side_effect=lambda _id: row):
-            with self.assertRaises(plan_update.PlanUpdateRefused):
-                self.commit(famly, p.update_id)
+        famly.nodes[0]["planParts"][0]["productBookings"].append(dict(MEAL))
+        with self.assertRaises(plan_update.PlanUpdateRefused):
+            self.commit(famly, p.update_id)
         self.assertEqual(famly.writes(), [])
+
+    def test_an_edit_whose_preview_books_products_is_not_saved(self):
+        pair = advanced_pair(funded=True)
+        rest = mock.Mock()
+        node = {**pair[1].raw, "from": "2027-07-01"}
+        node["planParts"] = [{**node["planParts"][0], "productBookings": [dict(MEAL)]}]
+        rest.request.return_value = {"plan": node}
+        with self.assertRaisesRegex(ed.EditRefused, "books products"):
+            ed.move_plan_start(ed.PlanEditRest(rest), pair[1], date(2027, 7, 1), today=TODAY, confirm=True, plans=pair)
+        self.assertEqual(rest.request.call_count, 1)               # the preview only
 
 
 class CommitGuardTests(Base):

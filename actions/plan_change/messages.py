@@ -4,6 +4,7 @@ addresses or dates of birth. Nothing here is logged."""
 from datetime import date, timedelta
 
 from actions.adhoc.messages import deal_link
+from actions.plan_estimate.runner import DOUBLED_NOTE
 from integrations.slack import fmt_date
 
 from . import extend
@@ -84,6 +85,8 @@ HOLD_TEXT = {
                             "hand.",
     "shorter_end_refused": "The new, earlier end date is today, or on or before the plan's own start, or after the "
                            "child's end.",
+    "funded_plan_has_products": "The funded plan has booked products (e.g. meals), which are charged twice, and extending "
+                                "it would carry them on. Remove them in Famly, then queue the change again.",
     "advance_shorter": "The new end date is earlier than the current one. Fewer months earn another discount, so change it "
                        "by hand and decide on a refund.",
     "advance_not_whole_months": "The new advanced fee period does not start on the 1st and end on the last day of a "
@@ -231,6 +234,8 @@ def leave_gate_text(name: str, deal_id: str, proposal) -> str:
         if "extended" in proposal.notes:
             lines.append("⚠️ The leave date is after this plan's end: the plan is EXTENDED to cover the days up to "
                          "the leave date (they will be billed).")
+        if "products_removed" in proposal.notes:
+            lines.append(f"⚠️ {DOUBLED_NOTE}")
     if proposal.delete_ids:
         lines.append(f"Plans DELETED (they start after the leave date): {', '.join(proposal.delete_ids)}")
         if proposal.edit_needed:

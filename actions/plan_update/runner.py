@@ -45,7 +45,8 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from typing import Any, Callable
 
-from actions.plan_estimate.runner import PreviewBuildError, build_preview_body, is_funded, products_on_funded
+from actions.plan_estimate.runner import (DOUBLED_NOTE, PreviewBuildError, build_preview_body, is_funded,
+                                           products_on_funded, unsafe_to_send)
 from actions.plan_write import runner as plan_runner
 from actions.plan_write.builder import NEW_PLAN_ID, new_plan_part_id
 from actions.read_child_plans import runner as read_child_plans
@@ -299,6 +300,8 @@ def propose(request: UpdateRequest, *, settings: Settings | None = None, reader:
         new_estimate = preview.plan.monthly_estimate
         warnings = [f"{w.key}: {w.warning.title or w.warning.message or ''}" for w in preview.warnings]
     later = _preview_edits(edits, client)
+    if any(products_on_funded(p.raw or {}) for p in [plan, *(target for target, _, _ in edits)]):
+        warnings.append(DOUBLED_NOTE)
     if in_place:
         new_estimate = later[0]["newEstimate"]
     if later:
@@ -409,7 +412,7 @@ def commit(update_id: str, *, confirm: bool, settings: Settings | None = None, r
         raise PlanUpdateRefused("the stored body is for another child")
     if any(((e.get("body") or {}).get("plan") or {}).get("childId") != row.child_id for e in later):
         raise PlanUpdateRefused("a stored later-plan body is for another child")
-    if any(products_on_funded(n) for n in [create, *((e.get("body") or {}).get("plan") for e in later)] if n):
+    if any(unsafe_to_send(n) for n in [create, *((e.get("body") or {}).get("plan") for e in later)] if n):
         raise PlanUpdateRefused("a stored body books products on a funded plan; preview again")
     if any(_day(e.get("from")) is None or _day(e.get("from")) <= _today(today) for e in later):
         raise PlanUpdateRefused("a plan to give new days has started; preview again")

@@ -45,8 +45,8 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any, Callable
 
-from actions.plan_estimate.runner import (PreviewBuildError, booked_products, build_preview_body, is_funded,
-                                           products_on_funded)
+from actions.plan_estimate.runner import (DOUBLED_NOTE, PreviewBuildError, booked_products, build_preview_body,
+                                           is_funded, products_on_funded, unsafe_to_send)
 from actions.plan_update import editor as edit
 from actions.plan_update import runner as plan_update
 from actions.plan_update import store
@@ -400,6 +400,9 @@ def decide(request: ExtendRequest, plans: list, child_end: date | None, invoices
             out["path"] = COPY
             expected = spans(untouched + [ending]) + [
                 kept, [_iso(copy_from), _iso(new_start)], [_iso(new_start), _iso(nxt_to)]]
+    if request.kind == FUNDING and extending and out["path"] in (MOVE, DELETE) and products_on_funded(ending.raw):
+        # Famly stretches this plan itself, so its booked products would stay, charged twice for longer.
+        raise ExtendError("funded_plan_has_products")
     if request.kind == ADVANCED:
         start, stop = _day(out["copyFrom"]) or boundary, final_to if to_end else new_start
         months = advance_months(start, stop)
@@ -541,9 +544,7 @@ def propose(request: ExtendRequest, *, settings=None, rest=None, reader: Callabl
         warnings.append("The next plan has already started, but no Famly invoice for it was found. If it was invoiced "
                         "(e.g. to a bill payer since removed from the child), reject this.")
     if any(products_on_funded(p.raw) for p in (ending, nxt)):
-        warnings.append("A funded plan of this child has booked products (e.g. meals), which are charged twice. They are "
-                        "taken off any plan this change saves or copies, so its price can be lower than shown; check "
-                        "the child's other plans and invoices in Famly.")
+        warnings.append(DOUBLED_NOTE)
     if d["finalTo"] and d["newStart"] != d["finalTo"]:
         notes.append("The new end date is after the child's actual end, so it stops at the actual end.")
     body = {"kind": request.kind, "childId": request.child_id, "currentEnd": request.current_end.isoformat(),
@@ -636,7 +637,7 @@ def commit(update_id: str, *, confirm: bool, settings=None, rest=None, reader: C
         raise refused("the approval window has passed; preview again")
     if any(plan_runner.child_id_of(c) != row.child_id for c in body["creates"]):
         raise refused("a stored plan body is for another child")
-    if any(products_on_funded(c["plan"]) for c in body["creates"]):
+    if any(unsafe_to_send(c["plan"]) for c in body["creates"]):
         raise refused("a stored plan body books products on a funded plan; preview again")
     today = plan_update._today(today)
     request = stored_request(update_id)

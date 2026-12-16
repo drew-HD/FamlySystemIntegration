@@ -117,6 +117,18 @@ def products_on_funded(node: dict) -> bool:
     return is_funded(node) and any(booked_products(p) for p in node.get("planParts") or [] if isinstance(p, dict))
 
 
+def unsafe_to_send(node: dict) -> bool:
+    """Whether a BODY for Famly would book products it must not: any product at all on a funded plan, or one of
+    Famly's automatic ones on another plan. (Bodies stored before 2026-12-16 can hold them.)"""
+    products = [b for p in node.get("planParts") or [] if isinstance(p, dict) for b in p.get("productBookings") or []]
+    return bool(products) if is_funded(node) else any(isinstance(b, dict) and b.get("isVirtual") for b in products)
+
+
+DOUBLED_NOTE = ("A funded plan of this child has booked products (e.g. meals), which are charged twice. They are taken off "
+                "any plan this change saves or copies, so its price changes; check the child's other plans and "
+                "invoices in Famly.")
+
+
 def _part(node: dict, *, funded: bool) -> dict:
     """One plan part as Famly's screen sends it. A funded plan carries NO products; another keeps its booked ones."""
     term_only = bool(node.get("termTimeOnly"))

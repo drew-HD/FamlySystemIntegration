@@ -374,17 +374,24 @@ class FundedProductTests(StoreCase):
 
     def test_a_stored_body_with_products_is_refused(self):
         famly = three_plans()
-        for where in ("plan", "later"):
+        for where, automatic in (("plan", True), ("plan", False), ("later", True), ("later", False)):
             proposal = self.approved(famly, **later_request(LATER, LATER2))
             row = store.get(proposal.update_id)
             plan = row.body["plan"] if where == "plan" else row.body["laterEdits"][0]["body"]["plan"]
-            plan["planParts"][0]["productBookings"] = [dict(self.MEAL)]
+            plan["planParts"][0]["productBookings"] = [dict(self.AUTO if automatic else self.MEAL)]
             with store._connect() as c:
                 c.execute("UPDATE plan_updates SET body = ? WHERE update_id = ?", (json.dumps(row.body), row.update_id))
             famly.calls.clear()
             with self.assertRaises(pu.PlanUpdateRefused):
                 self.commit(famly, proposal.update_id)
             self.assertEqual(famly.calls, [])
+
+    def test_the_approver_is_told_when_a_doubled_plan_is_put_right(self):
+        for products, told in (([self.AUTO], False), ([self.AUTO, self.MEAL], True)):
+            node = plan_node()
+            node["planParts"][0]["productBookings"] = [dict(p) for p in products]
+            warnings = self.propose(FakeFamly([node])).warnings
+            self.assertEqual(any("charged twice" in w for w in warnings), told)
 
     def test_products_booked_on_the_saved_funded_plan_are_flagged(self):
         famly = FakeFamly([plan_node()])
