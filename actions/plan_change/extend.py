@@ -109,8 +109,10 @@ def read_child_invoices(child_id: str, rest, reads=None) -> list[dict]:
 
 def invoiced_through(invoices: list[dict], child_id: str, since: date) -> date | None:
     """The last day on or after `since` covered by a plan fee line for the child on an open invoice (Famly's line
-    dates are inclusive), else None. An unknown status or an unreadable fee line raises."""
-    last = None
+    dates are inclusive), else None. An unknown status or an unreadable fee line raises, and so does a month with no
+    invoice BEFORE an invoiced one (`invoices_gap`): neither price is clearly right for it. Months before
+    FAMLY_BILLED_FROM are not looked for (they were billed in Xero)."""
+    last, billed = None, set()
     for inv in invoices:
         status = inv.get("status")
         if status in (INVOICE_CANCELLED, INVOICE_CREDIT_NOTE):
@@ -125,8 +127,19 @@ def invoiced_through(invoices: list[dict], child_id: str, since: date) -> date |
             start, end = _day(line.get("from")), _day(line.get("to"))
             if not line.get("childId") or start is None or end is None or end < start:
                 raise ExtendError("invoices_unreadable", "a fee line has no child or no dates")
-            if end >= since and (last is None or end > last):
-                last = end
+            if end < since:
+                continue
+            last = end if last is None else max(last, end)
+            month = max(start, since).replace(day=1)
+            while month <= end:
+                billed.add(month)
+                month = _next_month(month)
+    if last is not None:
+        month = max(since, FAMLY_BILLED_FROM).replace(day=1)
+        while month <= last:
+            if month not in billed:
+                raise ExtendError("invoices_gap", month.isoformat()[:7])
+            month = _next_month(month)
     return last
 
 
@@ -150,6 +163,29 @@ def funding_of(node: dict) -> tuple | None:
         return None
     return (settings.get("method"), settings.get("hours") or 0, settings.get("minutes") or 0,
             settings.get("maxFundedMinutes"), tuple(sorted(map(str, settings.get("fundingTypeIds") or []))))
+
+
+def content(node: dict) -> dict:
+    """What a raw plan node charges for, without its dates and ids: compared before and after every write."""
+    parts = [p for p in node.get("planParts") or [] if isinstance(p, dict)]
+
+    def rows(key: str, fields: tuple) -> list[str]:
+        return sorted(repr([item.get(f) for f in fields]) for p in parts for item in p.get(key) or [])
+
+    return {"days": rows("sessionBookings", ("sessionId", "day", "start", "end")), "funding": funding_of(node),
+            "discounts": rows("discounts", ("title", "amount", "isPercent", "period")),
+            "products": rows("productBookings", ("productId", "day", "amount")),
+            "billing": [_billing(p) for p in parts], "rules": node.get("ruleGroupId")}
+
+
+def _billing(part: dict) -> tuple:
+    billing = part.get("billing") or {}
+    return (billing.get("id"), billing.get("weeksOfCare"), billing.get("invoices"), part.get("billingProfileId"),
+            bool(part.get("termTimeOnly")))
+
+
+def _times(part: dict) -> list[str]:
+    return sorted(repr((b.get("day"), b.get("start"), b.get("end"))) for b in part.get("sessionBookings") or [])
 
 
 def _discounts(part: dict, *, skip_booked_days: bool) -> tuple[list[str], bool]:
@@ -195,8 +231,12 @@ def check_pair(kind: str, ending, other, catalogue: Callable[[], dict]) -> None:
         raise ExtendError("plans_differ", "the days")
     if others_a != others_b:
         raise ExtendError("plans_differ", "the other discounts")
-    for key in ("termTimeOnly", "chargeRuleExemptions", "billingProfileId"):
-        if (a.get(key) or None) != (b.get(key) or None):
+    if _times(a) != _times(b):
+        raise ExtendError("plans_differ", "the session times")
+    if _billing(a) != _billing(b) or (a.get("chargeRuleExemptions") or []) != (b.get("chargeRuleExemptions") or []):
+        raise ExtendError("plans_differ", "the billing")
+    for key in ("ruleGroupId", "pricingGroupId"):
+        if (ending.raw.get(key) or None) != (other.raw.get(key) or None):
             raise ExtendError("plans_differ", key)
 
 
@@ -245,6 +285,8 @@ def decide(request: ExtendRequest, plans: list, child_end: date | None, invoices
     if to_end and len(ends) > 1:
         raise ExtendError("actual_end_unclear")
     final_to = ends.pop() if to_end else None
+    if final_to is not None and final_to <= boundary:
+        raise ExtendError("child_ends_before")      # "extending" would cut the ending plan short
     nxt_to = _day(nxt.to)
 
     extending = new_start > boundary
@@ -339,6 +381,8 @@ def _estimate_of_create(body: dict, rest, version: int, warnings: list[str]) -> 
         raise ExtendError("preview_empty")
     if spans([preview.plan]) != [[node["from"], node["to"]]]:
         raise ExtendError("preview_dates_differ")
+    if content(preview.plan.raw) != content(node):
+        raise ExtendError("preview_differs")
     warnings += [f"{w.key}: {w.warning.title or w.warning.message or ''}" for w in preview.warnings]
     return preview.plan.monthly_estimate
 
@@ -396,6 +440,12 @@ def propose(request: ExtendRequest, *, settings=None, rest=None, reader: Callabl
                                   _estimate_of_create(second, rest, version, warnings), "new plan"))
         if dropped:
             notes.append("Rounding adjustments are not carried over to the new plans; totals are Famly's own.")
+    if request.kind == FUNDING and content(ending.raw)["products"] != content(nxt.raw)["products"]:
+        notes.append("The add-on products (e.g. meals, activities) of the plan without funding do not apply while the "
+                     "child is funded.")
+    if d["invoicedTo"] is None and _day(nxt.from_) <= today:
+        warnings.append("The next plan has already started, but no Famly invoice for it was found. If it was invoiced "
+                        "(e.g. to a bill payer since removed from the child), reject this.")
     if d["finalTo"] and d["newStart"] != d["finalTo"]:
         notes.append("The new end date is after the child's actual end, so it stops at the actual end.")
     body = {"kind": request.kind, "childId": request.child_id, "currentEnd": request.current_end.isoformat(),
@@ -487,6 +537,10 @@ def _write(d: dict, creates: list[dict], plans: list, rest, reader, child_id: st
     def read() -> list:
         return _step("end_unreadable", update_id, lambda: reader(child_id).plans)
 
+    # What each plan that stays must still charge for at the end, by its start date (dates and ids may change).
+    kept = {str(p.from_)[:10]: content(p.raw) for p in plans if str(p.id) not in d["deleteIds"]}
+    if d["path"] == MOVE:
+        kept[d["newStart"]] = kept.pop(d["boundary"])
     if d["path"] == MOVE:
         nxt = next(p for p in plans if str(p.id) == d["nextId"])
         _step("end_move_failed", update_id, lambda: edit.move_plan_start(
@@ -516,9 +570,12 @@ def _write(d: dict, creates: list[dict], plans: list, rest, reader, child_id: st
         _step("end_create_failed" if number == 0 else "end_second_create_failed", update_id,
               lambda body=create: plan_runner.commit(body, version, confirm=True, allowed_child_ids={child_id},
                                                      client=rest))
+        kept[node["from"]] = content(node)
         made = edit.plan_on_span(read(), node["from"], node["to"])
-        if made is None or edit.booked_days(made.raw) != edit.booked_days(node) \
-                or funding_of(made.raw) != funding_of(node):
+        if made is None or content(made.raw) != content(node):
             raise _Stop("end_create_not_set" if number == 0 else "end_second_create_not_set")
-    if spans(read()) != d["expected"]:
+    after = read()
+    if spans(after) != d["expected"]:
         raise _Stop("end_not_set")
+    if {str(p.from_)[:10]: content(p.raw) for p in after} != kept:
+        raise _Stop("end_content_changed")

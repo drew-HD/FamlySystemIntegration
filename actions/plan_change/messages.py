@@ -66,6 +66,11 @@ HOLD_TEXT = {
                           "reaches them. Make them match, then queue it again.",
     "invoices_unreadable": "The child's Famly invoices could not all be read, so what has been invoiced is unknown.",
     "bill_payer_missing": "The child has no bill payer in Famly, so what has been invoiced is unknown.",
+    "invoices_gap": "A month of the next plan has no open Famly invoice although a later month has one. Check the "
+                    "child's invoices, then queue it again or change it by hand.",
+    "child_ends_before": "The child's end in Famly is on or before the current end date, so there is nothing to "
+                         "extend. Check the child's end date.",
+    "preview_differs": "Famly's preview of the new plan has other days, funding, discounts or products than asked.",
     "invoices_before_famly": "The next plan starts before January 2027 and Famly shows no invoice for it, but those "
                              "months may have been invoiced in Xero. Change it by hand.",
     "extension_all_invoiced": "Every month up to the new end date is already invoiced at the old price. Nothing to "
@@ -123,6 +128,8 @@ COMMIT_TEXT = {
                                  "read back as expected. Check the plans.",
     "end_not_set": "The change was sent, but the plan dates do not read back as approved. Check the plans for a gap "
                    "or an overlap.",
+    "end_content_changed": "The plan dates are right, but the days, funding, discounts or products of a plan read "
+                           "back differently from before. Check the plans.",
     "later_plan_not_set": "A later plan does not read back with the new days. Later plans after it were NOT changed.",
 }
 

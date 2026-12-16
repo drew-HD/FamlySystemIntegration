@@ -333,7 +333,7 @@ class HoldTests(Base):
         self.assertHeld("passes_another_plan", funding_pair("2027-09-01") + [plan("plan-base-02", "2027-09-01", None)])
         self.assertHeld("actual_end_unclear", funding_pair("2027-07-01"), child_end="2027-08-31")
         plans = [plan("plan-fund-01", "2026-09-01", "2027-09-01", funded=True), plan("plan-base-01", "2027-09-01", None)]
-        self.assertHeld("shorter_end_refused", plans, request("2027-01-10", "2027-08-31"), child_end="2027-01-05")
+        self.assertHeld("child_ends_before", plans, request("2027-01-10", "2027-08-31"), child_end="2027-01-05")
         plans[0] = plan("plan-fund-01", "2027-02-01", "2027-09-01", funded=True)      # would swallow the funded plan
         self.assertHeld("shorter_end_refused", plans, request("2027-01-15", "2027-08-31"))
 
@@ -355,6 +355,36 @@ class HoldTests(Base):
             for pair in pairs:
                 with self.subTest(code):
                     self.assertHeld(code, list(pair))
+
+    def test_rules_billing_and_times_must_match_too(self):
+        fund, base = funding_pair()
+        node = copy.deepcopy(base.raw)
+        node["ruleGroupId"] = "rule-2"
+        times = copy.deepcopy(base.raw)
+        times["planParts"][0]["sessionBookings"][0]["start"] = "09:00"
+        for other in (parse_plan(node), parse_plan(times),
+                      plan("plan-base-01", "2027-01-01", None, billing={"id": "ANNUALIZED_V2", "weeksOfCare": 38,
+                                                                        "invoices": 12})):
+            with self.subTest(other.raw["ruleGroupId"]):
+                self.assertHeld("plans_differ", [fund, other])
+
+    def test_an_extension_never_shortens_the_ending_plan(self):
+        self.invoices = [fees("2026-12-01", "2026-12-31")]
+        for end in ("2026-12-20", "2026-12-31"):
+            self.assertHeld("child_ends_before", funding_pair(), child_end=end)
+
+    def test_a_gap_between_invoiced_months_holds(self):
+        self.invoices = [fees("2027-01-01", "2027-01-31"), fees("2027-02-01", "2027-02-28", status=2),
+                         fees("2027-03-01", "2027-03-31")]
+        self.assertHeld("invoices_gap", funding_pair())
+        self.invoices = self.invoices[2:]                        # the first month missing
+        self.assertHeld("invoices_gap", funding_pair())
+        self.invoices = [fees("2027-01-01", "2027-03-31")]       # one line over three months is no gap
+        self.assertEqual(self.propose(FakeFamly(funding_pair())).decision["copyFrom"], "2027-04-01")
+
+    def test_started_plan_without_an_invoice_is_warned_about(self):
+        self.assertIn("no Famly invoice", self.propose(FakeFamly(funding_pair()), today=date(2027, 1, 20)).warnings[0])
+        self.assertEqual(self.propose(FakeFamly(funding_pair())).warnings, [])
 
     def test_months_billed_in_xero_before_famly_are_never_assumed_uninvoiced(self):
         plans = [plan("plan-fund-01", "2026-06-01", "2026-12-01", funded=True), plan("plan-base-01", "2026-12-01", None)]
@@ -493,6 +523,36 @@ class CommitGuardTests(Base):
         out = self.commit(famly, update_id)
         self.assertEqual(out.detail, "end_create_not_set")
         self.assertEqual(len(famly.writes()), 1)
+
+    def test_a_copy_saved_without_its_discount_is_not_applied(self):
+        self.invoices = [fees("2027-01-01", "2027-01-31")]
+        famly = FakeFamly([plan("plan-adv-001", "2026-09-01", "2027-01-01", adv=True),
+                           plan("plan-next-01", "2027-01-01", None)])
+        p = self.propose(famly, request(kind=extend.ADVANCED))
+        plan_update.approve(p.update_id, "U1")
+        post = famly.post
+
+        def no_discount(path, params=None, json_body=None):
+            out = post(path, params, json_body)
+            if params["preview"] == "false":
+                famly.nodes[-1]["planParts"][0]["discounts"] = []
+            return out
+        famly.post = no_discount
+        self.assertEqual(self.commit(famly, p.update_id).detail, "end_create_not_set")
+
+    def test_a_move_that_changes_a_plans_content_is_flagged(self):
+        famly = FakeFamly(funding_pair())
+        update_id = self.approved(famly)
+        send = famly.request
+
+        def drops_funding(method, path, params=None, json_body=None):
+            out = send(method, path, params, json_body)
+            if method == "PUT" and "preview" not in params:
+                famly.nodes[0]["publicFundingSettings"] = None
+            return out
+        famly.request = drops_funding
+        out = self.commit(famly, update_id)
+        self.assertEqual((out.status, out.detail), (update_store.NEEDS_ATTENTION, "end_content_changed"))
 
     def test_every_stop_code_has_a_message(self):
         import re
