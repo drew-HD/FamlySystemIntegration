@@ -1,0 +1,7 @@
+# READ-ONLY, INTERNAL API. A nursery's children: id, name (terminal and Slack only, never logged) and test flag.
+query AdhocDatesChildrenList($siteId: SiteId!, $filter: ChildrenListFilter, $limit: Int, $cursor: ChildOverviewListCursor) {
+  childrenList(siteId: $siteId, filter: $filter, limit: $limit, cursor: $cursor) {
+    children { id name { fullName } isTestChild }
+    next
+  }
+}

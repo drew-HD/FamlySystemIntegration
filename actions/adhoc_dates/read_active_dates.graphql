@@ -1,0 +1,11 @@
+# READ-ONLY, INTERNAL API. A child's start date, leave date and reason for leaving.
+query AdhocDatesActiveDates($childId: ChildId!) {
+  attendance {
+    childActiveDates {
+      readChildActiveDates(childId: $childId) {
+        startDate
+        endInfo { endDate additionalInfo reasonForLeaving { id name } }
+      }
+    }
+  }
+}

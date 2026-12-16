@@ -11,6 +11,7 @@
 - The only other Famly writers, and the HubSpot writers (one line each; the full rules are in the named file and bind just as if they were here):
   - Onboarding worker (`actions/onboard`): child, contact and bill payer CREATES, registry stage 4 JOIN (ONBOARD_JOIN), `child_creation` jobs, Parent role on created contacts (CONTACT_PARENT_ROLE); live mode + Slack Gate A. docs/pipelines/onboarding.md
   - Ad hoc worker and ad hoc invoice (`actions/adhoc`, `invoice.py`; ADHOC_MODE live, ADHOC_INVOICE=on, plan approval). docs/pipelines/adhoc.md
+  - Ad hoc leave dates (`actions/adhoc_dates`, `adhoc-leave-dates`, nightly: an ad hoc child's leave date and the Ad Hoc Only tag, only with no plan now or ahead; ADHOC_LEAVE_DATES=live + --confirm, no gate). docs/pipelines/adhoc.md
   - Deposits (`actions/deposit`: deposit ADDS and invoices only, plus the deal's `famly_deposit_status` in HubSpot incl. `deposit_paid` once installment 1 is paid, or 10 minutes after `deposit_added` for a £0 deposit (nothing written to Famly); DEPOSIT_MODE live, Slack approval). docs/pipelines/deposits.md
   - Automatic invoicing (`actions/billing_setup`: `updateBillPayerSetups` only; BILL_PAYER_AUTO_INVOICING=on). docs/pipelines/billing-setup.md
   - Enrolment form (`actions/enrolment_form`: `sendEmailForRecipients` for one new child, once, no gate; ENROLMENT_FORM=on; onboarding (not child_creation) and ad hoc new children with a contact). docs/pipelines/onboarding.md

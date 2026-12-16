@@ -41,6 +41,7 @@ class Purchase:
     total: str | None
     note: str | None
     bookings: list = field(default_factory=list)
+    session_days: list = field(default_factory=list)   # YYYY-MM-DD, sessions only (no products)
 
     @property
     def pending(self) -> bool:
@@ -89,6 +90,7 @@ def parse(raw: dict, site: str) -> Purchase | None:
         rejected_at=raw.get("rejectedAt"), rejected_by=_name(raw.get("rejectedBy")),
         rejection_message=raw.get("rejectionMessage"), total=raw.get("total"), note=raw.get("note"),
         bookings=_bookings(raw),
+        session_days=sorted(b["purchaseDate"] for b in raw.get("sessionBookings") or [] if b.get("purchaseDate")),
     )
 
 
