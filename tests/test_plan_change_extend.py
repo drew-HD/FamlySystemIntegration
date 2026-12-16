@@ -563,6 +563,31 @@ class CommitGuardTests(Base):
             self.assertIn(code, messages.HOLD_TEXT)
 
 
+class ProbeTests(Base):
+    def probe(self, famly, step, **kw):
+        from actions.plan_update import probe
+        lines = []
+        with mock.patch.object(probe, "load_test_children"), \
+                mock.patch.object(probe, "verify_test_children", return_value={"HDCITY": CHILD}):
+            result = probe.run("HDCITY", step, rest=famly, reader=famly.reader, today=date(2027, 1, 20), confirm=True,
+                               out=lines.append, reports_dir=Path(self.tmp.name), **kw)
+        return result, lines
+
+    def test_a_started_plan_moves_only_with_started_and_content_is_compared(self):
+        famly = FakeFamly(funding_pair())
+        with self.assertRaises(ed.EditRefused):
+            self.probe(famly, "move-start", plan_id="plan-base-01", new_from=date(2027, 9, 1))
+        self.assertEqual(famly.writes(), [])
+        result, _ = self.probe(famly, "move-start", plan_id="plan-base-01", new_from=date(2027, 9, 1), started=True)
+        self.assertEqual(result["contentChanged"], {"moved plan": [], "previous plan": []})
+
+    def test_copy_reads_back(self):
+        famly = FakeFamly(funding_pair())
+        result, _ = self.probe(famly, "copy", plan_id="plan-fund-01", new_from=date(2027, 3, 1))
+        self.assertTrue(result["created"])
+        self.assertEqual(result["contentChanged"], {"copy": []})
+
+
 class EditorFlagTests(unittest.TestCase):
     def test_a_started_plan_needs_the_flag(self):
         plans, later = funding_pair(), date(2027, 1, 20)

@@ -441,8 +441,8 @@ def propose(request: ExtendRequest, *, settings=None, rest=None, reader: Callabl
         if dropped:
             notes.append("Rounding adjustments are not carried over to the new plans; totals are Famly's own.")
     if request.kind == FUNDING and content(ending.raw)["products"] != content(nxt.raw)["products"]:
-        notes.append("The add-on products (e.g. meals, activities) of the plan without funding do not apply while the "
-                     "child is funded.")
+        notes.append("The funded plan and the plan without funding have different add-on products (e.g. meals, "
+                     "activities); each period keeps its own plan's products.")
     if d["invoicedTo"] is None and _day(nxt.from_) <= today:
         warnings.append("The next plan has already started, but no Famly invoice for it was found. If it was invoiced "
                         "(e.g. to a bill payer since removed from the child), reject this.")

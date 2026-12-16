@@ -40,6 +40,28 @@ def _plans(reader, child_id: str) -> list:
     return sorted(reader(child_id).plans, key=lambda p: str(p.from_ or ""))
 
 
+def content_changes(before_node: dict, after_node: dict) -> list[str]:
+    """What a save changed besides dates and ids: field names only (plan_change.extend.content, plus `fundable`,
+    charge rule exemptions and rounding adjustments, which the pipeline does not compare yet)."""
+    from actions.plan_change.extend import content
+
+    def extra(node: dict) -> dict:
+        parts = node.get("planParts") or []
+        return {"fundable": sorted(repr((b.get("sessionId"), b.get("day"), b.get("fundable")))
+                                   for p in parts for b in p.get("sessionBookings") or []),
+                "exemptions": [p.get("chargeRuleExemptions") or [] for p in parts],
+                "adjustments": [p.get("totalAdjustments") or [] for p in parts]}
+
+    a, b = {**content(before_node), **extra(before_node)}, {**content(after_node), **extra(after_node)}
+    return [key for key in a if a[key] != b[key]]
+
+
+def _report_content(result: dict, out, label: str, before_node: dict, plan) -> None:
+    changed = ["plan not found"] if plan is None else content_changes(before_node, plan.raw)
+    result.setdefault("contentChanged", {})[label] = changed
+    out(f"check: {label} changed by the save (dates apart) = {', '.join(changed) or 'nothing'}")
+
+
 def run(site: str, step: str, *, rest, plan_id: str | None = None, new_from: date | None = None,
         new_to: date | None = None, after: date | None = None, confirm: bool = False, days: list | None = None, today: date | None = None, out: Callable[[str], None] = print,
         reader=None, store_path=None, reports_dir: Path | None = None, started: bool = False) -> dict:
@@ -76,6 +98,10 @@ def run(site: str, step: str, *, rest, plan_id: str | None = None, new_from: dat
             prev = earlier[-1] if earlier else None
             joined = prev is not None and _span(prev)[1] == new_from.isoformat()
             moved_ok = edit.plan_on_span(after, new_from, target.to) is not None    # Famly reissues the id
+            _report_content(result, out, "moved plan", target.raw, edit.plan_on_span(after, new_from, target.to))
+            old_prev = next((p for p in before if prev is not None and _span(p)[0] == _span(prev)[0]), None)
+            if old_prev is not None:
+                _report_content(result, out, "previous plan", old_prev.raw, prev)
             result.update({"previousPlanEndsOnNewStart": joined, "planStartsOnNewStart": moved_ok})
             out(f"check: plan starts on {new_from} = {moved_ok}; previous plan ends on it = {joined}")
         else:
@@ -95,6 +121,7 @@ def run(site: str, step: str, *, rest, plan_id: str | None = None, new_from: dat
             rows += [("after", p.id, *_span(p)) for p in after_plans]
             ok = edit.plan_on_span(after_plans, target.from_, new_to) is not None   # Famly reissues the id
             result["planEndsOnNewTo"] = ok
+            _report_content(result, out, "plan", target.raw, edit.plan_on_span(after_plans, target.from_, new_to))
             out(f"check: plan ends on {new_to} = {ok}")
         else:
             out("preview only (no --confirm): nothing was saved")
@@ -157,6 +184,8 @@ def run(site: str, step: str, *, rest, plan_id: str | None = None, new_from: dat
             for p in after_plans:
                 out(f"  {p.id}  {_span(p)[0]} .. {_span(p)[1]}")
             result["created"] = [body["plan"]["from"], body["plan"]["to"]] in spans(after_plans)
+            _report_content(result, out, "copy", body["plan"],
+                            edit.plan_on_span(after_plans, body["plan"]["from"], body["plan"]["to"]))
             out(f"check: the copy reads back on its dates = {result['created']}")
         else:
             out("preview only (no --confirm): nothing was created")
