@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 
 from core import xero
 
-from . import contacts, invoices
+from . import archive, contacts, invoices
 
 
 @dataclass
@@ -31,6 +31,29 @@ def _site_id(site: str):
     return entry.get("institutionId") if isinstance(entry, dict) else None
 
 
+def active_children(site_id: str, gql) -> set:
+    """Ids of the site's children active today or later (a malformed list raises)."""
+    from actions.pull_roster.runner import fetch_children_and_contacts
+    try:
+        children, _ = fetch_children_and_contacts([site_id], client=gql, time_range=archive.today_onwards(),
+                                                  strict=True)
+    except ValueError as exc:
+        raise xero.XeroError(str(exc)) from None
+    return {c.id for c in children if c.id}
+
+
+def archive_site(site: str, gql, live: bool, post, codes: set | None = None, cap: int | None = None) -> SiteResult:
+    site_id = _site_id(site)
+    if not site_id:
+        return SiteResult(summary="refused: no institution id")
+    try:
+        rows = archive.run_site(site, contacts.read_bill_payers(gql, site_id), active_children(site_id, gql),
+                                xero.XeroClient(site), live, post, codes=codes, cap=cap)
+    except (xero.XeroError, xero.XeroConfigError) as exc:
+        return SiteResult(summary=f"failed: {exc}")
+    return SiteResult(rows=rows, summary=dict(Counter(r.outcome for r in rows)))
+
+
 def contacts_site(site: str, gql, live: bool, post, limit: int | None = None) -> SiteResult:
     from actions.onboard_dry_run.urn import SITE_URN_CODES
     from actions.pull_roster.runner import fetch_children_and_contacts
@@ -41,7 +64,8 @@ def contacts_site(site: str, gql, live: bool, post, limit: int | None = None) ->
         children, _ = fetch_children_and_contacts([site_id], client=gql)
         payers = contacts.read_bill_payers(gql, site_id)
         urns = {c.id: c.external_id for c in children if c.id}
-        rows = contacts.run_site(site, suffix, payers, urns, xero.XeroClient(site), live, post, limit=limit)
+        rows = contacts.run_site(site, suffix, payers, urns, xero.XeroClient(site), live, post, limit=limit,
+                                 active_children=active_children(site_id, gql))
     except (xero.XeroError, xero.XeroConfigError) as exc:
         show_rejections(site)
         return SiteResult(summary=f"failed: {exc}")

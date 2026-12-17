@@ -251,6 +251,28 @@ def set_invoice(famly_invoice_id: str, site: str, status: str, path: Path | None
     return changed
 
 
+def note_invoice_payer(famly_invoice_id: str, bill_payer_id: str, path: Path | None = None) -> None:
+    """Fill in the bill payer of a row that has none (a held invoice is stored without one)."""
+    with connect(path) as conn:
+        conn.execute("UPDATE invoices SET bill_payer_id = ? WHERE famly_invoice_id = ? AND bill_payer_id IS NULL",
+                     (bill_payer_id, famly_invoice_id))
+
+
+def unfinished_invoice_payers(site: str, path: Path | None = None) -> set[str]:
+    """Bill payers of this site's held or pending invoices, or pushed ones with a note (changed, void refused).
+    "" is in the set when such an invoice has no bill payer stored."""
+    with connect(path) as conn:
+        rows = conn.execute("SELECT DISTINCT bill_payer_id FROM invoices WHERE site = ? AND (status IN (?, ?) OR "
+                            "(status = ? AND note IS NOT NULL))",
+                            (site, INV_PENDING, INV_HELD, INV_PUSHED)).fetchall()
+    return {r["bill_payer_id"] or "" for r in rows}
+
+
+def shared_rows(path: Path | None = None) -> list[dict]:
+    with connect(path) as conn:
+        return [dict(r) for r in conn.execute("SELECT * FROM shared_codes")]
+
+
 def pushed_invoices(path: Path | None = None) -> list[dict]:
     """Every pushed invoice: famly id, site, Xero id and number, bill payer id, total (ids and numbers only)."""
     with connect(path) as conn:

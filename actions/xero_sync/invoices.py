@@ -66,6 +66,7 @@ HOLD_TEXT = {
     "negative_total": "its total is negative",
     "no_xero_contact": "its bill payer has no linked Xero contact",
     "xero_rejected": "Xero rejected the invoice",
+    "contact_archived": "its Xero contact is archived and Xero refused to unarchive it: unarchive it by hand",
     "duplicate_in_xero": "more than one Xero invoice has its reference",
     "changed_after_push": "it changed in Famly after it was pushed to Xero (not updated; check it)",
     "void_rejected": "it was cancelled in Famly but Xero refused to void it (paid?)",
@@ -434,6 +435,8 @@ class SiteRun:
         if existing:
             created = existing[0]
         else:
+            if not self._unarchive(plan, contact_id):
+                return self.hold(plan.famly_id, plan.invoice_no, "contact_archived", plan.total)
             try:
                 created = self.client.create_invoice(plan.xero_invoice(contact_id))
             except xero.XeroError as exc:
@@ -448,6 +451,21 @@ class SiteRun:
         journal_note = self._advance_journals(plan)
         return Row(plan.famly_id, plan.invoice_no, self.site, PUSHED, plan.total, created["InvoiceID"],
                    ";".join(n for n in (_note(plan), journal_note) if n))
+
+    def _unarchive(self, plan: Plan, contact_id: str) -> bool:
+        """Xero takes no invoice for an archived contact: make it active first (archive.py archives it again once
+        everything is settled). False when Xero refuses."""
+        if self.client.get_contact(contact_id).get("ContactStatus") != "ARCHIVED":
+            return True
+        try:
+            self.client.save_contact({"ContactStatus": "ACTIVE"}, contact_id)
+        except xero.XeroError as exc:
+            if exc.status_code != 400:
+                raise
+            self.rejections.append((plan.invoice_no, exc.validation))
+            return False
+        logger.info("xero invoices: contact %s unarchived for famly invoice %s", contact_id, plan.famly_id)
+        return True
 
     def _advance_journals(self, plan: Plan) -> str:
         for month, cents in sorted(plan.advance.items()):
@@ -636,6 +654,8 @@ def run_site(site: str, invoices: list[dict], urns: dict, client, live: bool, po
     try:
         for inv in chosen[:limit] if limit else chosen:
             run.rows.append(run.one(inv, urns))
+            if live and inv.get("id") and inv.get("billPayerId"):
+                store.note_invoice_payer(str(inv["id"]), str(inv["billPayerId"]), store_path)
         run.release_7100()
     finally:
         if run.new_holds:

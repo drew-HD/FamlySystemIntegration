@@ -23,6 +23,7 @@ Add new entries as one or two lines, in the pipeline file when there is one. Whe
 - PLAN_FLAG_LEGACY_WRITE (default on; `off` stops writing famly_plan_uploaded), ONBOARD_SCOPE_LEAVE_AFTER (default 2026-01-01).
 - FAMLY_SYNC_BILL_PAYER on | off (default off; the contact sync moves the HubSpot Bill Payer label only when on and FAMLY_SYNC_MODE=live).
 - XERO_AUTO_SYNC on | off (default off): `xero-sync-run --confirm` (cron) runs the Xero contacts + invoice syncs from Famly webhooks; needs XERO_SYNC_MODE=live too.
+- XERO_CONTACT_ARCHIVE on | off (default off): the nightly `xero-sync-run --all` archives the Xero contacts of inactive families with nothing owed.
 - XERO_SLACK_USER (Slack user id, unset = channel): the Xero sync's Slack messages and invoice decisions go to that person's DM.
 - HUBSPOT_OWNER_SLACK `hubspotOwnerId=SlackUserId,...` (unset = no cc): the deal owner is cc'd on per-deal Slack messages (onboarding, ad hoc, deposits, plan change, plan preview/status).
 - ADVANCED_FEE_INVOICE_SLACK (Slack user id, unset = no tag; set in prod 2026-12-16): tagged on the request to create an advanced fee invoice.

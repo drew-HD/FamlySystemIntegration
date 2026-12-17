@@ -173,6 +173,18 @@ class FakeXero:
         self.invoices, self.journals = list(invoices), list(journals)
         self.writes, self.fail_invoice, self.fail_after = [], None, None
         self.n = 0
+        self.contact_status, self.fail_contact = "ACTIVE", None
+
+    def get_contact(self, contact_id):
+        return {"ContactID": contact_id, "ContactStatus": self.contact_status}
+
+    def save_contact(self, body, contact_id=None):
+        xero.check_write("POST", f"/api.xro/2.0/Contacts/{UUID}", {"Contacts": [body]})
+        self.writes.append(("contact", body))
+        if self.fail_contact:
+            raise self.fail_contact
+        self.contact_status = body["ContactStatus"]
+        return self.get_contact(contact_id)
 
     def _id(self):
         self.n += 1

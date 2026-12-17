@@ -44,12 +44,14 @@ CREATED, WOULD_CREATE = "created", "would_create"
 HELD = "held"
 SHARED, WOULD_SHARE = "shared", "would_share"  # a duplicate Famly payer uses its primary's code and contact
 CODE_RESTORED, WOULD_RESTORE_CODE = "code_restored", "would_restore_code"
-LINKED_OUTCOMES = {LINKED_OK, NAME_UPDATED, LINKED_EXISTING, CREATED, CODE_RESTORED}
+LINKED_ARCHIVED = "linked_archived"  # an inactive family's archived contact: left as it is (archive.py)
+LINKED_OUTCOMES = {LINKED_OK, NAME_UPDATED, LINKED_EXISTING, CREATED, CODE_RESTORED, LINKED_ARCHIVED}
 # hold notes
 AMBIGUOUS = "ambiguous"
 ALREADY_CODED, XERO_REJECTED = "email_used_by_other_payer", "xero_rejected"
 PRIMARY_HELD, SHARE_BROKEN = "duplicate_primary_held", "shared_payer_no_longer_duplicate"
 CODE_CONTACT_MISSING = "code_contact_missing"
+UNARCHIVE_REFUSED = "unarchive_refused"
 HOLD_TEXT = {
     AMBIGUOUS: "its code is on more than one Xero contact",
     ALREADY_CODED: "another bill payer (different name) has the same email",
@@ -57,6 +59,7 @@ HOLD_TEXT = {
     PRIMARY_HELD: "it duplicates another bill payer (same name and email) that is held",
     SHARE_BROKEN: "it shares another bill payer's Xero contact but no longer has the same name and email",
     CODE_CONTACT_MISSING: "it was linked, but no Xero contact has its code any more",
+    UNARCHIVE_REFUSED: "it has an active child but Xero refused to unarchive its contact: unarchive it by hand",
 }
 
 
@@ -93,7 +96,9 @@ def read_bill_payers(gql, site_id: str) -> list[BillPayer]:
         body = gql.execute(query_path=BILL_PAYERS_QUERY, variables={"siteIds": [site_id], "next": cursor},
                            operation_name="XeroSyncBillPayers")
         listing = ((body.get("data") or {}).get("billPayers") or {}).get("listBySiteIds") or {}
-        for n in listing.get("result") or []:
+        if not isinstance(listing.get("result"), list):  # never a partial list: a payer not listed counts as gone
+            raise xero.XeroError("Famly's bill payer list has an unknown shape")
+        for n in listing["result"]:
             if not isinstance(n, dict) or n.get("deletedAt") or not n.get("billPayerId"):
                 continue
             kids = [c.get("childId") for c in n.get("children") or [] if isinstance(c, dict) and c.get("childId")]
@@ -200,7 +205,8 @@ class Row:
 
 class SiteSync:
     def __init__(self, site: str, suffix: str, client, live: bool, post: Callable[[str], None],
-                 store_path: Path | None = None):
+                 store_path: Path | None = None, active: set | None = None):
+        self.active = active  # ids of payers with an active or future child; None = not known, all count as active
         self.site, self.suffix, self.client, self.live, self.post = site, suffix, client, live, post
         self.store_path = store_path
         self.contacts: list[dict] = []
@@ -348,6 +354,10 @@ class SiteSync:
     def _linked(self, payer: BillPayer, code: str, contact: dict) -> Row:
         cid = contact.get("ContactID", "")
         archived = contact.get("ContactStatus") == "ARCHIVED"
+        if archived and self.active is not None and payer.id not in self.active:
+            if self.live:
+                store.mark_linked(payer.id, cid, self.store_path)
+            return Row(payer.id, self.site, LINKED_ARCHIVED, code, cid)
         if archived or (payer.name and str(contact.get("Name") or "").strip() != payer.name
                         and not self._name_taken(payer.name, contact)):
             if not self.live:
@@ -360,7 +370,7 @@ class SiteSync:
             except xero.XeroError as exc:
                 if exc.status_code == 400:
                     self.rejections.append((payer, exc.validation))
-                    return self.hold(payer, XERO_REJECTED, code)
+                    return self.hold(payer, UNARCHIVE_REFUSED if archived else XERO_REJECTED, code)
                 raise
             store.mark_linked(payer.id, cid, self.store_path)
             return Row(payer.id, self.site, NAME_UPDATED, code, cid)
@@ -373,13 +383,20 @@ rejections: list[tuple] = []  # the last run_site's Xero rejections, for the CLI
 
 
 def run_site(site: str, suffix: str, payers: list[BillPayer], urns_by_child: dict, client, live: bool,
-             post: Callable[[str], None], limit: int | None = None, store_path: Path | None = None) -> list[Row]:
+             post: Callable[[str], None], limit: int | None = None, store_path: Path | None = None,
+             active_children: set | None = None) -> list[Row]:
+    """`active_children`: ids of the children active today or later; an archived contact is unarchived only for a
+    payer with one of them (None = any payer)."""
     rejections.clear()  # first, so a failed load never shows the previous site's rejections
-    sync = SiteSync(site, suffix, client, live, post, store_path)
+    primary_of = duplicates(payers, store_path)  # grouped over ALL payers, so --limit never splits a pair
+    active = None
+    if active_children is not None:
+        active = {p.id for p in payers if active_children & set(p.child_ids)}
+        active |= {primary_of[i] for i in active if i in primary_of}  # one contact for both
+    sync = SiteSync(site, suffix, client, live, post, store_path, active)
     sync.load()
     sync.reserve(payers)
     rows = []
-    primary_of = duplicates(payers, store_path)  # grouped over ALL payers, so --limit never splits a pair
     chosen = list(payers[:limit] if limit else payers)
     chosen_ids = {p.id for p in chosen}
     by_id = {p.id: p for p in payers}

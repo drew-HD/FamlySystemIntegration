@@ -59,6 +59,7 @@ from actions.xero_probe.cli import Probe as xero_probe
 from actions.xero_sync.cli import ContactsSync as xero_contacts_sync
 from actions.xero_sync.cli import InvoicesSync as xero_invoices_sync
 from actions.xero_sync.cli import AutoSync as xero_sync_run
+from actions.xero_sync.cli import ContactsArchive as xero_contacts_archive
 from actions.deposit import cli_invoice_probe as deposit_invoice_probe
 from actions.deposit.cli import Backfill as deposit_backfill
 from actions.deposit.cli import Enqueue as deposit_enqueue
@@ -155,6 +156,7 @@ ACTIONS = [
     famly_bill_payer_ref_probe,
     xero_contacts_sync,
     xero_invoices_sync,
+    xero_contacts_archive,
     xero_sync_run,
     famly_invoice_probe,
     deposit_enqueue,
