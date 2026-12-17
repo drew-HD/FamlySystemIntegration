@@ -47,7 +47,8 @@ def archive_site(site: str, gql, live: bool, post, codes: set | None = None, cap
     if not site_id:
         return SiteResult(summary="refused: no institution id")
     try:
-        rows = archive.run_site(site, contacts.read_bill_payers(gql, site_id), active_children(site_id, gql),
+        rows = archive.run_site(site, contacts.read_bill_payers(gql, site_id, strict=True),
+                                active_children(site_id, gql),
                                 xero.XeroClient(site), live, post, codes=codes, cap=cap)
     except (xero.XeroError, xero.XeroConfigError) as exc:
         return SiteResult(summary=f"failed: {exc}")
@@ -65,7 +66,7 @@ def contacts_site(site: str, gql, live: bool, post, limit: int | None = None) ->
         payers = contacts.read_bill_payers(gql, site_id)
         urns = {c.id: c.external_id for c in children if c.id}
         rows = contacts.run_site(site, suffix, payers, urns, xero.XeroClient(site), live, post, limit=limit,
-                                 active_children=active_children(site_id, gql))
+                                 active_children=lambda: active_children(site_id, gql))
     except (xero.XeroError, xero.XeroConfigError) as exc:
         show_rejections(site)
         return SiteResult(summary=f"failed: {exc}")

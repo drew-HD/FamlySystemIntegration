@@ -93,8 +93,9 @@ WRITE_PATH = re.compile(rf"/api\.xro/2\.0/(Invoices|Contacts|ManualJournals)(/{_
 JOURNAL_ACCOUNTS = frozenset({"1000", "7100", "7102"})
 # What keeps a contact from being archived: anything not in one of these statuses.
 SETTLED_STATUSES = frozenset({"PAID", "VOIDED", "DELETED"})
-OPEN_ITEM_READS = (("Invoices", {"Statuses": "DRAFT,SUBMITTED,AUTHORISED"}), ("CreditNotes", {}), ("Overpayments", {}),
-                   ("Prepayments", {}))
+OPEN_ITEM_READS = (("Invoices", {"Statuses": "DRAFT,SUBMITTED,AUTHORISED", "order": "InvoiceID"}),
+                   ("CreditNotes", {"order": "CreditNoteID"}), ("Overpayments", {"order": "OverpaymentID"}),
+                   ("Prepayments", {"order": "PrepaymentID"}))
 JOURNAL_VOID_KEYS = frozenset({"ManualJournalID", "Status"})
 
 
@@ -369,10 +370,6 @@ class XeroClient:
             if len(rows) < 100:
                 return out
         raise XeroError(f"more than {max_pages} pages of contacts")
-
-    def get_contact(self, contact_id: str) -> dict:
-        body = self.get(f"{ACCOUNTING}/Contacts/{contact_id}", tenant_id=self.tenant_id())
-        return self._one(body, "Contacts", "ContactID")
 
     def open_contact_ids(self, max_pages: int = 200) -> set[str]:
         """Contacts with anything unsettled: an invoice or bill not paid/voided, or a credit note, overpayment or

@@ -89,8 +89,9 @@ def recipient_email(payer_name: str, recipients: list) -> str:
     return named.pop() if len(named) == 1 else ""
 
 
-def read_bill_payers(gql, site_id: str) -> list[BillPayer]:
-    """Live payers with a child; a payer with no email takes `recipient_email` (Famly is never written)."""
+def read_bill_payers(gql, site_id: str, strict: bool = False) -> list[BillPayer]:
+    """Live payers with a child; a payer with no email takes `recipient_email` (Famly is never written).
+    `strict` (archiving, where a payer not listed counts as gone): a malformed payer or child raises."""
     out, cursor = [], None
     while True:
         body = gql.execute(query_path=BILL_PAYERS_QUERY, variables={"siteIds": [site_id], "next": cursor},
@@ -99,6 +100,8 @@ def read_bill_payers(gql, site_id: str) -> list[BillPayer]:
         if not isinstance(listing.get("result"), list):  # never a partial list: a payer not listed counts as gone
             raise xero.XeroError("Famly's bill payer list has an unknown shape")
         for n in listing["result"]:
+            if strict and not _readable(n):
+                raise xero.XeroError("Famly's bill payer list has an unreadable bill payer")
             if not isinstance(n, dict) or n.get("deletedAt") or not n.get("billPayerId"):
                 continue
             kids = [c.get("childId") for c in n.get("children") or [] if isinstance(c, dict) and c.get("childId")]
@@ -113,6 +116,14 @@ def read_bill_payers(gql, site_id: str) -> list[BillPayer]:
         cursor = listing.get("next")
         if not cursor:
             return out
+
+
+def _readable(n) -> bool:
+    if not isinstance(n, dict) or not n.get("billPayerId"):
+        return False
+    kids = n.get("children")
+    return bool(n.get("deletedAt")) or (isinstance(kids, list)
+                                        and all(isinstance(c, dict) and c.get("childId") for c in kids))
 
 
 def _account(c: dict) -> str:
@@ -205,8 +216,8 @@ class Row:
 
 class SiteSync:
     def __init__(self, site: str, suffix: str, client, live: bool, post: Callable[[str], None],
-                 store_path: Path | None = None, active: set | None = None):
-        self.active = active  # ids of payers with an active or future child; None = not known, all count as active
+                 store_path: Path | None = None):
+        self.active: set | None = None  # ids of payers with an active or future child; None = not known, all count as active
         self.site, self.suffix, self.client, self.live, self.post = site, suffix, client, live, post
         self.store_path = store_path
         self.contacts: list[dict] = []
@@ -384,17 +395,19 @@ rejections: list[tuple] = []  # the last run_site's Xero rejections, for the CLI
 
 def run_site(site: str, suffix: str, payers: list[BillPayer], urns_by_child: dict, client, live: bool,
              post: Callable[[str], None], limit: int | None = None, store_path: Path | None = None,
-             active_children: set | None = None) -> list[Row]:
-    """`active_children`: ids of the children active today or later; an archived contact is unarchived only for a
-    payer with one of them (None = any payer)."""
+             active_children: Callable[[], set] | None = None) -> list[Row]:
+    """`active_children()`: ids of the children active today or later, read only when a coded contact is archived: it
+    is unarchived only for a payer with one of them (None = any payer). An empty answer raises."""
     rejections.clear()  # first, so a failed load never shows the previous site's rejections
     primary_of = duplicates(payers, store_path)  # grouped over ALL payers, so --limit never splits a pair
-    active = None
-    if active_children is not None:
-        active = {p.id for p in payers if active_children & set(p.child_ids)}
-        active |= {primary_of[i] for i in active if i in primary_of}  # one contact for both
-    sync = SiteSync(site, suffix, client, live, post, store_path, active)
+    sync = SiteSync(site, suffix, client, live, post, store_path)
     sync.load()
+    if active_children is not None and any(c.get("ContactStatus") == "ARCHIVED" for c in sync.by_code.values()):
+        kids = active_children()
+        if not kids:
+            raise xero.XeroError("Famly listed no active children")
+        sync.active = {p.id for p in payers if kids & set(p.child_ids)}
+        sync.active |= {primary_of[i] for i in sync.active if i in primary_of}  # one contact for both
     sync.reserve(payers)
     rows = []
     chosen = list(payers[:limit] if limit else payers)

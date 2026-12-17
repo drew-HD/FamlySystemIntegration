@@ -154,7 +154,7 @@ class WayBackTests(Tmp):
 
     def run_contacts(self, payers, active):
         return cs.run_site("HDCW", "CW", payers, {}, self.client, True, self.posts.append, store_path=self.path,
-                           active_children=set(active))
+                           active_children=lambda: set(active))
 
     def test_inactive_left_archived_with_no_write_or_hold(self):
         rows = self.run_contacts([payer()], {"other"})
@@ -166,6 +166,12 @@ class WayBackTests(Tmp):
     def test_active_again_is_unarchived(self):
         self.run_contacts([payer()], {"c1"})
         self.assertEqual(self.client.saves[0][1]["ContactStatus"], "ACTIVE")
+
+    def test_active_children_read_only_when_needed_and_never_empty(self):
+        with self.assertRaises(xero.XeroError):
+            self.run_contacts([payer()], set())
+        self.client.contacts[0]["ContactStatus"] = "ACTIVE"
+        self.run_contacts([payer()], set())  # nothing archived: not read, so no error
 
     def test_sharer_active_unarchives_the_primarys_contact(self):
         twins = [payer("bp1", kids=("left",)), payer("bp2", kids=("c2",))]  # same name and email
@@ -191,12 +197,13 @@ class InvoiceTests(SyncBase):
     def test_refused_unarchive_holds_the_invoice(self):
         client = InvoicesFake()
         client.contact_status, client.fail_contact = "ARCHIVED", xero.XeroError("bad", 400, ["no"])
-        run = self.run_site(client, [inv([line("PURCHASE", 5.0)])])
+        for _ in range(2):
+            run = self.run_site(client, [inv([line("PURCHASE", 5.0)])])
         self.assertEqual((run.rows[0].outcome, run.rows[0].note), (iv.HELD, "contact_archived"))
-        self.assertEqual(self.kinds(client), ["contact"])
+        self.assertEqual((self.kinds(client), len(self.posts)), (["contact"] * 2, 1))  # told once
         client.fail_contact = None  # unarchived (or allowed) later: pushed once
         self.run_site(client, [inv([line("PURCHASE", 5.0)])])
-        self.assertEqual(self.kinds(client), ["contact", "contact", "invoice"])
+        self.assertEqual(self.kinds(client), ["contact"] * 3 + ["invoice"])
 
     def test_held_invoice_gets_its_payer_stored(self):
         self.run_site(InvoicesFake(), [inv([line("PURCHASE", 5.0)], amount=9.0)])
@@ -251,7 +258,7 @@ class FamlyReadTests(Tmp):
         gql = self.gql({"result": [{"id": "c1"}], "next": None})
         self.assertEqual(runs.active_children("site", gql), {"c1"})
         self.assertEqual(gql.execute.call_args.kwargs["variables"]["timeRange"], archive.today_onwards())
-        for bad in (None, {}, {"result": None}):
+        for bad in (None, {}, {"result": None}, {"result": [{"id": "c1"}, {"id": None}]}, {"result": ["x"]}):
             with self.subTest(bad=bad), self.assertRaises(xero.XeroError):
                 runs.active_children("site", self.gql(bad))
 
@@ -259,6 +266,20 @@ class FamlyReadTests(Tmp):
         for bad in (None, {}, {"result": None}):
             with self.subTest(bad=bad), self.assertRaises(xero.XeroError):
                 cs.read_bill_payers(self.gql(bad), "site")
+
+
+    def test_archiving_never_takes_an_unreadable_payer_for_a_gone_one(self):
+        good = {"billPayerId": "bp1", "children": [{"childId": "c1"}]}
+        for bad in ("x", {"children": []}, {"billPayerId": "bp2", "children": None},
+                    {"billPayerId": "bp2", "children": [{"childId": None}]}):
+            with self.subTest(bad=bad), mock.patch.object(runs, "_site_id", return_value="s"), \
+                    mock.patch.object(archive, "run_site") as run:
+                out = runs.archive_site("HDCW", self.gql({"result": [good, bad], "next": None}), True, None)
+                self.assertFalse(out.ok)
+                run.assert_not_called()
+        fine = [good, {"billPayerId": "bp3", "children": []}, {"billPayerId": "bp4", "deletedAt": "x"}]
+        got = cs.read_bill_payers(self.gql({"result": fine, "next": None}), "s", strict=True)
+        self.assertEqual([p.id for p in got], ["bp1"])
 
 
 class NightlyTests(AutoBase):

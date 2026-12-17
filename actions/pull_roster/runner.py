@@ -183,7 +183,7 @@ def fetch_children_and_contacts(
     PAST AND FUTURE CHILDREN ARE INCLUDED (see ROSTER_TIME_RANGE). The cache
     therefore also holds the contacts of children who have left or not yet
     started. `time_range` narrows that (e.g. from today: only children active
-    today or later). `strict`: a malformed page raises ValueError instead of
+    today or later). `strict`: a malformed page or child raises ValueError instead of
     silently ending the list.
 
     Raises:
@@ -221,6 +221,8 @@ def fetch_children_and_contacts(
             child, node_contacts = _parse_child_and_contacts(node)
             if child is not None and child.id:
                 children.append(child)
+            elif strict:
+                raise ValueError("Famly's child list has a child without an id")
             for contact in node_contacts:
                 if contact.id and contact.id not in contacts_by_id:
                     contacts_by_id[contact.id] = contact
