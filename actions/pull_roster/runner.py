@@ -172,7 +172,7 @@ def _parse_child_and_contacts(
 
 
 def fetch_children_and_contacts(
-    site_ids: list[str], client: GraphQLClient | None = None
+    site_ids: list[str], client: GraphQLClient | None = None, time_range: dict | None = None, strict: bool = False
 ) -> tuple[list[store.ChildRow], list[store.ContactRow]]:
     """Every child (and every one of their contacts) across `site_ids`.
 
@@ -182,7 +182,9 @@ def fetch_children_and_contacts(
 
     PAST AND FUTURE CHILDREN ARE INCLUDED (see ROSTER_TIME_RANGE). The cache
     therefore also holds the contacts of children who have left or not yet
-    started.
+    started. `time_range` narrows that (e.g. from today: only children active
+    today or later). `strict`: a malformed page or child raises ValueError instead of
+    silently ending the list.
 
     Raises:
         GraphQLError / GraphQLHTTPError: propagated deliberately, uncaught.
@@ -199,7 +201,7 @@ def fetch_children_and_contacts(
             variables={
                 "siteIds": site_ids,
                 "next": cursor,
-                "timeRange": dict(ROSTER_TIME_RANGE),
+                "timeRange": dict(time_range or ROSTER_TIME_RANGE),
             },
             operation_name=CHILDREN_OPERATION_NAME,
         )
@@ -210,6 +212,8 @@ def fetch_children_and_contacts(
             if isinstance(data, dict)
             else None
         )
+        if strict and not (isinstance(listing, dict) and isinstance(listing.get("result"), list)):
+            raise ValueError("Famly's child list has an unknown shape")
         if not isinstance(listing, dict):
             break
 
@@ -217,6 +221,8 @@ def fetch_children_and_contacts(
             child, node_contacts = _parse_child_and_contacts(node)
             if child is not None and child.id:
                 children.append(child)
+            elif strict:
+                raise ValueError("Famly's child list has a child without an id")
             for contact in node_contacts:
                 if contact.id and contact.id not in contacts_by_id:
                     contacts_by_id[contact.id] = contact

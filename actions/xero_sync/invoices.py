@@ -66,6 +66,7 @@ HOLD_TEXT = {
     "negative_total": "its total is negative",
     "no_xero_contact": "its bill payer has no linked Xero contact",
     "xero_rejected": "Xero rejected the invoice",
+    "contact_archived": "its Xero contact is archived and Xero refused to unarchive it: unarchive it by hand",
     "duplicate_in_xero": "more than one Xero invoice has its reference",
     "changed_after_push": "it changed in Famly after it was pushed to Xero (not updated; check it)",
     "void_rejected": "it was cancelled in Famly but Xero refused to void it (paid?)",
@@ -355,6 +356,7 @@ class SiteRun:
         self.rejections: list[tuple] = []  # (invoice no / narration, Xero's messages): terminal only, never logged
         self.rows: list[Row] = []
         self.dry_7100: dict[str, int] = {}  # month -> pence a dry run would push to 7100
+        self.archived_ids: set | None = None  # archived Xero contacts, read at the first push
 
     # -- holds and flags (ids and numbers only: no names reach Slack from here) --
     def hold(self, famly_id: str, invoice_no: str, note: str, total: int = 0) -> Row:
@@ -428,6 +430,8 @@ class SiteRun:
             existing = [x for x in self.client.find_invoices(plan.reference) if x.get("Status") != "VOIDED"]
             if len(existing) > 1:
                 return self.hold(plan.famly_id, plan.invoice_no, "duplicate_in_xero", plan.total)
+        if not existing and not self._unarchive(plan, contact_id):  # before the note is cleared: told only once
+            return self.hold(plan.famly_id, plan.invoice_no, "contact_archived", plan.total)
         store.set_invoice(plan.famly_id, self.site, store.INV_PENDING, self.store_path, invoice_no=plan.invoice_no,
                           total_cents=plan.total, fee_month=plan.fee_month, fee_7100_cents=plan.fee_7100, note=None,
                           bill_payer_id=plan.bill_payer_id or None)
@@ -448,6 +452,25 @@ class SiteRun:
         journal_note = self._advance_journals(plan)
         return Row(plan.famly_id, plan.invoice_no, self.site, PUSHED, plan.total, created["InvoiceID"],
                    ";".join(n for n in (_note(plan), journal_note) if n))
+
+    def _unarchive(self, plan: Plan, contact_id: str) -> bool:
+        """Xero takes no invoice for an archived contact: make it active first (archive.py archives it again once
+        everything is settled). False when Xero refuses. The contacts are read once a run, at its first push."""
+        if self.archived_ids is None:
+            self.archived_ids = {c.get("ContactID") for c in self.client.list_contacts()
+                                 if c.get("ContactStatus") == "ARCHIVED"}
+        if contact_id not in self.archived_ids:
+            return True
+        try:
+            self.client.save_contact({"ContactStatus": "ACTIVE"}, contact_id)
+        except xero.XeroError as exc:
+            if exc.status_code != 400:
+                raise
+            self.rejections.append((plan.invoice_no, exc.validation))
+            return False
+        self.archived_ids.discard(contact_id)
+        logger.info("xero invoices: contact %s unarchived for famly invoice %s", contact_id, plan.famly_id)
+        return True
 
     def _advance_journals(self, plan: Plan) -> str:
         for month, cents in sorted(plan.advance.items()):
@@ -636,6 +659,8 @@ def run_site(site: str, invoices: list[dict], urns: dict, client, live: bool, po
     try:
         for inv in chosen[:limit] if limit else chosen:
             run.rows.append(run.one(inv, urns))
+            if live and inv.get("id") and inv.get("billPayerId"):
+                store.note_invoice_payer(str(inv["id"]), str(inv["billPayerId"]), store_path)
         run.release_7100()
     finally:
         if run.new_holds:

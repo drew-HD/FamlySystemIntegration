@@ -6,7 +6,7 @@ from pathlib import Path
 
 from core import xero
 
-from . import contacts, invoices, runs
+from . import archive, contacts, invoices, runs
 
 LOCK = Path("var/xero_sync.lock")
 
@@ -88,6 +88,51 @@ class InvoicesSync:
                 summary[site] = result.summary
         path = invoices.write_csv(rows, journals, live)
         return {"mode": "live" if live else "dry", "sites": summary, "csv": str(path)}
+
+
+class ContactsArchive:
+    NAME = "xero-contacts-archive"
+    HELP = ("Archive the Xero contacts of families with no active or future child in Famly and nothing owed. "
+            "Dry run unless --confirm (needs XERO_SYNC_MODE=live)")
+
+    @staticmethod
+    def add_args(parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("--site", choices=tuple(xero.SITE_ORGS), default=None, help="One nursery (default all)")
+        parser.add_argument("--code", nargs="+", default=None, metavar="BP0001CW", help="Only these bill payer codes")
+        parser.add_argument("--confirm", action="store_true", help="Write to Xero (needs XERO_SYNC_MODE=live)")
+
+    @staticmethod
+    def handle(args: argparse.Namespace):
+        from actions.pull_roster.runner import _public_client
+        from core.worker_loop import file_lock
+        from integrations.slack import post_xero_notice
+
+        live = _live_or_refuse(args.confirm)
+        sites = [args.site] if args.site else list(xero.SITE_ORGS)
+        codes = {c.strip().upper() for c in args.code} if args.code else None
+        if codes:
+            known = archive.known_codes()
+            wrong = sorted(c for c in codes if known.get(c) not in sites)
+            if wrong:
+                print(f"Refused: no such bill payer code here: {', '.join(wrong)}", file=sys.stderr)
+                raise SystemExit(3)
+            sites = [s for s in sites if s in {known[c] for c in codes}]
+        rows, summary = [], {}
+        with file_lock(LOCK) as held:
+            if not held:
+                print("Refused: another xero sync run holds the lock", file=sys.stderr)
+                raise SystemExit(3)
+            gql = _public_client()
+            for site in sites:
+                result = runs.archive_site(site, gql, live, post_xero_notice, codes=codes)
+                rows.extend(result.rows)
+                summary[site] = result.summary
+        out = {"mode": "live" if live else "dry", "sites": summary, "csv": str(archive.write_csv(rows, live))}
+        if codes:
+            found = {c for r in rows for c in r.code.split(";")}
+            out["codes"] = {r.code: r.outcome + (f" ({r.note})" if r.note else "") for r in rows}
+            out["not_inactive"] = sorted(codes - found)
+        return out
 
 
 class AutoSync:

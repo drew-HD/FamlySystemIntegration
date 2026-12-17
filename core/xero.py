@@ -91,6 +91,11 @@ WRITE_PATH = re.compile(rf"/api\.xro/2\.0/(Invoices|Contacts|ManualJournals)(/{_
 # Manual journals (Drew 2026-12-10, advance fees): only moves between these accounts, no tax; created by PUT (POSTED),
 # changed only to VOIDED by POST /ManualJournals/<id>.
 JOURNAL_ACCOUNTS = frozenset({"1000", "7100", "7102"})
+# What keeps a contact from being archived: anything not in one of these statuses.
+SETTLED_STATUSES = frozenset({"PAID", "VOIDED", "DELETED"})
+OPEN_ITEM_READS = (("Invoices", {"Statuses": "DRAFT,SUBMITTED,AUTHORISED", "order": "InvoiceID"}),
+                   ("CreditNotes", {"order": "CreditNoteID"}), ("Overpayments", {"order": "OverpaymentID"}),
+                   ("Prepayments", {"order": "PrepaymentID"}))
 JOURNAL_VOID_KEYS = frozenset({"ManualJournalID", "Status"})
 
 
@@ -125,9 +130,22 @@ def check_write(method: str, path: str, body: Any) -> str:
         for contact in items:
             if _has_email(contact):
                 raise XeroWriteRefused(f"{method} {path} refused: Xero contacts never hold an email")
+            _check_contact_status(method, path, with_id, items, contact)
     else:
         _check_journals(method, path, with_id, items)
     return kind
+
+
+def _check_contact_status(method: str, path: str, with_id: bool, items: list[dict], contact: dict) -> None:
+    """ContactStatus is only ever ACTIVE or ARCHIVED; archiving (Drew 2026-12-17) is one existing contact, alone."""
+    if "ContactStatus" not in contact:
+        return
+    status = contact["ContactStatus"]
+    if status not in ("ACTIVE", "ARCHIVED"):
+        raise XeroWriteRefused(f"{method} {path} refused: a contact may only be made ACTIVE or ARCHIVED")
+    if status == "ARCHIVED" and (method != "POST" or not with_id or len(items) != 1
+                                 or set(contact) - {"ContactID", "ContactStatus"}):
+        raise XeroWriteRefused(f"{method} {path} refused: archiving changes one contact's status and nothing else")
 
 
 def _check_journals(method: str, path: str, with_id: bool, items: list[dict]) -> None:
@@ -160,7 +178,8 @@ def _check_journals(method: str, path: str, with_id: bool, items: list[dict]) ->
             raise XeroWriteRefused(f"{method} {path} refused: journal lines must balance to zero")
 
 
-_CANON = {k.lower(): k for k in ("Invoices", "Contacts", "Type", "SentToContact", "EmailAddress", "ContactPersons",
+_CANON = {k.lower(): k for k in ("Invoices", "Contacts", "Type", "SentToContact", "EmailAddress",
+                                  "ContactID", "ContactStatus", "ContactPersons",
                                   "IncludeInEmails", "ManualJournals", "ManualJournalID", "JournalLines",
                                   "AccountCode", "LineAmount", "Status", "LineAmountTypes", "TaxType", *NEVER_ON_INVOICE)}
 
@@ -351,6 +370,31 @@ class XeroClient:
             if len(rows) < 100:
                 return out
         raise XeroError(f"more than {max_pages} pages of contacts")
+
+    def open_contact_ids(self, max_pages: int = 200) -> set[str]:
+        """Contacts with anything unsettled: an invoice or bill not paid/voided, or a credit note, overpayment or
+        prepayment not used up. Read whole and judged here by Status (a filter Xero ignored could hide one); an
+        open item with no contact, or any unreadable page, raises: never a partial answer."""
+        out: set[str] = set()
+        for kind, params in OPEN_ITEM_READS:
+            for page in range(1, max_pages + 1):
+                body = self.get(f"{ACCOUNTING}/{kind}", params={**params, "page": page}, tenant_id=self.tenant_id())
+                rows = body.get(kind) if isinstance(body, dict) else None
+                if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
+                    raise XeroError(f"{kind} list missing from the response")
+                for row in rows:
+                    if row.get("Status") in SETTLED_STATUSES:
+                        continue
+                    contact = row.get("Contact")
+                    cid = contact.get("ContactID") if isinstance(contact, dict) else None
+                    if not cid:
+                        raise XeroError(f"an open item in {kind} has no contact")
+                    out.add(cid)
+                if len(rows) < 100:
+                    break
+            else:
+                raise XeroError(f"more than {max_pages} pages of {kind}")
+        return out
 
     def save_contact(self, contact: dict, contact_id: str | None = None) -> dict:
         """Create (PUT /Contacts) or update (POST /Contacts/<id>) ONE contact, through the guarded `_write`
