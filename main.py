@@ -33,6 +33,7 @@ from actions.adhoc import cli_invoice as adhoc_invoice_send
 from actions.adhoc import cli_worker as adhoc_worker
 from actions.adhoc_requests import cli as adhoc_requests
 from actions.adhoc_dates import cli as adhoc_leave_dates
+from actions.adhoc_fte_check import cli as adhoc_fte_check
 from actions.adhoc_probe import cli as adhoc_probe
 from actions.adhoc_plan import cli as adhoc_dry_run
 from actions.adhoc_probe import cli_write as adhoc_probe_write
@@ -167,6 +168,7 @@ ACTIONS = [
     registry_lookup,
     registry_refresh,
     hubspot_nightly_check,
+    adhoc_fte_check,
     hubspot_funding_start_revert,
     hubspot_work_number_migrate,
     hubspot_email_restore,
