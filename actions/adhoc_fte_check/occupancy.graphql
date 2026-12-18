@@ -1,0 +1,23 @@
+# Occupancy totals for one nursery by room (adhoc-fte-check). Read only.
+# Copied from famly-mcp queries/internal_occupancy.graphql. Per-child rows
+# (name and FTE per period) only when $includeChildren is true.
+query AdhocFteOccupancy($siteSetId: SiteSetId!, $startDate: LocalDate!, $periods: Int!, $splitBy: OccupancyReportSplitBy!, $groupBy: OccupancyReportGroupBy!, $accountForChildAbsences: Boolean!, $includeAdHocBookings: Boolean!, $includeChildren: Boolean!) {
+  attendance {
+    occupancy {
+      bySiteSetV2(siteSetId: $siteSetId, startDate: $startDate, periods: $periods, splitBy: $splitBy, groupBy: $groupBy, accountForChildAbsences: $accountForChildAbsences, includeAdHocBookings: $includeAdHocBookings) {
+        periods { from to }
+        totals { period { from to } fteTotal occupancy capacity startersFte leaversFte upgradersFte downgradersFte netFteChange }
+        sites {
+          siteTitle
+          totals { period { from to } fteTotal occupancy capacity startersFte leaversFte upgradersFte downgradersFte netFteChange }
+          groupings {
+            groupingId
+            name
+            totals { period { from to } fteTotal occupancy capacity }
+            children @include(if: $includeChildren) { childId name data { period { from to } fte } }
+          }
+        }
+      }
+    }
+  }
+}
