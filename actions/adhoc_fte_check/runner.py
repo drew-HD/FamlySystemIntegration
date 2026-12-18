@@ -91,8 +91,11 @@ def fte_by_room(site_row: dict) -> dict:
         rows = [t for t in g.get("totals") or [] if isinstance(t, dict) and _period(t)]
         if not any(t.get("capacity") for t in rows):
             continue
+        room = g.get("name") or "?"
+        if any(k[0] == room for k in out):          # same name twice: keep both, told apart by id
+            room = f"{room} ({g.get('groupingId') or '?'})"
         for t in rows:
-            out[(g.get("name") or "?", _period(t))] = t.get("fteTotal")
+            out[(room, _period(t))] = t.get("fteTotal")
     return out
 
 
@@ -103,7 +106,7 @@ def drops(with_ad_hoc: dict, without: dict) -> dict:
         if not base:
             continue
         added = with_ad_hoc.get(key) or 0
-        if added < base:
+        if round(added, 2) < round(base, 2):    # Famly's figures are rounded; ignore float noise
             found[key] = (base, added)
     return found
 

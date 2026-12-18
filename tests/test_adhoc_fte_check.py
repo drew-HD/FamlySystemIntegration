@@ -148,5 +148,14 @@ class AdhocFteCheckTest(unittest.TestCase):
         self.assertIn("AATest HDWEST", result["messages"][0])
 
 
+    def test_same_room_name_kept_apart_and_float_noise_ignored(self):
+        row = site_row({"Room": {"m": 5}}, {"m": 10})
+        twin = dict(row["data"]["attendance"]["occupancy"]["bySiteSetV2"]["sites"][0]["groupings"][0])
+        twin["groupingId"] = "g2"
+        row["data"]["attendance"]["occupancy"]["bySiteSetV2"]["sites"][0]["groupings"].append(twin)
+        site = row["data"]["attendance"]["occupancy"]["bySiteSetV2"]["sites"][0]
+        self.assertEqual(len([k for k in runner.fte_by_room(site) if k[0] != runner.NURSERY]), 2)
+        self.assertEqual(runner.drops({("R", "m"): 8.5999999}, {("R", "m"): 8.6}), {})
+
 if __name__ == "__main__":
     unittest.main()
